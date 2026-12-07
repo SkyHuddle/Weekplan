@@ -2,6 +2,40 @@ import XCTest
 
 final class WeekplanFlowTests: XCTestCase {
     @MainActor
+    func testDateRailAndFoldedDaysOpenTheSamePlan() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+
+        let groceries = app.buttons["Mark Pick up groceries done"]
+        let sunday = app.buttons["plan.date.1"]
+        let thursday = app.buttons["plan.date.5"]
+        let dock = app.buttons["Start voice capture"]
+        let saturday = app.buttons["plan.foldedDay.7"]
+
+        XCTAssertTrue(groceries.waitForExistence(timeout: 25))
+        XCTAssertTrue(sunday.isSelected)
+        XCTAssertTrue(saturday.isHittable)
+        XCTAssertLessThanOrEqual(saturday.frame.maxY, dock.frame.minY)
+
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Weekplan Plan"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        thursday.tap()
+        let dentist = app.buttons["Mark Dentist done"]
+        XCTAssertTrue(dentist.waitForExistence(timeout: 8))
+        XCTAssertTrue(thursday.isSelected)
+        XCTAssertFalse(sunday.isSelected)
+        XCTAssertTrue(sunday.label.hasPrefix("Today,"))
+
+        app.buttons["plan.foldedDay.1"].tap()
+        XCTAssertTrue(groceries.waitForExistence(timeout: 8))
+        XCTAssertTrue(sunday.isSelected)
+    }
+
+    @MainActor
     func testFlaggedDraftSurvivesClosingAndIsExcludedFromBatchApproval() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo"]
