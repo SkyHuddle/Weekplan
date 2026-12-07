@@ -80,7 +80,7 @@ enum OrganizationError: LocalizedError {
     }
 }
 
-struct EntrySnapshot: Equatable {
+struct EntrySnapshot: Codable, Equatable {
     let title: String
     let kind: EntryKind
     let day: Date?
@@ -90,6 +90,11 @@ struct EntrySnapshot: Equatable {
     let note: String
     let category: Category
     let completed: Bool
+    let completedAt: Date?
+    let archivedAt: Date?
+    let repeatRule: String?
+    let seriesKey: UUID?
+    let nextOccurrenceKey: UUID?
 
     init(_ entry: Entry) {
         title = entry.title
@@ -101,6 +106,11 @@ struct EntrySnapshot: Equatable {
         note = entry.note
         category = entry.category
         completed = entry.completed
+        completedAt = entry.completedAt
+        archivedAt = entry.archivedAt
+        repeatRule = entry.repeatRule
+        seriesKey = entry.seriesKey
+        nextOccurrenceKey = entry.nextOccurrenceKey
     }
 }
 
@@ -179,7 +189,7 @@ struct TagStore {
         return result
     }
 
-    func save(_ drafts: [CaptureDraft], batch: UUID, source: Entry?, demo: Bool) throws -> OrganizationReceipt {
+    func save(_ drafts: [CaptureDraft], batch: UUID, source: Entry?, demo: Bool, linkedNote: String? = nil, sourceKey: UUID? = nil) throws -> OrganizationReceipt {
         try transaction {
             let stored = try entries()
             let record = try batches().first { $0.key == batch }
@@ -190,10 +200,11 @@ struct TagStore {
                 let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !title.isEmpty else { throw OrganizationError.note("Add a title before saving this capture.") }
                 let day = draft.kind == .plan ? draft.day : nil
-                let note = source?.note ?? (demo && draft.kind == .idea ? "From what you just said." : "")
+                let note = source?.note ?? linkedNote ?? (demo && draft.kind == .idea ? "From what you just said." : "")
                 let entry = Entry(title, kind: draft.kind, day: day, minutes: day == nil ? nil : draft.minutes,
-                                  note: note, category: draft.category, sourceIdea: source?.key)
+                                  note: note, category: draft.category, sourceIdea: source?.key ?? sourceKey)
                 entry.key = draft.id
+                entry.deadline = draft.kind == .plan ? draft.deadline : nil
                 entry.tagKeys = try resolve(draft.tagNames).map(\.key)
                 context.insert(entry)
                 keys.append(entry.key)

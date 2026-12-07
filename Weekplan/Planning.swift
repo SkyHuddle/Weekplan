@@ -1,11 +1,11 @@
 import Foundation
 
-enum Category: String, CaseIterable, Identifiable {
+enum Category: String, CaseIterable, Identifiable, Codable {
     case places = "Places", projects = "Projects", learn = "Learn", home = "Home"
     var id: Self { self }
 }
 
-enum EntryKind: String, CaseIterable, Identifiable {
+enum EntryKind: String, CaseIterable, Identifiable, Codable {
     case plan = "Plan", idea = "Idea"
     var id: Self { self }
 }
@@ -22,20 +22,54 @@ struct PlanningWeek {
 }
 
 struct CaptureToken: Identifiable {
-    enum Value { case day(Date), time(Int, ambiguous: Bool) }
+    enum Value { case day(Date), deadline(Date), time(Int, ambiguous: Bool) }
     let id: NSRange
     let value: Value
 }
 
-struct CaptureDraft: Identifiable {
-    let id = UUID()
+struct CaptureDraft: Identifiable, Codable, Equatable {
+    let id: UUID
     var kind: EntryKind
     var title: String
     var day: Date?
     var minutes: Int?
-    var ambiguousTime = false
-    var category: Category = .projects
-    var tagNames: [String] = []
+    var ambiguousTime: Bool
+    var category: Category
+    var tagNames: [String]
+    var deadline: Date?
+
+    init(id: UUID = UUID(), kind: EntryKind, title: String, day: Date? = nil, minutes: Int? = nil,
+         ambiguousTime: Bool = false, category: Category = .projects, tagNames: [String] = [],
+         deadline: Date? = nil) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.day = day
+        self.minutes = minutes
+        self.ambiguousTime = ambiguousTime
+        self.category = category
+        self.tagNames = tagNames
+        self.deadline = deadline
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        kind = try fields.decode(EntryKind.self, forKey: .kind)
+        title = try fields.decode(String.self, forKey: .title)
+        day = try fields.decodeIfPresent(Date.self, forKey: .day)
+        minutes = try fields.decodeIfPresent(Int.self, forKey: .minutes)
+        ambiguousTime = try fields.decodeIfPresent(Bool.self, forKey: .ambiguousTime) ?? false
+        category = try fields.decodeIfPresent(Category.self, forKey: .category) ?? .projects
+        tagNames = try fields.decodeIfPresent([String].self, forKey: .tagNames) ?? []
+        deadline = try fields.decodeIfPresent(Date.self, forKey: .deadline)
+    }
+}
+
+enum DraftCorrectionResult {
+    case applied([CaptureDraft], approvedIDs: [UUID])
+    case clarification(String)
+    case unrecognized
 }
 
 struct CaptureParser {
@@ -56,15 +90,48 @@ struct CaptureParser {
         return #"\b(?:(on)\s+)?("# + names + #"|[0-9]{4}-[0-9]{2}-[0-9]{2})\b"#
     }
 
+    private enum DateRole: Equatable { case planned, deadline, unresolved }
+
+    private struct DatePhrase {
+        let word: String
+        let range: NSRange
+        let role: DateRole
+    }
+
+    private func datePhrases(in text: String) -> [DatePhrase] {
+        let source = text as NSString
+        var phrases: [DatePhrase] = []
+        for match in matches(dayPattern, in: text) {
+            guard let word = capture(2, match, text) else { continue }
+            let prefix = source.substring(to: match.range.location)
+            let deadline = matches(#"(?:(?:,\s*|\s+)(?:(?:but|and)\s+)?)?\b(?:due(?:\s+(?:by|before|on))?|by|before|(?:with\s+(?:a\s+)?deadline(?:\s+of)?|deadline(?:\s+(?:is|of|on))?))\s*$"#, in: prefix).last
+            let qualified = !matches(#"\b(?:next|last)\s*$"#, in: prefix).isEmpty
+            var range = deadline.map { NSUnionRange($0.range, match.range) } ?? match.range
+            var role: DateRole = qualified ? .unresolved : deadline == nil ? .planned : .deadline
+            if let preceding = phrases.last, deadline == nil, !qualified {
+                let end = NSMaxRange(preceding.range)
+                if preceding.role != .unresolved, end <= range.location {
+                    let gap = source.substring(with: NSRange(location: end, length: range.location - end))
+                    if !matches(#"^\s*[,—–-]?\s*(?:actually|sorry|make\s+that|no(?:,?\s+wait)?)\s*[:,—–-]?\s*$"#, in: gap).isEmpty {
+                        range = NSUnionRange(preceding.range, range)
+                        role = preceding.role
+                        phrases.removeLast()
+                    }
+                }
+            }
+            phrases.append(DatePhrase(word: word, range: range, role: role))
+        }
+        return phrases
+    }
+
     func tokens(in text: String) -> [CaptureToken] {
+        let dates = datePhrases(in: text)
         var tokens: [CaptureToken] = []
-        if let match = matches(dayPattern, in: text).first,
-           let word = capture(2, match, text),
-           let range = Range(match.range, in: text),
-           !hasQualifiedDate(before: range.lowerBound, in: text),
-           let date = resolveDay(word),
-           let limit = calendar.date(byAdding: .year, value: 1, to: today), date <= limit {
-            tokens.append(CaptureToken(id: match.range, value: .day(date)))
+        for role: DateRole in [.planned, .deadline] {
+            if let phrase = dates.first(where: { $0.role == role }),
+               let date = permittedDay(phrase.word) {
+                tokens.append(CaptureToken(id: phrase.range, value: role == .deadline ? .deadline(date) : .day(date)))
+            }
         }
         let timePattern = #"\bat\s+([0-9]{1,2})(?::([0-9]{2}))?(?:\s*([ap])\.?m\.?)?(?![\w:/])"#
         if let match = matches(timePattern, in: text).first,
@@ -76,7 +143,7 @@ struct CaptureParser {
                 tokens.append(CaptureToken(id: match.range, value: .time(resolved * 60 + minute, ambiguous: meridiem == nil && (1...12).contains(hour))))
             }
         }
-        return tokens
+        return tokens.sorted(by: { $0.id.location < $1.id.location })
     }
 
     private struct Clause {
@@ -112,11 +179,10 @@ struct CaptureParser {
                 raw = text.substring(with: body)
             }
             if let lead = matches(#"^\s*(?:then|also)\b[,\s]*"#, in: raw).first { trimPrefix(NSMaxRange(lead.range)) }
-            if let lead = matches(#"^\s*(?:save\s+)?(?:an?\s+)?idea\s+for\s+([^:;!?.,]+)\s*:\s*"#, in: raw).first,
-               let tag = capture(1, lead, raw) {
-                assigned = splitTagNames(tag)
+            if let lead = taggedIdeaLead(in: raw) {
+                assigned = lead.tags
                 kind = .idea
-                trimPrefix(NSMaxRange(lead.range))
+                trimPrefix(lead.length)
             } else if let lead = matches(#"^\s*(?:this(?: one)? is\s+)?for\s+([^,:;!?.]+?)(?:\s*[:,]\s*|\s+(?=(?:i|we)\s+(?:need|have|want)\s+to\b))"#, in: raw).first,
                       let tag = capture(1, lead, raw) {
                 assigned = splitTagNames(tag)
@@ -150,7 +216,7 @@ struct CaptureParser {
                     continue
                 }
                 let itemKind = clean.idea ? .idea : kind
-                let inherited = itemKind == .idea && assigned == nil && !previous.isEmpty ? previous : scope
+                let inherited = clean.tags ?? (itemKind == .idea && assigned == nil && !previous.isEmpty ? previous : scope)
                 let offset = body.location + position + clean.removed
                 let length = (clean.text as NSString).length
                 if length > 0 {
@@ -167,13 +233,31 @@ struct CaptureParser {
         }
     }
 
-    private func removingLead(_ text: String) -> (text: String, removed: Int, idea: Bool) {
+    private func taggedIdeaLead(in text: String) -> (length: Int, tags: [String])? {
+        let start = #"^\s*(?:save\s+)?(?:an?\s+)?idea\s+for\s+"#
+        if let match = matches(start + #"([^:;!?]+?)\s*:\s*"#, in: text).first,
+           let name = capture(1, match, text) {
+            let tags = splitTagNames(name)
+            return tags.isEmpty ? nil : (match.range.length, tags)
+        }
+        guard let match = matches(start + #"([^:;!?.,]+?)\s+about\s+"#, in: text).first,
+              let name = capture(1, match, text),
+              !["a ", "an ", "the "].contains(where: { tagKey(name).hasPrefix($0) }) else { return nil }
+        let tags = splitTagNames(name)
+        return tags.isEmpty ? nil : (match.range.length, tags)
+    }
+
+    private func removingLead(_ text: String) -> (text: String, removed: Int, idea: Bool, tags: [String]?) {
         let body = text as NSString
         let lead = matches(#"^\s*(?:(?:i|we)\s+(?:need|have|want)\s+to\s+)?"#, in: text).first?.range.length ?? 0
         let rest = body.substring(from: lead)
+        if let tagged = taggedIdeaLead(in: rest) {
+            let removed = lead + tagged.length
+            return (body.substring(from: removed), removed, true, tagged.tags)
+        }
         let idea = matches(#"^(?:save\s+)?(?:an?\s+)?idea\s+(?:for|about|to)\s+(?:(?:a|an)\s+)?"#, in: rest).first
         let removed = lead + (idea?.range.length ?? 0)
-        return (body.substring(from: removed), removed, idea != nil)
+        return (body.substring(from: removed), removed, idea != nil, nil)
     }
 
     private func mentionedProject(in text: String) -> String? {
@@ -204,6 +288,7 @@ struct CaptureParser {
             let part = source.substring(with: clause.content)
             let buffer = NSMutableString(string: part)
             var day = clause.kind == .plan ? defaultDay : nil
+            var deadline: Date?
             var minutes: Int?
             var ambiguous = false
             if clause.kind == .plan {
@@ -213,6 +298,7 @@ struct CaptureParser {
                 for token in active.sorted(by: { $0.id.location > $1.id.location }) {
                     switch token.value {
                     case .day(let date): day = date
+                    case .deadline(let date): deadline = date
                     case .time(let time, let needsChoice):
                         minutes = time
                         ambiguous = needsChoice
@@ -226,7 +312,8 @@ struct CaptureParser {
             guard !title.isEmpty else { return nil }
             let display = clause.kind == .plan ? title.prefix(1).uppercased() + String(title.dropFirst()) : title
             return CaptureDraft(kind: clause.kind, title: display, day: day, minutes: minutes,
-                                ambiguousTime: ambiguous, category: category, tagNames: clause.tags)
+                                ambiguousTime: ambiguous, category: category, tagNames: clause.tags,
+                                deadline: deadline)
         }
     }
 
@@ -246,22 +333,251 @@ struct CaptureParser {
     }
 
     func dateWarning(in text: String) -> String? {
-        guard defaultKind == .plan,
-              let match = matches(dayPattern, in: text).first,
-              let word = capture(2, match, text),
-              let range = Range(match.range, in: text) else { return nil }
-        if hasQualifiedDate(before: range.lowerBound, in: text) {
-            return "Kept the date wording in the title. You can set a planned day in Review or a deadline in the task editor."
-        }
-        if let date = resolveDay(word),
-           let limit = calendar.date(byAdding: .year, value: 1, to: today), date > limit {
-            return "Kept \(word) in the title because it’s more than a year away."
+        let source = text as NSString
+        for clause in clauses(in: text) where clause.kind == .plan {
+            for phrase in datePhrases(in: source.substring(with: clause.content)) {
+                if phrase.role == .unresolved {
+                    return "Kept the date wording in the title. You can set a planned day or deadline in Review."
+                }
+                if let date = resolveDay(phrase.word),
+                   let limit = calendar.date(byAdding: .year, value: 1, to: today), date > limit {
+                    return "Kept \(phrase.word) in the title because it’s more than a year away."
+                }
+            }
         }
         return nil
     }
 
-    private func hasQualifiedDate(before index: String.Index, in text: String) -> Bool {
-        !matches(#"\b(?:by|before|due|next|last)\s*$"#, in: String(text[..<index])).isEmpty
+    private enum DraftEdit {
+        case tags(String, [String], OrganizationCommand.Change)
+        case kind(String, EntryKind)
+        case date(String, String, deadline: Bool)
+        case approve(String)
+        case append(String)
+    }
+
+    /// Applies a correction atomically to the editable drafts. The supplied order
+    /// can include already-saved IDs so ordinal references keep their displayed meaning.
+    func applyCorrection(_ input: String, to drafts: [CaptureDraft], selectedID: UUID? = nil,
+                         referenceOrder: [UUID]? = nil) -> DraftCorrectionResult {
+        let clauses = correctionClauses(in: input)
+        guard !clauses.isEmpty else { return .unrecognized }
+        let commands = clauses.map(parseDraftEdit)
+        guard commands.contains(where: { $0 != nil }) else { return .unrecognized }
+        guard commands.allSatisfy({ $0 != nil }) else {
+            return .clarification("I couldn’t understand one of the changes. Give the item’s title or number and say what to change.")
+        }
+
+        var updated = drafts
+        var order = referenceOrder ?? drafts.map(\.id)
+        var approved: [UUID] = []
+        for (edit, alsoApprove) in commands.compactMap({ $0 }) {
+            let target: String
+            switch edit {
+            case .tags(let reference, _, _), .kind(let reference, _),
+                 .date(let reference, _, _), .approve(let reference):
+                target = reference
+            case .append(let phrase):
+                let newDrafts = self.drafts(from: phrase)
+                guard !newDrafts.isEmpty else { return .clarification("What item should I add to this review?") }
+                guard !alsoApprove || newDrafts.count == 1 else {
+                    return .clarification("Say which new item to add, or review them one at a time.")
+                }
+                updated.append(contentsOf: newDrafts)
+                order.append(contentsOf: newDrafts.map(\.id))
+                if alsoApprove { approved.append(newDrafts[0].id) }
+                continue
+            }
+
+            guard let index = correctionTarget(target, in: updated, selectedID: selectedID, order: order) else {
+                return .clarification("Which draft should I change? Use its full title or number, or select it in Review.")
+            }
+            var draft = updated[index]
+            switch edit {
+            case .tags(_, let names, let change):
+                guard !names.isEmpty else { return .clarification("Which tag should I use?") }
+                switch change {
+                case .add:
+                    let existing = Set(draft.tagNames.map(tagKey))
+                    draft.tagNames += names.filter { !existing.contains(tagKey($0)) }
+                case .remove:
+                    let removing = Set(names.map(tagKey))
+                    draft.tagNames.removeAll { removing.contains(tagKey($0)) }
+                case .replace:
+                    draft.tagNames = names
+                }
+            case .kind(_, let kind):
+                draft.kind = kind
+                if kind == .idea {
+                    draft.day = nil
+                    draft.deadline = nil
+                    draft.minutes = nil
+                    draft.ambiguousTime = false
+                }
+            case .date(_, let word, let isDeadline):
+                guard draft.kind == .plan else {
+                    return .clarification("“\(draft.title)” is an idea. Change it to a task to set a date.")
+                }
+                guard let date = datePhrases(in: word).first, date.role != .unresolved,
+                      date.range.location == 0, NSMaxRange(date.range) == (word as NSString).length,
+                      let day = permittedDay(date.word) else {
+                    return .clarification("Which date should I use? Say a weekday, today, tomorrow, or an exact date.")
+                }
+                if isDeadline { draft.deadline = day } else { draft.day = day }
+            case .approve:
+                break
+            case .append:
+                break
+            }
+            updated[index] = draft
+            if alsoApprove { approved.append(draft.id) }
+        }
+        var seen: Set<UUID> = []
+        return .applied(updated, approvedIDs: approved.filter { seen.insert($0).inserted })
+    }
+
+    private func correctionClauses(in input: String) -> [String] {
+        let source = input as NSString
+        let breaks = matches(#"\s*[;\n]+\s*|(?<=[.!?])\s+"#, in: input)
+        var start = 0
+        var clauses: [String] = []
+        for boundary in breaks.map(\.range) + [NSRange(location: source.length, length: 0)] {
+            let part = source.substring(with: NSRange(location: start, length: boundary.location - start))
+            start = NSMaxRange(boundary)
+            clauses += splitCorrections(part)
+        }
+        return clauses
+    }
+
+    private func splitCorrections(_ input: String) -> [String] {
+        let text = cleanCorrection(input)
+        guard !text.isEmpty else { return [] }
+        let source = text as NSString
+        for split in matches(#"(?:,\s*|\s+)and\s+"#, in: text) {
+            let before = source.substring(to: split.range.location)
+            let after = source.substring(from: NSMaxRange(split.range))
+            // Keep tag lists, task titles, and an explicit "and add it" attached.
+            if !matches(#"^(?:add|save|approve)\s+(?:it|this one|that one)(?:\b|$)"#, in: after).isEmpty {
+                continue
+            }
+            if parseDraftEdit(after) != nil, parseDraftEdit(before) != nil {
+                return [cleanCorrection(before)] + splitCorrections(after)
+            }
+        }
+        return [text]
+    }
+
+    private func cleanCorrection(_ input: String) -> String {
+        let punctuation = CharacterSet(charactersIn: ".!?")
+        return input.trimmingCharacters(in: .whitespacesAndNewlines.union(punctuation))
+    }
+
+    private func parseDraftEdit(_ input: String) -> (DraftEdit, Bool)? {
+        let text = cleanCorrection(input)
+        let approval = matches(#"(?:,\s*|\s+)and\s+(?:add|save|approve)\s+(?:it|that one|this one)$"#, in: text).first
+        var command = approval.map { (text as NSString).substring(to: $0.range.location) } ?? text
+        if let preamble = matches(#"^(?:actually|please)\b[,\s]+"#, in: command).first {
+            command = (command as NSString).substring(from: preamble.range.length)
+        }
+        let alsoApprove = approval != nil
+        func groups(_ pattern: String) -> [String]? {
+            guard let match = matches(pattern, in: command).first else { return nil }
+            return (1..<match.numberOfRanges).map { capture($0, match, command) ?? "" }
+        }
+        if let parts = groups(#"^(?:you\s+missed|you\s+forgot|i\s+forgot)(?:\s+to\s+(?:add|save))?\s+(.+)$"#) {
+            return (.append(missingItemTitle(parts[0])), alsoApprove)
+        }
+        if let parts = groups(#"^(?:make|turn|change|mark)\s+(.+?)\s+(?:(?:into|as|to)\s+)?(?:an?\s+)?(idea|task|plan)$"#)
+            ?? groups(#"^(.+?)\s+(?:should\s+(?:actually\s+)?be|is(?:\s+actually)?|was)\s+(?:an?\s+)?(idea|task|plan)$"#) {
+            return (.kind(parts[0], tagKey(parts[1]) == "idea" ? .idea : .plan), alsoApprove)
+        }
+        if let parts = groups(#"^(.+?)\s+(?:is\s+due(?:\s+(?:by|on|before))?|has\s+(?:a\s+)?deadline\s+(?:of|on))\s+(.+)$"#)
+            ?? groups(#"^(?:change|set|move)\s+(?:the\s+)?deadline\s+for\s+(.+?)\s+to\s+(.+)$"#)
+            ?? groups(#"^(?:change|set|move)\s+(.+?)['’]s\s+deadline\s+to\s+(.+)$"#) {
+            return (.date(parts[0], parts[1], deadline: true), alsoApprove)
+        }
+        if let parts = groups(#"^(?:change|move|reschedule|set)\s+(.+?)\s+(?:to|for|on)\s+(.+)$"#) {
+            if !datePhrases(in: parts[1]).isEmpty || !tagKey(command).hasPrefix("move ") {
+                return (.date(parts[0], parts[1], deadline: false), alsoApprove)
+            }
+            return (.tags(parts[0], splitTagNames(parts[1]), .replace), alsoApprove)
+        }
+        if let parts = groups(#"^(.+?)\s+(?:is\s+for|belongs\s+(?:to|under)|should\s+be\s+under)\s+(.+)$"#) {
+            return (.tags(parts[0], splitTagNames(parts[1]), .replace), alsoApprove)
+        }
+        if let parts = groups(#"^tag\s+(.+?)\s+as\s+(.+)$"#) {
+            return (.tags(parts[0], splitTagNames(parts[1]), .add), alsoApprove)
+        }
+        if let parts = groups(#"^remove\s+(?:the\s+)?(.+?)(?:\s+tag)?\s+from\s+(.+)$"#) {
+            return (.tags(parts[1], splitTagNames(parts[0]), .remove), alsoApprove)
+        }
+        if let parts = groups(#"^add\s+(.+?)\s+to\s+((?:this|that)\s+one|it)(?:\s+too)?$"#) {
+            return (.tags(parts[1], splitTagNames(parts[0]), .add), alsoApprove)
+        }
+        if let parts = groups(#"^(?:also\s+)?(?:add|save)\s+(?:another\s+|one more\s+)?((?:an?\s+)?idea\s+(?:for|about|to)\s+.+)$"#)
+            ?? groups(#"^(?:also\s+)?(?:add|save)\s+(?:another\s+|one more\s+)?(?:a\s+)?(?:task|plan)\s*:\s*(.+)$"#) {
+            return (.append(parts[0]), alsoApprove)
+        }
+        if let parts = groups(#"^(?:add|save|approve)\s+(it|this(?:\s+one)?|that(?:\s+one)?|the\s+.+|(?:draft|item|task|idea)\s+\d+|#\d+)$"#) {
+            return (.approve(parts[0]), true)
+        }
+        if let parts = groups(#"^(?:also\s+)?(?:add|save)\s+(?:another\s+|one more\s+)?(.+)$"#) {
+            return (.append(parts[0]), alsoApprove)
+        }
+        return nil
+    }
+
+    private func missingItemTitle(_ phrase: String) -> String {
+        let verbs = ["buying": "Buy", "booking": "Book", "calling": "Call", "emailing": "Email",
+                     "paying": "Pay", "scheduling": "Schedule", "sending": "Send", "writing": "Write"]
+        let words = phrase.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard let first = words.first, let verb = verbs[tagKey(String(first))] else { return phrase }
+        return ([verb] + words.dropFirst().map(String.init)).joined(separator: " ")
+    }
+
+    private func correctionTarget(_ target: String, in drafts: [CaptureDraft], selectedID: UUID?,
+                                  order: [UUID]) -> Int? {
+        let normalized = tagKey(target)
+        if let position = referencePosition(normalized, count: order.count) {
+            guard order.indices.contains(position) else { return nil }
+            return drafts.firstIndex { $0.id == order[position] }
+        }
+        let words = referenceWords(target)
+        if words.isEmpty {
+            if let selectedID { return drafts.firstIndex { $0.id == selectedID } }
+            return drafts.count == 1 ? 0 : nil
+        }
+        let names = drafts.map { referenceWords($0.title) }
+        let exact = names.indices.filter { names[$0] == words }
+        if exact.count == 1 { return exact[0] }
+        if exact.count > 1 { return nil }
+        let matches = names.indices.filter { words.isSubset(of: names[$0]) }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    private func referenceWords(_ text: String) -> Set<String> {
+        let filler: Set<String> = ["the", "a", "an", "one", "task", "idea", "plan", "draft", "item", "this", "that", "it"]
+        let words = tagKey(text).split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        return Set(words).subtracting(filler)
+    }
+
+    private func referencePosition(_ target: String, count: Int) -> Int? {
+        let words = referenceWords(target)
+        guard words.count == 1, let word = words.first else { return nil }
+        let ordinals = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
+        if word == "last" { return count - 1 }
+        if let position = ordinals.firstIndex(of: word) { return position }
+        let digits = word.prefix(while: { $0.isNumber })
+        let suffix = String(word.dropFirst(digits.count))
+        guard ["", "st", "nd", "rd", "th"].contains(suffix), let number = Int(digits) else { return nil }
+        return number - 1
+    }
+
+    private func permittedDay(_ word: String) -> Date? {
+        guard let date = resolveDay(word),
+              let limit = calendar.date(byAdding: .year, value: 1, to: today),
+              date <= limit else { return nil }
+        return date
     }
 
     private func resolveDay(_ word: String) -> Date? {

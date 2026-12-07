@@ -51,4 +51,79 @@ if case .tags(let names, .replace, .recent(let count, nil))? = OrganizationComma
 if case .tags(let names, .add, .single)? = OrganizationCommand.parse("Tag this as Family and Errands.") {
     precondition(names == ["Family", "Errands"])
 } else { preconditionFailure("Didn't recognize multiple tags") }
-print("Natural-language tagging examples passed.")
+
+let changedInSpeech = "Email the designer Friday—actually, Thursday."
+let correctedDate = parser.drafts(from: changedInSpeech)
+precondition(correctedDate.count == 1 && correctedDate[0].title == "Email the designer")
+precondition(correctedDate[0].day == week.days[3])
+let correctedTokens = parser.visibleTokens(in: changedInSpeech)
+if case .day(let date)? = correctedTokens.first?.value {
+    precondition(correctedTokens.count == 1 && date == week.days[3])
+} else { preconditionFailure("The corrected weekday should appear as a single chip") }
+let retained = parser.drafts(from: changedInSpeech, ignoring: [correctedTokens[0].id])
+precondition(retained[0].day == nil && retained[0].title == "Email the designer Friday—actually, Thursday")
+
+let explicitIdea = parser.drafts(from: "For Huddle, review the homepage. Also save an idea for Bruut about program sharing")
+precondition(explicitIdea.map(\.kind) == [.plan, .idea])
+precondition(explicitIdea[0].tagNames == ["Huddle"] && explicitIdea[1].tagNames == ["Bruut"])
+precondition(explicitIdea[1].title == "program sharing" && explicitIdea[1].day == nil)
+let inlineIdea = parser.drafts(from: "For Huddle, review the homepage, and save an idea for Bruut about program sharing")
+precondition(inlineIdea.map(\.tagNames) == [["Huddle"], ["Bruut"]])
+
+let deadlineSentence = "Email the designer Thursday at 2 PM, due Friday."
+let deadlineDraft = parser.drafts(from: deadlineSentence)[0]
+precondition(deadlineDraft.title == "Email the designer")
+precondition(deadlineDraft.day == week.days[3] && deadlineDraft.minutes == 840 && deadlineDraft.deadline == week.days[4])
+let deadlineOnly = parser.drafts(from: "Email the designer by Thursday")[0]
+precondition(deadlineOnly.title == "Email the designer" && deadlineOnly.day == nil && deadlineOnly.deadline == week.days[3])
+precondition(parser.dateWarning(in: "Email the designer by Thursday") == nil)
+let deadlineChip = parser.visibleTokens(in: deadlineSentence).last!
+if case .deadline(let date) = deadlineChip.value {
+    precondition(date == week.days[4])
+} else { preconditionFailure("Expected a separate deadline chip") }
+let deadlineIgnored = parser.drafts(from: deadlineSentence, ignoring: [deadlineChip.id])[0]
+precondition(deadlineIgnored.deadline == nil && deadlineIgnored.day == week.days[3])
+
+let review = [
+    CaptureDraft(kind: .plan, title: "Review the homepage", day: week.days[2], tagNames: ["Huddle"]),
+    CaptureDraft(kind: .plan, title: "Book a restaurant", tagNames: ["Family"]),
+    CaptureDraft(kind: .plan, title: "Email the designer", day: week.days[4], minutes: 840, tagNames: ["Huddle"])
+]
+let compound = "The homepage one is for Bruut. The restaurant one should be an idea. The designer email is due Thursday."
+if case .applied(let drafts, let approved) = parser.applyCorrection(compound, to: review) {
+    precondition(approved.isEmpty && drafts.map(\.id) == review.map(\.id))
+    precondition(drafts[0].tagNames == ["Bruut"] && drafts[0].day == review[0].day)
+    precondition(drafts[1].kind == .idea && drafts[1].tagNames == ["Family"])
+    precondition(drafts[2].deadline == week.days[3] && drafts[2].day == week.days[4] && drafts[2].minutes == 840)
+} else { preconditionFailure("Named corrections should apply to each distinct draft") }
+let clauseJoin = "The homepage one is for Bruut, and the restaurant one is an idea."
+if case .applied(let drafts, let approved) = parser.applyCorrection(clauseJoin, to: review) {
+    precondition(drafts[0].tagNames == ["Bruut"] && drafts[1].kind == .idea && approved.isEmpty)
+} else { preconditionFailure("Conjoined corrections should remain distinct from tag lists") }
+
+if case .applied(let drafts, let approved) = parser.applyCorrection("Change the designer email to Thursday and add it.", to: review) {
+    precondition(drafts[2].id == review[2].id && drafts[2].day == week.days[3])
+    precondition(approved == [review[2].id])
+} else { preconditionFailure("Explicit approval should apply only to the edited ID") }
+if case .applied(let drafts, let approved) = parser.applyCorrection("You missed buying the birthday gift.", to: review) {
+    precondition(drafts.count == 4 && Array(drafts.prefix(3)).map(\.id) == review.map(\.id))
+    precondition(drafts[3].title == "Buy the birthday gift" && drafts[3].day == nil && approved.isEmpty)
+} else { preconditionFailure("A missing item should append an unapproved draft") }
+if case .applied(let drafts, let approved) = parser.applyCorrection(
+    "Make the second one an idea.", to: Array(review.dropFirst()), referenceOrder: review.map(\.id)
+) {
+    precondition(approved.isEmpty && drafts[0].id == review[1].id && drafts[0].kind == .idea && drafts[1].kind == .plan)
+} else { preconditionFailure("Display numbers must survive approval of an earlier draft") }
+if case .clarification = parser.applyCorrection(
+    "Make the first one an idea.", to: Array(review.dropFirst()), referenceOrder: review.map(\.id)
+) {} else { preconditionFailure("A saved ordinal must not move to another draft") }
+let duplicateTargets = review + [CaptureDraft(kind: .plan, title: "Email the designer about timing")]
+if case .clarification = parser.applyCorrection("Change the email to Thursday and add it.", to: duplicateTargets) {
+} else { preconditionFailure("Ambiguous references cannot approve any draft") }
+
+let roundTrip = try JSONDecoder().decode(CaptureDraft.self, from: JSONEncoder().encode(deadlineDraft))
+precondition(roundTrip.id == deadlineDraft.id && roundTrip.day == deadlineDraft.day &&
+             roundTrip.deadline == deadlineDraft.deadline && roundTrip.minutes == deadlineDraft.minutes)
+let previous = try JSONDecoder().decode(CaptureDraft.self, from: Data(#"{"kind":"Plan","title":"A task"}"#.utf8))
+precondition(previous.tagNames.isEmpty && previous.category == .projects && previous.deadline == nil && !previous.ambiguousTime)
+print("Natural-language tagging and draft correction examples passed.")

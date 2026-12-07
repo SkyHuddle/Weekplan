@@ -69,6 +69,13 @@ jobs:
             cat Weekplan/TagStore.swift Verification/TagStoreExamples.swift
           } > "$RUNNER_TEMP/verify-tag-store.swift"
           swift "$RUNNER_TEMP/verify-tag-store.swift"
+          {
+            echo 'import SwiftData'
+            cat Weekplan/Planning.swift
+            sed -n '/^@Model/,/^@main/{ /^@main/!p; }' Weekplan/WeekplanApp.swift
+            cat Weekplan/TagStore.swift Weekplan/ReviewSession.swift Verification/ReviewSessionExamples.swift
+          } > "$RUNNER_TEMP/verify-review.swift"
+          swift "$RUNNER_TEMP/verify-review.swift"
 
       - name: Verify existing Weekplan data migrates
         shell: bash
@@ -99,13 +106,13 @@ jobs:
             echo 'import SwiftData'
             cat Weekplan/Planning.swift
             sed -n '/^@Model/,/^@main/{ /^@main/!p; }' Weekplan/WeekplanApp.swift
-            cat Weekplan/TagStore.swift
+            cat Weekplan/TagStore.swift Weekplan/ReviewSession.swift
             cat <<'SWIFT'
 
           @MainActor
           func readUpgradedStore() throws {
               let url = URL(fileURLWithPath: CommandLine.arguments[1])
-              let model = try ModelContainer(for: Entry.self, WeekTag.self, CaptureBatch.self, configurations: ModelConfiguration(url: url))
+              let model = try ModelContainer(for: Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self, configurations: ModelConfiguration(url: url))
               let context = model.mainContext
               let entries = try context.fetch(FetchDescriptor<Entry>())
               precondition(entries.count == 1 && entries[0].title == "Legacy task")
@@ -197,6 +204,11 @@ jobs:
           xcrun simctl launch "$simulator" "$app" --demo --preview-tag-filter
           sleep 2
           xcrun simctl io "$simulator" screenshot screenshots/08-tag-filter.png
+          xcrun simctl terminate "$simulator" "$app" || true
+
+          xcrun simctl launch "$simulator" "$app" --demo --preview-history
+          sleep 3
+          xcrun simctl io "$simulator" screenshot screenshots/09-history.png
 
       - name: Upload screenshots
         if: always()

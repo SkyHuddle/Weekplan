@@ -1,0 +1,56 @@
+// Concatenate after Planning.swift, Entry, TagStore.swift, and ReviewSession.swift.
+@MainActor
+func verifyReview() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let configuration = ModelConfiguration(url: url)
+    let model = try ModelContainer(for: Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self,
+                                   configurations: configuration)
+    let context = model.mainContext
+    let store = TagStore(context: context)
+    let first = CaptureDraft(kind: .plan, title: "Review the homepage", day: nil, tagNames: ["Huddle"])
+    let second = CaptureDraft(kind: .idea, title: "Program sharing", day: nil, tagNames: ["Bruut"])
+    let third = CaptureDraft(kind: .plan, title: "Call the designer", day: nil, tagNames: ["Huddle"])
+    let batch = UUID()
+    var state = ReviewState(source: "Review the homepage. An idea for Bruut: program sharing. Call the designer.",
+                            drafts: [first, second, third], flagged: [second.id])
+    precondition(state.eligible.map(\.id) == [first.id, third.id])
+    try store.storeReview(state, key: batch)
+    let before = try context.fetch(FetchDescriptor<Entry>())
+    let provisional = try store.index().tags
+    precondition(before.isEmpty && provisional.isEmpty)
+
+    _ = try store.save([first], batch: batch, source: nil, demo: false)
+    // A retry after the save returns the same references.
+    let duplicate = try store.save([first], batch: batch, source: nil, demo: false)
+    precondition(duplicate.keys == [first.id])
+    state.approved.formUnion(try store.approvedKeys(in: batch))
+    state.approvalSnapshots[first.id] = try store.snapshot(first.id)
+    state.failed.insert(third.id)
+    try store.storeReview(state, key: batch)
+    let afterOne = try context.fetch(FetchDescriptor<Entry>())
+    precondition(afterOne.count == 1 && !afterOne[0].completed)
+    precondition(state.eligible.map(\.id) == [third.id])
+
+    let independent = try ModelContainer(for: Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self,
+                                        configurations: ModelConfiguration(url: url))
+    let sessions = try independent.mainContext.fetch(FetchDescriptor<ReviewSession>())
+    let resumed = sessions.first!.review!
+    precondition(resumed.approved == [first.id] && resumed.flagged == [second.id])
+    precondition(resumed.failed == [third.id] && resumed.pending.map(\.id) == [second.id, third.id])
+
+    let expected = state.approvalSnapshots.removeValue(forKey: first.id)!
+    state.approved.remove(first.id)
+    try store.undoApproval(first.id, batch: batch, snapshot: expected, review: state)
+    let restored = try context.fetch(FetchDescriptor<ReviewSession>()).first!.review!
+    let active = try context.fetch(FetchDescriptor<Entry>())
+    precondition(restored.pending.count == 3 && active.isEmpty)
+
+    _ = try store.save(restored.eligible, batch: batch, source: nil, demo: false)
+    let final = try context.fetch(FetchDescriptor<Entry>())
+    let finalTags = try store.index().tags
+    precondition(Set(final.map(\.key)) == [first.id, third.id])
+    precondition(finalTags.map(\.name) == ["Huddle"])
+    print("Persisted review, provisional tags, partial and batch approval, safe retry, and Undo Add passed.")
+}
+
+try await verifyReview()
