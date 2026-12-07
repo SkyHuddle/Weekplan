@@ -32,7 +32,7 @@ struct RoutineDaySection: View {
 
     private var projected: Result<[RoutineOccurrence], Error> {
         // The query inputs invalidate this projection when another screen saves a routine.
-        _ = (definitions.count, revisions.count, records.count)
+        _ = (definitions.count, revisions.count, records.map(\.mutationID))
         return Result {
             let catalog = TagIndex(tags: tags)
             return try store.occurrences(on: day).filter {
@@ -147,7 +147,7 @@ struct RoutineFocusView: View {
     private var today: RoutineDay { RoutineDay(referenceToday, calendar: calendar) }
 
     private var projected: Result<([RoutineOccurrence], hasOverlap: Bool), Error> {
-        _ = (definitions.count, revisions.count, records.count)
+        _ = (definitions.count, revisions.count, records.map(\.mutationID))
         return Result {
             let projected = try store.occurrences(on: day)
             if let initialOccurrence {
@@ -978,7 +978,7 @@ private struct RoutineOverview: View {
 
     @ViewBuilder
     private var consistency: some View {
-        let _ = records.count
+        let _ = records.map(\.mutationID)
         if let from = today.adding(days: -7), let through = today.adding(days: -1),
            let projected = try? store.occurrences(from: from, through: through) {
             let rows = projected.filter { $0.routineID == id }
