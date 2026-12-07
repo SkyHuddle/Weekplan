@@ -141,8 +141,8 @@ struct CaptureScreen: View {
                     listeningIndicator(elapsed: nil)
                 }
             } else {
-                CapturePebbleReaction(width: 116, expression: .reading, animate: !reduceMotion && scenePhase == .active)
-                    .frame(height: 132)
+                CapturePebbleReaction(width: 132, expression: .reading, animate: !reduceMotion && scenePhase == .active)
+                    .frame(height: 154)
                 Label {
                     Text("Reading…")
                 } icon: {
@@ -188,15 +188,15 @@ struct CaptureScreen: View {
         let drop = -16 * (1 - entry) * (1 - entry) + 5 * squash * squash
         let blinkTime = time.truncatingRemainder(dividingBy: 3.8)
         let blink = max(0, 1 - abs(blinkTime - 1.37) / 0.10)
-        let gaze = elapsed == nil ? 0 : 2.6 * sin(cycle + 0.65)
+        let gaze = elapsed == nil ? 0 : 3.8 * sin(cycle + 0.65)
         let stillWave = [0.4, 0.65, 1, 0.65, 0.4]
 
         return VStack(spacing: 16) {
-            Pebble(width: 116, gaze: gaze, openness: 1 - blink * 0.86)
-                .scaleEffect(x: 1 + 0.075 * squash, y: 1 - 0.085 * squash)
+            Pebble(width: 132, gaze: gaze, openness: 1 - blink * 0.86)
+                .scaleEffect(x: 1 + 0.075 * squash, y: 1 - 0.085 * squash, anchor: .bottom)
                 .rotationEffect(.degrees(-8 + 3 * drift))
                 .offset(y: drop - 5 * drift)
-                .frame(height: 132)
+                .frame(height: 154)
             HStack(spacing: 7) {
                 Circle().fill(Color(red: 1, green: 90 / 255, blue: 82 / 255))
                     .frame(width: 7, height: 7)

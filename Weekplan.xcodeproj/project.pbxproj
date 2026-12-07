@@ -12,6 +12,7 @@
 		100000000000000000000004 /* EntryEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000004; };
 		100000000000000000000005 /* CaptureScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000005; };
 		100000000000000000000006 /* SpeechCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000006; };
+		100000000000000000000008 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000008; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -22,6 +23,7 @@
 		200000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureScreen.swift; sourceTree = "<group>"; };
 		200000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechCapture.swift; sourceTree = "<group>"; };
 		200000000000000000000007 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Weekplan.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		200000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -35,6 +37,7 @@
 			children = (
 				200000000000000000000001, 200000000000000000000002, 200000000000000000000003,
 				200000000000000000000004, 200000000000000000000005, 200000000000000000000006,
+				200000000000000000000008,
 			);
 			path = Weekplan;
 			sourceTree = "<group>";
@@ -51,7 +54,7 @@
 		400000000000000000000001 = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 700000000000000000000002;
-			buildPhases = (500000000000000000000001);
+			buildPhases = (500000000000000000000001, 500000000000000000000002);
 			buildRules = ();
 			dependencies = ();
 			name = Weekplan;
@@ -89,6 +92,15 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXResourcesBuildPhase section */
+		500000000000000000000002 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (100000000000000000000008);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
 		600000000000000000000001 = {
