@@ -6,13 +6,13 @@ Weekplan opens one day at a time. The weekly date rail selects one daily agenda.
 
 | Role | Treatment |
 | --- | --- |
-| Page | Neutral charcoal `#101010` from the system launch screen through Plan, Review, and History. Keep contained reading surfaces graphite. |
-| Contained content | Graphite surface `#1C1C1C` for a transcript, an expanded checklist, an inline proposal, or a selected control. |
+| Page | Neutral near-black `#080808` from the system launch screen through Plan, Review, and History. Keep contained reading surfaces graphite. |
+| Contained content | Graphite `#161616` for reading surfaces, with raised controls at `#222222`. Use these surfaces for a transcript, an expanded checklist, an inline proposal, or a selected control. |
 | Reading | White titles, neutral white supporting text, and light dividers. Times stay distinct through placement, weight, and tabular figures. Keep conflict explanations and recovery text legible at reading size. |
-| Accent | Reserve blue for the open day’s cap, the selected date, navigation accents, and Pebble. Give the selected date a filled surface, today a short line, and unselected days with scheduled tasks a dot. Offer a Today shortcut while browsing another date. Pair state cues with a recognizable shape, a label, or both. |
+| Accent | Use flat cobalt `#085FF6` for the open day’s cap, the selected date, navigation accents, and Pebble. Give the selected date a filled surface, today a short line, and unselected days with scheduled tasks a dot. Offer a Today shortcut while browsing another date. Pair state cues with a recognizable shape, a label, or both. |
 | Approval | One solid light action per decision. A batch approval can lead while the draft row actions remain available. If a row is the only way to approve, give its action visible emphasis. |
 | Recording and destruction | Use a red indicator with an explicit recording label, and give destructive actions recognizable red icon or platform treatment. Stop ends a recording. Delete removes a task. |
-| Liquid Glass | Use native glass for navigation, grouped utility controls, and key selections on supported systems. Keep reading rows and their content panels opaque. Use solid charcoal for navigation and deep blue for the day header on older iOS and with Reduce Transparency or Increase Contrast. |
+| Liquid Glass | Use native glass for navigation, grouped utility controls, and key selections on supported systems. Keep reading rows and their content panels opaque. Use solid charcoal for navigation on older iOS and with Reduce Transparency or Increase Contrast. Increase Contrast deepens the cobalt to `#0747B3`. |
 
 ## Rows and controls
 
@@ -43,3 +43,5 @@ Compare the normal sample, a day with 24 routines, a mixed Review, and a duplica
 - [Yousr’s Mobile Calendar, shared by Collect UI](https://x.com/collectui/status/2128791431863279731), informed the separate date tiles and contextual Today control.
 - [Jibon’s transfer animation](https://x.com/jibonuix07/status/2129916750653530606) informed the brief edge light on successful changes.
 - [Karthik’s DailyLoop study](https://x.com/karthik_designs/status/2004934042701930651) informed the shared checkbox column and quiet, collapsible time groups on busy days.
+- The blue overview panel, white lettering, and neutral surfaces in [prosku.a’s assets carousel](https://x.com/proskuaaa/status/2084279117449716119) informed the planner palette. White text on the sampled cobalt has a 5.28:1 contrast ratio.
+- The weekly chart in Onyx’s fitness study informed the brief movement of the day’s progress ring. Completing or reopening a task moves the arc to its actual fraction. Changing the day or tag displays the new total directly. [Onyx’s motion study](https://x.com/onyx__albert/status/2049016172742398022)

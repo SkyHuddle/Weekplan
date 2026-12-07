@@ -148,7 +148,7 @@ struct RoutineDaySection: View {
             .accessibilityIdentifier("plan.routines.disclosure")
         }
         .foregroundStyle(.white)
-        .background(Color(white: 0.145), in: outline)
+        .background(Theme.raised, in: outline)
         .overlay { outline.strokeBorder(.white.opacity(contrast == .increased ? 0.50 : 0.10)).allowsHitTesting(false) }
     }
 }

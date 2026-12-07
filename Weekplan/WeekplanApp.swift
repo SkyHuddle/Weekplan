@@ -113,8 +113,10 @@ struct WeekplanApp: App {
 
 enum Theme {
     static let background = Color("WeekplanBackground")
-    static let surface = Color(white: 0.11)
-    static let raised = Color(white: 0.16)
+    static let surface = Color(white: 22.0 / 255)
+    static let raised = Color(white: 34.0 / 255)
+    static let dayBlue = Color(red: 8.0 / 255, green: 95.0 / 255, blue: 246.0 / 255)
+    static let strongDayBlue = Color(red: 7.0 / 255, green: 71.0 / 255, blue: 179.0 / 255)
     static let ink = Color(white: 0.055)
     static let red = Color(red: 1, green: 59 / 255, blue: 48 / 255)
     static let muted = Color.white.opacity(0.64)

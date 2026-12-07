@@ -74,8 +74,7 @@ struct WeekplanScreen: View {
     private let leadingColumnWidth: CGFloat = 44
     private let planStackInset: CGFloat = 16
     private let dayPanelInset: CGFloat = 14
-    private let selectedDateSurface = Color(red: 0.13, green: 0.33, blue: 0.54)
-    private let dayTaskSurface = Color(white: 0.108)
+    private var dayBlue: Color { contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue }
     private let dayPanelAccent = Color(red: 0.30, green: 0.73, blue: 0.98)
 
     private var calendar: Calendar {
@@ -581,7 +580,7 @@ struct WeekplanScreen: View {
         content()
             .padding(.horizontal, 2)
             .padding(.vertical, 3)
-            .background(Color(white: 0.114), in: RoundedRectangle(cornerRadius: 16))
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
             .overlay {
                 RoundedRectangle(cornerRadius: 16)
                     .strokeBorder(.white.opacity(contrast == .increased ? 0.4 : 0.08), lineWidth: 1)
@@ -751,7 +750,7 @@ struct WeekplanScreen: View {
             ZStack {
                 shape.fill(.white.opacity(0.04))
                 if selected {
-                    shape.fill(selectedDateSurface)
+                    shape.fill(dayBlue)
                         .overlay { shape.strokeBorder(.white.opacity(contrast == .increased ? 0.6 : 0.16)) }
                         .matchedGeometryEffect(id: selectionID, in: railSelection)
                 }
@@ -888,7 +887,7 @@ struct WeekplanScreen: View {
             addLine("Add a task", iconInset: dayPanelInset) { quickAddTask(on: date) }
         }
         .padding(.bottom, 4)
-        .background(dayTaskSurface)
+        .background(Theme.surface)
         .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 18, bottomTrailingRadius: 18))
     }
 
@@ -922,14 +921,18 @@ struct WeekplanScreen: View {
                     Text(accessibleSize ? fullDate : label.uppercased())
                         .font(.caption2.weight(.semibold))
                         .tracking(accessibleSize ? 0 : 0.9)
-                        .foregroundStyle(.white.opacity(0.91))
+                        .foregroundStyle(.white)
                         .accessibilityLabel(isToday ? "Today, \(fullDate)" : fullDate)
                         .fixedSize(horizontal: false, vertical: true)
                     pageTitle(date.formatted(.dateTime.weekday(.wide)))
                         .accessibilityIdentifier("plan.openDay.title")
                 }
                 Spacer(minLength: 0)
-                if total > 0, !accessibleSize { taskProgressRing(completed: completed, total: total) }
+                if total > 0, !accessibleSize {
+                    taskProgressRing(completed: completed, total: total)
+                        .id(AgendaScope(day: date, tag: activeTag?.key))
+                        .transition(.identity)
+                }
             }
             if total > 0, accessibleSize {
                 Text("\(completed) of \(total) tasks completed")
@@ -942,17 +945,7 @@ struct WeekplanScreen: View {
         .padding(.top, 17)
         .padding(.bottom, 10)
         .frame(maxWidth: .infinity, minHeight: 84, alignment: .leading)
-        .background {
-            let cap = BlueHourCap()
-            if contrast == .increased || reduceTransparency {
-                cap.fill(Color(red: 0.09, green: 0.28, blue: 0.49))
-            } else {
-                cap.fill(LinearGradient(colors: [Color(red: 0.08, green: 0.36, blue: 0.64),
-                                                Color(red: 0.15, green: 0.40, blue: 0.69),
-                                                Color(red: 0.10, green: 0.28, blue: 0.50)],
-                                        startPoint: .topLeading, endPoint: .bottomTrailing))
-            }
-        }
+        .background { BlueHourCap().fill(dayBlue) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("plan.openDay.header")
     }
@@ -962,18 +955,16 @@ struct WeekplanScreen: View {
         let lineWidth: CGFloat = 3
         return ZStack(alignment: .top) {
             Circle().strokeBorder(.white.opacity(0.30), lineWidth: lineWidth)
-            if completed == 0 {
-                Circle().fill(.white)
-                    .frame(width: lineWidth + 1, height: lineWidth + 1)
-            } else {
-                Circle()
-                    .trim(from: 0, to: CGFloat(completed) / CGFloat(total))
-                    .stroke(.white, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .padding(lineWidth / 2)
-            }
+            Circle()
+                .trim(from: 0, to: CGFloat(completed) / CGFloat(total))
+                .stroke(.white, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .padding(lineWidth / 2)
+            Circle().fill(.white)
+                .frame(width: lineWidth, height: lineWidth)
             Text("\(completed)/\(total)")
                 .font(.caption.weight(.semibold).monospacedDigit())
+                .contentTransition(reduceMotion ? .identity : .numericText(value: Double(completed)))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.55)
@@ -981,7 +972,9 @@ struct WeekplanScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: size, height: size)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: completed)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: completed)
+        .id(total)
+        .transition(.identity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Task progress")
         .accessibilityValue(total == 1 ? "\(completed) of 1 task completed" : "\(completed) of \(total) tasks completed")
@@ -994,7 +987,7 @@ struct WeekplanScreen: View {
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
         return VStack(alignment: .leading, spacing: 0) {
             SwipeRow(leading: "Done", toggle: { _ = markDone(entry) }, delete: { _ = remove(entry) },
-                     rowBackground: dayTaskSurface) {
+                     rowBackground: Theme.surface) {
                 HStack(alignment: .top, spacing: 0) {
                     completionButton(entry)
                     layout {
@@ -1406,7 +1399,7 @@ struct WeekplanScreen: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
-            .background(dayTaskSurface, in: RoundedRectangle(cornerRadius: 18))
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18))
             .padding(.horizontal, 16)
         }
     }
