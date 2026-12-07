@@ -2,6 +2,11 @@ import SwiftData
 import SwiftUI
 
 struct RoutineDaySection: View {
+    private struct Scope: Equatable {
+        let day: RoutineDay
+        let filter: UUID?
+    }
+
     let store: RoutineStore
     let date: Date
     let calendar: Calendar
@@ -14,7 +19,11 @@ struct RoutineDaySection: View {
     @Query private var records: [RoutineOccurrenceRecord]
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
     @AppStorage("routinePlannerDisplay") private var display = RoutinePlannerDisplay.automatic.rawValue
-    @State private var lastNonEmptyDay: RoutineDay?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var inlineExpanded: Bool?
+    @State private var lastNonEmptyScope: Scope?
 
     init(store: RoutineStore, date: Date, calendar: Calendar, filter: UUID?, referenceToday: Date = .now,
          openFocus: @escaping () -> Void) {
@@ -29,6 +38,9 @@ struct RoutineDaySection: View {
 
     private var day: RoutineDay { RoutineDay(date, calendar: calendar) }
     private var today: RoutineDay { RoutineDay(referenceToday, calendar: calendar) }
+    private var scope: Scope { Scope(day: day, filter: filter) }
+    private var prefersExpanded: Bool { display == RoutinePlannerDisplay.expanded.rawValue }
+    private var isExpanded: Bool { inlineExpanded ?? prefersExpanded }
 
     private var projected: Result<[RoutineOccurrence], Error> {
         // The query inputs invalidate this projection when another screen saves a routine.
@@ -42,60 +54,117 @@ struct RoutineDaySection: View {
     }
 
     var body: some View {
-        switch projected {
-        case .failure:
-            Button(action: openFocus) {
-                Label("Couldn’t open routines. Try again.", systemImage: "exclamationmark.circle")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.muted)
-                    .frame(minHeight: 44, alignment: .leading)
-            }
-        case .success(let occurrences):
-            if !occurrences.isEmpty || lastNonEmptyDay == day {
-                VStack(alignment: .leading, spacing: 8) {
-                    Button(action: openFocus) {
-                        HStack(spacing: 10) {
-                            Text("Routines")
-                                .font(.title3.weight(.semibold))
-                            Spacer(minLength: 0)
-                            if !occurrences.isEmpty {
-                                Text(progressText(occurrences))
-                                    .font(Theme.rowMetadata.monospacedDigit())
-                                    .foregroundStyle(Theme.muted)
-                            }
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Theme.muted)
-                                .accessibilityHidden(true)
-                        }
-                        .frame(minHeight: 44)
+        Group {
+            switch projected {
+            case .failure:
+                Button(action: openFocus) {
+                    Label("Couldn’t open routines. Try again.", systemImage: "exclamationmark.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.muted)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("View all routines")
-                    .accessibilityValue(occurrences.isEmpty ? "None scheduled" : progressText(occurrences))
-                    .accessibilityAddTraits(.isHeader)
-                    if usesGroups(occurrences), display != RoutinePlannerDisplay.expanded.rawValue,
-                       day == RoutineDay(.now, calendar: calendar), let next = nextTimed(in: occurrences) {
-                        Text("Next: \(next.spec.title) at \(timeText(next.slot, calendar: calendar))")
-                            .font(Theme.rowMetadata)
-                            .foregroundStyle(Theme.muted)
-                    }
-                    RoutineOccurrenceList(store: store, calendar: calendar, occurrences: occurrences,
-                                          grouped: usesGroups(occurrences), startExpanded: display == RoutinePlannerDisplay.expanded.rawValue,
-                                          today: today, canRecord: day <= today)
-                        .id(day)
                 }
-                .padding(.top, 16)
-                .padding(.bottom, 10)
-                .onChange(of: occurrences.count, initial: true) { _, count in
-                    if count > 0 { lastNonEmptyDay = day }
-                }
-                .onChange(of: day) { _, selected in
-                    if !occurrences.isEmpty { lastNonEmptyDay = selected }
+                .buttonStyle(.plain)
+            case .success(let occurrences):
+                if !occurrences.isEmpty || lastNonEmptyScope == scope {
+                    VStack(alignment: .leading, spacing: 0) {
+                        summary(occurrences)
+                        if isExpanded { quickChecklist(occurrences) }
+                    }
+                    .onChange(of: occurrences.count, initial: true) { _, count in
+                        if count > 0 { lastNonEmptyScope = scope }
+                    }
+                    .onChange(of: scope) { _, selected in
+                        if !occurrences.isEmpty { lastNonEmptyScope = selected }
+                    }
                 }
             }
         }
+        .onChange(of: scope) { _, _ in inlineExpanded = nil }
+        .onChange(of: display) { _, _ in inlineExpanded = nil }
+    }
+
+    private func summary(_ occurrences: [RoutineOccurrence]) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        let outline = RoundedRectangle(cornerRadius: 12)
+        let count = occurrences.isEmpty ? "None scheduled" : progressText(occurrences, showsDone: false)
+        let spokenCount = occurrences.isEmpty ? count : progressText(occurrences)
+        return Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                inlineExpanded = !isExpanded
+            }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: "repeat")
+                    .font(.footnote.weight(.semibold))
+                    .accessibilityHidden(true)
+                layout {
+                    Text("Daily routines")
+                        .font(.subheadline.weight(.semibold))
+                        .layoutPriority(1)
+                    if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    Text(count)
+                        .font(Theme.rowMetadata.monospacedDigit())
+                        .foregroundStyle(Theme.muted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .foregroundStyle(.white)
+            .background(.white.opacity(contrast == .increased ? 0.12 : 0.06), in: outline)
+            .overlay {
+                if contrast == .increased {
+                    outline.strokeBorder(.white.opacity(0.42))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .contentShape(outline)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Daily routines")
+        .accessibilityValue("\(isExpanded ? "Expanded" : "Collapsed"), \(spokenCount)")
+        .accessibilityHint(isExpanded ? "Hides routines for the selected day" : "Shows routines for the selected day")
+        .accessibilityAction(named: Text("View all routines")) { openFocus() }
+        .accessibilityIdentifier("plan.routines.disclosure")
+    }
+
+    private func quickChecklist(_ occurrences: [RoutineOccurrence]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if usesGroups(occurrences), !prefersExpanded,
+               day == today, let next = nextTimed(in: occurrences) {
+                Text("Next: \(next.spec.title) at \(timeText(next.slot, calendar: calendar))")
+                    .font(Theme.rowMetadata)
+                    .foregroundStyle(Theme.muted)
+                    .padding(.top, 8)
+            }
+            RoutineOccurrenceList(store: store, calendar: calendar, occurrences: occurrences,
+                                  grouped: usesGroups(occurrences), startExpanded: prefersExpanded,
+                                  today: today, canRecord: day <= today)
+                .id(day)
+            Button(action: openFocus) {
+                HStack(spacing: 8) {
+                    Text("View all routines")
+                    Image(systemName: "arrow.up.right")
+                        .imageScale(.small)
+                        .accessibilityHidden(true)
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 11)
     }
 
     private func usesGroups(_ occurrences: [RoutineOccurrence]) -> Bool {
@@ -374,9 +443,11 @@ private enum RoutinePlannerDisplay: String, CaseIterable, Identifiable {
     }
 }
 
-private func progressText(_ rows: [RoutineOccurrence]) -> String {
+private func progressText(_ rows: [RoutineOccurrence], showsDone: Bool = true) -> String {
     let relevant = rows.filter { $0.skippedAt == nil }
-    return relevant.isEmpty ? "All skipped" : "\(relevant.filter { $0.completedAt != nil }.count) of \(relevant.count) done"
+    guard !relevant.isEmpty else { return "All skipped" }
+    let done = relevant.filter { $0.completedAt != nil }.count
+    return showsDone ? "\(done) of \(relevant.count) done" : "\(done) of \(relevant.count)"
 }
 
 private let routineDayparts: [RoutineDaypart] = [.morning, .afternoon, .evening, .beforeBed, .anytime]
@@ -896,7 +967,7 @@ private struct RoutineLibraryView: View {
                         }
                     }
                     .frame(minHeight: 44)
-                    Text("Automatic displays up to four occurrences inline. Larger groups use daypart summaries.")
+                    Text("Automatic keeps routines folded in Plan. Open the section to check off an occurrence.")
                         .font(Theme.rowMetadata)
                         .foregroundStyle(Theme.muted)
                 }

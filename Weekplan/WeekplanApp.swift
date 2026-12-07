@@ -65,7 +65,8 @@ struct WeekplanApp: App {
 
 enum Theme {
     static let background = Color("WeekplanBackground")
-    static let surface = Color(red: 25 / 255, green: 29 / 255, blue: 36 / 255)
+    static let surface = Color(red: 30 / 255, green: 32 / 255, blue: 36 / 255)
+    static let raised = Color(red: 41 / 255, green: 44 / 255, blue: 49 / 255)
     static let ink = Color(white: 0.055)
     static let red = Color(red: 1, green: 59 / 255, blue: 48 / 255)
     static let muted = Color.white.opacity(0.64)
@@ -201,7 +202,7 @@ extension View {
     func weekplanGlass<S: Shape>(
         in shape: S,
         interactive: Bool = true,
-        fallback: Color = Theme.surface
+        fallback: Color = Theme.raised
     ) -> some View {
         modifier(WeekplanGlassEffect(shape: shape, interactive: interactive, fallback: fallback))
     }

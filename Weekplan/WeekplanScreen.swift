@@ -36,11 +36,12 @@ struct WeekplanScreen: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.layoutDirection) private var weekNavigationDirection
     @Environment(\.scenePhase) private var scenePhase
+    @ScaledMetric(relativeTo: .title2) private var plannerWordmarkSize: CGFloat = 26
     @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 32
     @ScaledMetric(relativeTo: .body) private var dateNumberSize: CGFloat = 18
-    @ScaledMetric(relativeTo: .body) private var taskTitleSize: CGFloat = 16
-    @ScaledMetric(relativeTo: .body) private var dayShellBlendDepth: CGFloat = 225
+    @ScaledMetric(relativeTo: .body) private var taskTitleSize: CGFloat = 17
     @Namespace private var dockSelection
     @Query(sort: \Entry.created) private var entries: [Entry]
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
@@ -65,21 +66,21 @@ struct WeekplanScreen: View {
     @State private var seeded = false
     @State private var saveError = false
     @State private var scrollReset = 0
+    @State private var showingWeekJump = false
+    @State private var weekJumpDate = Date.now
     private let leadingColumnWidth: CGFloat = 44
-    private let planStackInset: CGFloat = 12
+    private let planStackInset: CGFloat = 16
     private let dayPanelInset: CGFloat = 10
     private let daySheetInset: CGFloat = 6
-    private let dateRailSurface = Color(red: 25 / 255, green: 29 / 255, blue: 35 / 255)
-    private let selectedDateSurface = Color(red: 48 / 255, green: 66 / 255, blue: 83 / 255)
-    private let dayTaskSurface = Color(red: 23 / 255, green: 27 / 255, blue: 34 / 255)
+    private let dateRailSurface = Theme.surface
+    private let selectedDateSurface = Color(red: 8 / 255, green: 93 / 255, blue: 145 / 255)
+    private let dayTaskSurface = Theme.surface
     private let dayHeaderStart = Color(red: 7 / 255, green: 85 / 255, blue: 129 / 255)
     private let dayHeaderEnd = Color(red: 6 / 255, green: 107 / 255, blue: 152 / 255)
     private let dayHeaderHighContrast = Color(red: 6 / 255, green: 73 / 255, blue: 109 / 255)
-    private let dayShellMid = Color(red: 33 / 255, green: 80 / 255, blue: 107 / 255)
-    private let dayShellBase = Color(red: 35 / 255, green: 46 / 255, blue: 58 / 255)
     private let dayPanelAccent = Color(red: 0, green: 180 / 255, blue: 237 / 255)
-    private let foldedDaysSurface = Color(red: 22 / 255, green: 26 / 255, blue: 32 / 255)
-    private let foldedDaysOutline = Color(red: 37 / 255, green: 44 / 255, blue: 53 / 255)
+    private let foldedDaysSurface = Color(red: 32 / 255, green: 34 / 255, blue: 38 / 255)
+    private let foldedDaysOutline = Color(red: 52 / 255, green: 56 / 255, blue: 62 / 255)
 
     private var calendar: Calendar {
         var result = Calendar(identifier: .gregorian)
@@ -155,7 +156,12 @@ struct WeekplanScreen: View {
             case .edit(let entry):
                 entryEditor(entry)
             case .search:
-                EntryDirectory(title: activeTag.map { "Search · \($0.name)" } ?? "Search", entries: filteredPlans, searchable: true, select: openEntry)
+                EntryDirectory(title: activeTag.map { "Search · \($0.name)" } ?? "Search", entries: filteredPlans, searchable: true, select: openEntry,
+                               openInbox: { sheet = .inbox }, openHistory: {
+                                   earlierTimeProposal = nil
+                                   showingHistory = true
+                                   sheet = nil
+                               })
             case .inbox:
                 EntryDirectory(title: activeTag.map { "Unscheduled · \($0.name)" } ?? "Inbox",
                                entries: inbox, searchable: false, select: openEntry)
@@ -227,14 +233,11 @@ struct WeekplanScreen: View {
                 launch: launch,
                 entries: entries,
                 finish: { day, _, tag in
-                    if let tag {
+                    if tag != nil || day != nil {
                         tab = .plan
                         showingHistory = false
-                        selectTag(tag)
-                    } else if let day {
-                        tab = .plan
-                        showingHistory = false
-                        select(day)
+                        if let tag { selectTag(tag) }
+                        if let day { select(day) }
                     }
                 }
             )
@@ -302,7 +305,7 @@ struct WeekplanScreen: View {
     private var plannerPage: some View {
         VStack(spacing: 0) {
             header
-            if !tags.isEmpty { tagFilters }
+            if tab == .ideas, !tags.isEmpty { tagFilters }
             if tab == .plan { dateStrip }
             if !waitingReviews.isEmpty { waitingReviewButton }
             ScrollViewReader { proxy in
@@ -372,36 +375,79 @@ struct WeekplanScreen: View {
     private var tagFilters: some View {
         let pinned = Array(tags.filter(\.pinned).prefix(4))
         let defaults = pinned.isEmpty ? Array(tags.prefix(3)) : pinned
-        let visible = defaults + [activeTag].compactMap { $0 }.filter { tag in !defaults.contains { $0.key == tag.key } }
-        return ScrollView(.horizontal) {
-            HStack(spacing: 7) {
-                filterButton("All tags", key: nil)
-                ForEach(visible, id: \.key) { tag in filterButton(tag.name, key: tag.key) }
-                Button { sheet = .tags } label: {
-                    Label("Tags", systemImage: "ellipsis")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.muted)
-                        .frame(minHeight: 44)
-                        .padding(.horizontal, 8)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityHint("Browse and manage tags")
+        let extra = [activeTag].compactMap { $0 }.filter { tag in !defaults.contains { $0.key == tag.key } }
+        let visible = extra + defaults
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                filterButton("All", key: nil)
+                tagButtons(visible)
+                moreTagsButton
             }
-            .padding(.horizontal, 20)
+            .fixedSize(horizontal: true, vertical: false)
+            HStack(spacing: 4) {
+                filterButton("All", key: nil)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 4) { tagButtons(visible) }
+                    }
+                    .scrollIndicators(.hidden)
+                    .onChange(of: filter, initial: true) { _, key in
+                        if let key { proxy.scrollTo(key, anchor: .center) }
+                    }
+                }
+                moreTagsButton
+            }
         }
-        .scrollIndicators(.hidden)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, tab == .plan ? dayPanelInset : 20)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tags")
     }
 
+    private func tagButtons(_ visible: [WeekTag]) -> some View {
+        ForEach(visible, id: \.key) { tag in
+            filterButton(tag.name, key: tag.key).id(tag.key)
+        }
+    }
+
+    private var moreTagsButton: some View {
+        Button { sheet = .tags } label: {
+            Group {
+                if tags.isEmpty {
+                    Label("Tags", systemImage: "plus")
+                } else {
+                    Image(systemName: "ellipsis")
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.muted)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(.white.opacity(0.06), in: Capsule())
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("More tags")
+        .accessibilityHint("Browse and manage tags")
+        .accessibilityIdentifier(tab == .plan ? "plan.tag.more" : "ideas.tag.more")
+    }
+
     private func filterButton(_ name: String, key: UUID?) -> some View {
         let selected = key == activeTag?.key
+        let context = tab == .plan ? "plan" : "ideas"
         return Button { selectTag(key) } label: {
-            TagChip(title: name, selected: selected)
+            Text(name)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(selected ? Theme.ink : Theme.muted)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(selected ? .white : .white.opacity(0.06), in: Capsule())
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
+        .accessibilityLabel(key == nil ? "All tags" : name)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("\(context).tag.\(key?.uuidString ?? "all")")
     }
 
     private func selectTag(_ key: UUID?) {
@@ -411,129 +457,171 @@ struct WeekplanScreen: View {
     }
 
     private var header: some View {
-        WeekplanGlassGroup(spacing: 8) {
-            ZStack {
-                Text("Weekplan")
-                    .font(.system(.body, weight: .bold))
-                    .tracking(-0.3)
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .accessibilityAddTraits(.isHeader)
-                    .allowsHitTesting(false)
-
-                HStack(spacing: 0) {
-                    if tab == .plan {
-                        toolbarGroup {
-                            icon("chevron.left", label: "Previous week") { moveWeek(-1) }
-                            icon("chevron.right", label: "Next week") { moveWeek(1) }
-                        }
-                    }
-                    Spacer()
-                    toolbarGroup {
-                        icon("magnifyingglass", label: "Search tasks") { sheet = .search }
-                        icon("gearshape", label: "Settings") { sheet = .settings }
-                    }
+        WeekplanGlassGroup(spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    headerWordmark.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    headerActions.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    headerWordmark
+                    headerActions.frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 44)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 5)
+        .sheet(isPresented: $showingWeekJump) { weekJumpSheet }
     }
 
-    private func toolbarGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 0, content: content)
-            .weekplanGlass(in: Capsule(), interactive: false)
+    private var headerWordmark: some View {
+        VStack(alignment: .leading, spacing: -5) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text("Weekplan")
+                    .foregroundStyle(.white)
+                    .tracking(-0.75)
+                Text(".")
+                    .foregroundStyle(dayPanelAccent)
+                    .accessibilityHidden(true)
+            }
+            .font(.system(size: plannerWordmarkSize, weight: .semibold))
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+
+            if tab == .plan { weekRange }
+        }
+    }
+
+    private var headerActions: some View {
+        HStack(spacing: 8) {
+            icon("magnifyingglass", label: "Search tasks") { sheet = .search }
+            icon("gearshape", label: "Settings") { sheet = .settings }
+        }
     }
 
     private var dateStrip: some View {
-        VStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    weekRange.fixedSize()
-                    Spacer(minLength: 2)
-                    weekActions.fixedSize(horizontal: true, vertical: false)
+        ViewThatFits(in: .horizontal) {
+            dateCells
+                .simultaneousGesture(weekPagingGesture)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    dateCells.fixedSize(horizontal: true, vertical: false)
                 }
-                HStack(spacing: 8) {
-                    weekRange.fixedSize()
-                    Spacer(minLength: 2)
-                    historyButton
-                    planTools(compact: true)
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    weekRange
-                    HStack(spacing: 8) {
-                        historyButton
-                        planTools(compact: true)
-                    }
+                .scrollIndicators(.hidden)
+                .onChange(of: openDay, initial: true) {
+                    let date = calendar.startOfDay(for: openDay)
+                    proxy.scrollTo(date, anchor: .center)
                 }
             }
-            .font(Theme.rowMetadata)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20)
-            ViewThatFits(in: .horizontal) {
-                dateCells
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal) {
-                        dateCells.fixedSize(horizontal: true, vertical: false)
-                    }
-                    .scrollIndicators(.hidden)
-                    .onChange(of: openDay, initial: true) {
-                        let date = calendar.startOfDay(for: openDay)
-                        proxy.scrollTo(date, anchor: .center)
-                    }
-                }
-            }
-            .padding(.horizontal, 2)
-            .padding(.vertical, 3)
-            .frame(maxWidth: .infinity)
-            .background(dateRailSurface, in: RoundedRectangle(cornerRadius: 17))
-            .padding(.horizontal, planStackInset)
+        }
+        .padding(.horizontal, 2)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity)
+        .background(dateRailSurface, in: RoundedRectangle(cornerRadius: 17))
+        .padding(.horizontal, planStackInset)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Week dates")
+        .accessibilityIdentifier("plan.dateRail")
+        .accessibilityAction(named: Text("Previous week")) { moveWeek(-1) }
+        .accessibilityAction(named: Text("Next week")) { moveWeek(1) }
+    }
+
+    private var weekPagingGesture: some Gesture {
+        DragGesture(minimumDistance: 12).onEnded { value in
+            let distance = value.translation.width
+            let completion = value.predictedEndTranslation.width
+            guard abs(distance) >= 24, abs(distance) > abs(value.translation.height) * 1.4,
+                  abs(distance) >= 48 || abs(completion) >= 72 else { return }
+            let next = distance < 0 ? 1 : -1
+            moveWeek(weekNavigationDirection == .rightToLeft ? -next : next)
         }
     }
 
     private var weekRange: some View {
-        Text(weekLabel)
-            .fontWeight(.semibold)
-            .foregroundStyle(.white.opacity(0.84))
+        Menu {
+            Section {
+                Button("Today", systemImage: "calendar") { select(today) }
+                Button("Jump to date", systemImage: "calendar.badge.clock") {
+                    weekJumpDate = openDay
+                    showingWeekJump = true
+                }
+                Button("Previous week", systemImage: "chevron.backward") { moveWeek(-1) }
+                Button("Next week", systemImage: "chevron.forward") { moveWeek(1) }
+            }
+            weekActions
+            planTools
+        } label: {
+            HStack(spacing: 6) {
+                Text(weekLabel)
+                    .font(Theme.rowMetadata)
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.medium))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.muted)
+            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("plan.weekRange")
+        .accessibilityHint("Browse weeks and planner shortcuts")
+    }
+
+    private var weekJumpSheet: some View {
+        NavigationStack {
+            ScrollView {
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        DatePicker("Date", selection: $weekJumpDate, displayedComponents: .date)
+                            .datePickerStyle(.compact)
+                    } else {
+                        DatePicker("Date", selection: $weekJumpDate, displayedComponents: .date)
+                            .datePickerStyle(.graphical)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .accessibilityIdentifier("plan.jumpDate.picker")
+            }
+            .background(Theme.background.ignoresSafeArea())
+            .navigationTitle("Jump to date")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showingWeekJump = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Go") {
+                        select(calendar.startOfDay(for: weekJumpDate))
+                        showingWeekJump = false
+                    }
+                    .accessibilityIdentifier("plan.jumpDate.go")
+                }
+            }
+        }
+        .tint(.white)
+        .environment(\.calendar, calendar)
     }
 
     private var weekActions: some View {
         let inboxTitle = activeTag == nil ? "Inbox" : "Unscheduled"
-        return HStack(spacing: 10) {
-            if !calendar.isDate(openDay, inSameDayAs: today) {
-                Button { select(today) } label: {
-                    Text("Today")
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.white)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-            }
-            Button {
+        return Section {
+            Button(inbox.isEmpty ? inboxTitle : "\(inboxTitle) · \(inbox.count)", systemImage: "tray") {
                 sheet = .inbox
-            } label: {
-                Text(inbox.isEmpty ? inboxTitle : "\(inboxTitle) · \(inbox.count)")
-                    .foregroundStyle(Theme.muted)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
             }
-            historyButton
-            planTools(compact: false)
+            Button("History", systemImage: "clock.arrow.circlepath") {
+                earlierTimeProposal = nil
+                showingHistory = true
+            }
         }
     }
 
-    private func planTools(compact: Bool) -> some View {
-        let inboxTitle = activeTag == nil ? "Inbox" : "Unscheduled"
+    private var planTools: some View {
         let currentDay = calendar.isDate(openDay, inSameDayAs: today)
         let canPreviewMove = currentDay && !tasks(on: openDay).isEmpty
-        return Menu {
-            if compact {
-                if !currentDay {
-                    Button("Today", systemImage: "calendar") { select(today) }
-                }
-                Button(inbox.isEmpty ? inboxTitle : "\(inboxTitle) · \(inbox.count)", systemImage: "tray") {
-                    sheet = .inbox
-                }
-            }
+        return Section {
             Button(currentDay ? "Today’s routines" : "Routines for this day", systemImage: "repeat") {
                 sheet = .routineFocus(openDay)
             }
@@ -544,14 +632,7 @@ struct WeekplanScreen: View {
                     prepareMove()
                 }
             }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.muted)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
         }
-        .accessibilityLabel("Plan options")
     }
 
     private var historyButton: some View {
@@ -568,15 +649,18 @@ struct WeekplanScreen: View {
     }
 
     private var dateCells: some View {
-        HStack(spacing: 2) {
+        let scheduled = scheduledTasksByDay
+        return HStack(spacing: 2) {
             ForEach(week.days, id: \.self) { day in
                 let isSelected = calendar.isDate(day, inSameDayAs: openDay)
                 let isToday = calendar.isDate(day, inSameDayAs: today)
+                let taskCount = scheduled[calendar.startOfDay(for: day)]?.count ?? 0
                 let spokenDate = day.formatted(date: .complete, time: .omitted)
                 Button { select(day) } label: {
-                    dateLabel(day, selected: isSelected, isToday: isToday)
+                    dateLabel(day, selected: isSelected, isToday: isToday, hasTasks: taskCount > 0)
                 }
                 .accessibilityLabel(isToday ? "Today, \(spokenDate)" : spokenDate)
+                .accessibilityValue(taskCount == 1 ? "1 scheduled task" : "\(taskCount) scheduled tasks")
                 .accessibilityIdentifier("plan.date.\(calendar.component(.weekday, from: day))")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .id(day)
@@ -584,16 +668,16 @@ struct WeekplanScreen: View {
         }
     }
 
-    private func dateLabel(_ day: Date, selected: Bool, isToday: Bool) -> some View {
-        VStack(spacing: 3) {
-            Text(day, format: .dateTime.day())
-                .font(.system(size: dateNumberSize, weight: selected ? .semibold : .regular))
-                .monospacedDigit()
-                .foregroundStyle(.white)
+    private func dateLabel(_ day: Date, selected: Bool, isToday: Bool, hasTasks: Bool) -> some View {
+        VStack(spacing: 1) {
             Text(day.formatted(.dateTime.weekday(.abbreviated)).uppercased())
                 .font(.caption2.weight(.semibold))
                 .tracking(0.45)
                 .foregroundStyle(selected ? .white : Theme.muted)
+            Text(day, format: .dateTime.day())
+                .font(.system(size: dateNumberSize, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(.white)
         }
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 3)
@@ -610,13 +694,15 @@ struct WeekplanScreen: View {
             }
         }
         .overlay(alignment: .bottom) {
-            ZStack {
-                if selected {
-                    Capsule().fill(dayPanelAccent).frame(width: 14, height: 2)
-                }
+            HStack(spacing: 4) {
                 if isToday {
                     Circle().fill(.white).frame(width: 3, height: 3)
-                        .offset(x: selected ? 12 : 0)
+                }
+                if selected {
+                    Capsule().fill(.white).frame(width: 14, height: 2)
+                }
+                if hasTasks, !selected {
+                    Circle().fill(.white.opacity(0.48)).frame(width: 3, height: 3)
                 }
             }
             .frame(height: 4)
@@ -629,136 +715,199 @@ struct WeekplanScreen: View {
 
     private var weekLabel: String {
         guard let start = week.days.first, let end = week.days.last else { return "" }
+        if !calendar.isDate(start, equalTo: end, toGranularity: .year) {
+            let style = Date.FormatStyle.dateTime.month(.abbreviated).day().year()
+            return "\(start.formatted(style)) – \(end.formatted(style))"
+        }
         let first = start.formatted(.dateTime.month(.abbreviated).day())
         let last = calendar.isDate(start, equalTo: end, toGranularity: .month)
             ? end.formatted(.dateTime.day()) : end.formatted(.dateTime.month(.abbreviated).day())
         let year = calendar.isDate(end, equalTo: today, toGranularity: .year)
             ? "" : ", \(end.formatted(.dateTime.year()))"
-        return "\(first)–\(last)\(year)"
+        return "\(first) – \(last)\(year)"
+    }
+
+    private var scheduledTasksByDay: [Date: [Entry]] {
+        let calendar = self.calendar
+        let tagIndex = index
+        let tag = filter.flatMap(tagIndex.tag)?.key
+        let days = Set(week.days)
+        var scheduled: [Date: [Entry]] = [:]
+        for entry in entries where entry.kind == .plan && entry.archivedAt == nil {
+            guard let day = entry.plannedDay.map({ calendar.startOfDay(for: $0) }), days.contains(day),
+                  tagIndex.matches(entry.tagKeys, filter: tag) else { continue }
+            scheduled[day, default: []].append(entry)
+        }
+        return scheduled
     }
 
     private var weekStack: some View {
-        let tasks = self.tasks(on: openDay)
+        let scheduled = scheduledTasksByDay
+        let planned = scheduled[calendar.startOfDay(for: openDay), default: []]
         return VStack(alignment: .leading, spacing: 0) {
-            openDayPanel(tasks)
+            openDayPanel(tasks(on: openDay), planned: planned)
                 .padding(.horizontal, planStackInset)
                 .padding(.top, 7)
 
-            VStack(alignment: .leading, spacing: 0) {
-                RoutineDaySection(store: routineStore, date: openDay, calendar: calendar, filter: activeTag?.key,
-                                  referenceToday: today) {
-                    sheet = .routineFocus(openDay)
-                }
-                completedToday(for: .plan, expanded: $showingCompletedTasks)
-            }
-            .padding(.horizontal, 20)
+            completedToday(for: .plan, expanded: $showingCompletedTasks)
+                .padding(.horizontal, 20)
 
-            closedDays
+            closedDays(scheduled)
                 .padding(.horizontal, planStackInset)
                 .padding(.top, 7)
         }
     }
 
-    private func openDayPanel(_ tasks: [Entry]) -> some View {
+    private func openDayPanel(_ tasks: [Entry], planned: [Entry]) -> some View {
         let shell = RoundedRectangle(cornerRadius: 22)
-        let sheet = RoundedRectangle(cornerRadius: 15)
+        let well = RoundedRectangle(cornerRadius: 15)
+        let completed = planned.filter { EntryLifecycle($0).isComplete }.count
         return VStack(alignment: .leading, spacing: 0) {
-            openDayHeader(count: tasks.count)
+            openDayHeader(completed: completed, total: planned.count)
+                .background(alignment: .top) { dayCap }
             VStack(alignment: .leading, spacing: 0) {
+                tagFilters
                 ForEach(tasks, id: \.key) { entry in
                     if entry.key != tasks.first?.key { Line().padding(.leading, dayPanelInset) }
                     taskRow(entry)
                 }
-                if tasks.isEmpty, let activeTag {
-                    Text("No \(activeTag.name) tasks on this day.")
+                if tasks.isEmpty {
+                    Text(emptyScheduleMessage(hasPlannedTasks: !planned.isEmpty))
                         .font(Theme.rowMetadata)
                         .foregroundStyle(Theme.muted)
                         .padding(.leading, dayPanelInset)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 8)
+                        .accessibilityIdentifier("plan.openDay.empty")
                 }
-                addLine("Add a task", iconInset: dayPanelInset) { capture = launch(voice: false) }
+                addLine("Add a task", iconInset: dayPanelInset) {
+                    capture = launch(voice: false, defaultDay: openDay)
+                }
+                RoutineDaySection(store: routineStore, date: openDay, calendar: calendar, filter: activeTag?.key,
+                                  referenceToday: today) {
+                    sheet = .routineFocus(openDay)
+                }
+                .padding(.leading, 12)
             }
             .padding(.top, 2)
             .padding(.bottom, 1)
             .padding(.trailing, dayPanelInset)
-            .background(dayTaskSurface)
-            .clipShape(sheet)
-            .overlay {
-                sheet.strokeBorder(.white.opacity(contrast == .increased ? 0.30 : 0.08))
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+            .background(dayTaskSurface, in: well)
             .padding(.horizontal, daySheetInset)
             .padding(.bottom, daySheetInset)
         }
-        .background {
-            GeometryReader { geometry in
-                let fraction = min(1, dayShellBlendDepth / max(geometry.size.height, 1))
-                let start = contrast == .increased ? dayHeaderHighContrast : dayHeaderStart
-                let bright = contrast == .increased ? dayHeaderHighContrast : dayHeaderEnd
-                shell.fill(LinearGradient(stops: [
-                    .init(color: start, location: 0),
-                    .init(color: bright, location: fraction * 0.37),
-                    .init(color: dayShellMid, location: fraction * 0.56),
-                    .init(color: dayShellBase, location: fraction)
-                ], startPoint: .top, endPoint: .bottom))
-            }
-            .accessibilityHidden(true)
-        }
+        .background(dayTaskSurface, in: shell)
+        .clipShape(shell)
         .overlay {
-            shell.strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.13))
+            shell.strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.08))
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
     }
 
-    private func openDayHeader(count: Int) -> some View {
+    private var dayCap: some View {
+        GeometryReader { geometry in
+            let height = max(geometry.size.height, 1)
+            let depth = height + 18
+            let start = contrast == .increased ? dayHeaderHighContrast : dayHeaderStart
+            let end = contrast == .increased ? dayHeaderHighContrast : dayHeaderEnd
+            LinearGradient(stops: [
+                .init(color: start, location: 0),
+                .init(color: end, location: height / depth),
+                .init(color: dayTaskSurface, location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+            .frame(height: depth)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func emptyScheduleMessage(hasPlannedTasks: Bool) -> String {
+        if hasPlannedTasks { return "All scheduled tasks are complete." }
+        if let activeTag { return "No \(activeTag.name) tasks scheduled." }
+        return "No tasks scheduled."
+    }
+
+    private func openDayHeader(completed: Int, total: Int) -> some View {
         let date = openDay.formatted(.dateTime.month(.abbreviated).day())
         let showingToday = calendar.isDate(openDay, inSameDayAs: today)
         let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
 
-        return VStack(alignment: .leading, spacing: 4) {
-            pageTitle(openDay.formatted(.dateTime.weekday(.wide)))
-            layout {
+        return layout {
+            VStack(alignment: .leading, spacing: 4) {
+                pageTitle(openDay.formatted(.dateTime.weekday(.wide)))
+                    .accessibilityIdentifier("plan.openDay.title")
                 Text(showingToday ? "Today · \(date)" : date)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                Text(count == 1 ? "1 active task" : "\(count) active tasks")
-                    .fontWeight(.semibold)
-                    .monospacedDigit()
+                    .font(Theme.rowMetadata)
+                    .foregroundStyle(.white.opacity(contrast == .increased ? 1 : 0.96))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .font(Theme.rowMetadata)
-            .foregroundStyle(.white.opacity(contrast == .increased ? 1 : 0.92))
+            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            if total > 0 {
+                taskProgressRing(completed: completed, total: total)
+            }
         }
         .padding(.horizontal, dayPanelInset + daySheetInset + 1)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
     }
 
-    private var closedDays: some View {
+    private func taskProgressRing(completed: Int, total: Int) -> some View {
+        let size: CGFloat = dynamicTypeSize.isAccessibilitySize ? 58 : 41
+        let lineWidth: CGFloat = 3
+        return ZStack(alignment: .top) {
+            Circle().strokeBorder(.white.opacity(0.30), lineWidth: lineWidth)
+            if completed == 0 {
+                Circle().fill(.white)
+                    .frame(width: lineWidth + 1, height: lineWidth + 1)
+            } else {
+                Circle()
+                    .trim(from: 0, to: CGFloat(completed) / CGFloat(total))
+                    .stroke(.white, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .padding(lineWidth / 2)
+            }
+            Text("\(completed)/\(total)")
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
+                .padding(5)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: size, height: size)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Task progress")
+        .accessibilityValue(total == 1 ? "\(completed) of 1 task completed" : "\(completed) of \(total) tasks completed")
+        .accessibilityIdentifier("plan.openDay.progress")
+    }
+
+    private func closedDays(_ scheduled: [Date: [Entry]]) -> some View {
         let days = week.days.filter { !calendar.isDate($0, inSameDayAs: openDay) }
         let surface = RoundedRectangle(cornerRadius: 16)
         return VStack(spacing: 0) {
             ForEach(days, id: \.self) { day in
                 if day != days.first { Line().padding(.horizontal, 9) }
-                let count = self.tasks(on: day).count
+                let count = scheduled[day, default: []].count
                 Button { select(day) } label: {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 9) {
                         Text(day.formatted(.dateTime.weekday(.wide)))
                             .font(Theme.rowTitle)
                             .foregroundStyle(.white.opacity(0.88))
                         Spacer(minLength: 0)
                         if count > 0 {
-                            Text(count, format: .number)
-                                .font(.footnote.weight(.semibold).monospacedDigit())
+                            Text(count == 1 ? "1 task" : "\(count) tasks")
+                                .font(Theme.rowMetadata.monospacedDigit())
                                 .foregroundStyle(Theme.muted)
-                                .fixedSize()
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.muted)
+                            .accessibilityHidden(true)
                     }
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 13)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
@@ -1140,6 +1289,7 @@ struct WeekplanScreen: View {
 
     private var bottomBar: some View {
         dockControls
+            .frame(maxWidth: 362)
             .weekplanGlass(in: Capsule(), interactive: false)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Weekplan navigation")
@@ -1150,21 +1300,21 @@ struct WeekplanScreen: View {
     }
 
     private var dockControls: some View {
-        HStack(spacing: dynamicTypeSize.isAccessibilitySize ? 6 : 12) {
+        HStack(spacing: dynamicTypeSize.isAccessibilitySize ? 4 : 8) {
             tabButton(.plan, title: "Plan", icon: "calendar")
             Button {
                 earlierTimeProposal = nil
                 capture = launch(voice: true)
             } label: {
                 ZStack(alignment: .bottomTrailing) {
-                    Pebble(width: 40)
-                        .frame(width: 49, height: 49)
+                    Pebble(width: 45)
+                        .frame(width: 54, height: 54)
                     Image(systemName: "mic.fill")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(Theme.ink)
-                        .frame(width: 17, height: 17)
-                        .background(.white, in: Circle())
-                        .overlay { Circle().strokeBorder(Theme.background, lineWidth: 1) }
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(selectedDateSurface, in: Circle())
+                        .overlay { Circle().strokeBorder(dayPanelAccent.opacity(0.72), lineWidth: 1) }
                         .accessibilityHidden(true)
                 }
                 .contentShape(Circle())
@@ -1187,23 +1337,25 @@ struct WeekplanScreen: View {
             showingHistory = false
             if !returningFromHistory || switchingTab { scrollReset += 1 }
         } label: {
-            VStack(spacing: 4) {
+            VStack(spacing: 3) {
                 Image(systemName: icon)
-                    .font(.subheadline.weight(.medium))
-                    .symbolVariant(isSelected ? .fill : .none)
-                Text(title).font(.caption2.weight(isSelected ? .semibold : .medium))
+                    .font(.body.weight(.medium))
+                Text(title).font(.caption.weight(isSelected ? .semibold : .medium))
             }
             .foregroundStyle(isSelected ? .white : Theme.muted)
-            .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 8 : 12)
-            .frame(minWidth: dynamicTypeSize.isAccessibilitySize ? 56 : 78, minHeight: 49)
-            .background {
+            .padding(.bottom, 5)
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 54)
+            .overlay(alignment: .bottom) {
                 if isSelected {
                     Capsule()
-                        .fill(.white.opacity(contrast == .increased ? 0.24 : 0.14))
+                        .fill(contrast == .increased ? .white : dayPanelAccent)
+                        .frame(width: 16, height: 2)
                         .matchedGeometryEffect(id: "dock-selection", in: dockSelection)
+                        .padding(.bottom, 4)
+                        .accessibilityHidden(true)
                 }
             }
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
         }
         .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -1212,10 +1364,11 @@ struct WeekplanScreen: View {
     private func icon(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Theme.muted)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+                .font(.system(size: 21, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 48, height: 48)
+                .contentShape(RoundedRectangle(cornerRadius: 16))
+                .weekplanGlass(in: RoundedRectangle(cornerRadius: 16))
         }
         .accessibilityLabel(label)
     }
@@ -1520,12 +1673,12 @@ struct WeekplanScreen: View {
     }
 
     private func launch(voice: Bool, kind: EntryKind = .plan, source: Entry? = nil,
-                        resuming: ReviewSession? = nil, startRoutine: Bool = false) -> CaptureLaunch {
+                        resuming: ReviewSession? = nil, startRoutine: Bool = false, defaultDay: Date? = nil) -> CaptureLaunch {
         let defaultTags = source.map { index.direct($0).map(\.name) } ?? [activeTag?.name].compactMap { $0 }
         let names = tags.flatMap { [$0.name] + $0.aliases }
         let selectedCategory = kind == .idea ? category ?? .projects : .projects
         return CaptureLaunch(
-            parser: CaptureParser(calendar: calendar, today: today, week: week, defaultDay: nil,
+            parser: CaptureParser(calendar: calendar, today: today, week: week, defaultDay: defaultDay,
                                   defaultKind: kind, category: source?.category ?? selectedCategory,
                                   defaultTags: defaultTags, knownTags: names),
             mode: voice ? (demo ? .demo : .voice) : .type,

@@ -46,6 +46,7 @@ struct CaptureScreen: View {
     @State private var finalizingSpeech = false
     @State private var message: String?
     @State private var activeTagNames: [String]
+    @State private var usePlannerDay = true
     @State private var receipt: OrganizationReceipt?
     @State private var undoHistory: [OrganizationUndo] = []
     @State private var expandedReceipt = false
@@ -129,6 +130,7 @@ struct CaptureScreen: View {
     private var parser: CaptureParser {
         var parser = launch.parser
         parser.defaultTags = activeTagNames
+        if !usePlannerDay || purpose != .initial { parser.defaultDay = nil }
         return parser
     }
 
@@ -148,6 +150,18 @@ struct CaptureScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
+                if purpose == .initial, (showsVoiceCapture || stage == .typing), let day = launch.parser.defaultDay {
+                    Menu {
+                        Button(day.formatted(date: .abbreviated, time: .omitted)) { usePlannerDay = true }
+                        Button("Unscheduled") { usePlannerDay = false }
+                    } label: {
+                        Label(usePlannerDay ? day.formatted(.dateTime.weekday(.wide).month().day()) : "Unscheduled",
+                              systemImage: "calendar")
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
+                    }
+                    .accessibilityHint("Change the default planned day for these tasks")
+                }
                 if (showsVoiceCapture || stage == .typing),
                    !launch.parser.defaultTags.isEmpty || !activeTagNames.isEmpty {
                     Button { openTagEditor(.context, names: activeTagNames) } label: {

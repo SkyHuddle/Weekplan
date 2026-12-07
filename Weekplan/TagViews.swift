@@ -3,15 +3,14 @@ import SwiftUI
 
 struct TagChip: View {
     let title: String
-    var selected = false
 
     var body: some View {
         Text(title)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(selected ? Color.white : Theme.muted)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(selected ? Color.white.opacity(0.12) : Theme.surface, in: Capsule())
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.white.opacity(0.8))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Theme.raised, in: Capsule())
     }
 }
 
