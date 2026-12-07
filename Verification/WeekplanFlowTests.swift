@@ -209,9 +209,13 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertTrue(routines.waitForExistence(timeout: 6))
         if !routines.isHittable { app.swipeUp() }
         routines.tap()
-        let showSteps = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@",
-                                                        "Show ", " steps")).firstMatch
-        XCTAssertTrue(showSteps.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Routines"].waitForExistence(timeout: 5))
+        let disclosures = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@",
+                                                          "Show ", " steps"))
+        guard let showSteps = disclosures.allElementsBoundByIndex.first(where: \.isHittable) else {
+            XCTFail("The focused routine should expose a tappable checklist disclosure.")
+            return
+        }
         showSteps.tap()
 
         let first = app.buttons["Cleanse my face"]
