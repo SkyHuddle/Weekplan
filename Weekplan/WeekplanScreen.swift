@@ -319,7 +319,8 @@ struct WeekplanScreen: View {
     }
 
     private var weekActions: some View {
-        HStack(spacing: 10) {
+        let inboxTitle = activeTag == nil ? "Inbox" : "Unscheduled"
+        return HStack(spacing: 10) {
             if !calendar.isDate(openDay, inSameDayAs: today) {
                 Button { select(today) } label: {
                     Text("Today")
@@ -331,7 +332,7 @@ struct WeekplanScreen: View {
             Button {
                 sheet = .inbox
             } label: {
-                Text(inbox.isEmpty ? "Inbox" : "Inbox · \(inbox.count)")
+                Text(inbox.isEmpty ? inboxTitle : "\(inboxTitle) · \(inbox.count)")
                     .foregroundStyle(Theme.muted)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())

@@ -34,7 +34,8 @@ final class WeekplanFlowTests: XCTestCase {
         let waiting = app.buttons["1 waiting for review"]
         XCTAssertTrue(waiting.waitForExistence(timeout: 5))
         waiting.tap()
-        XCTAssertTrue(app.buttons["Fix now"].waitForExistence(timeout: 5))
+        let fix = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fix now")).firstMatch
+        XCTAssertTrue(fix.waitForExistence(timeout: 5))
         XCTAssertFalse(addAll.exists)
         XCTAssertFalse(addRemaining.exists)
     }

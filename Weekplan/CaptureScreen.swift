@@ -552,7 +552,7 @@ struct CaptureScreen: View {
                         delete: { flagDraft(draft.id) }, trailing: "Needs changes", trailingColor: Theme.time) {
             DraftReviewRow(
                 draft: $drafts[index], calendar: launch.parser.calendar,
-                saved: false, duplicate: duplicate(for: draft), timedEntries: savedEntries,
+                duplicate: duplicate(for: draft), timedEntries: savedEntries,
                 position: index + 1, flagged: flagged, failed: failed.contains(draft.id),
                 changes: changedFields[draft.id] ?? [], initialEdit: draft.id == startEditingID,
                 editTags: { openTagEditor(.draft(index), names: drafts[index].tagNames) },
@@ -1082,7 +1082,6 @@ private struct CapturePebbleReaction: View {
 private struct DraftReviewRow: View {
     @Binding var draft: CaptureDraft
     let calendar: Calendar
-    let saved: Bool
     let duplicate: Bool
     let timedEntries: [Entry]
     let position: Int
@@ -1109,149 +1108,150 @@ private struct DraftReviewRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Button {
-                    editing = true
-                } label: {
-                    Text("\(position) · \(draft.kind == .plan ? "TASK" : "IDEA")")
-                        .font(.caption2.weight(.bold))
-                        .tracking(1.4)
-                        .foregroundStyle(Theme.time)
-                        .frame(minHeight: 44)
-                }
-                .accessibilityHint("Change the item type")
-                Spacer()
-                if !saved {
-                    Button {
-                        if editing { clearFlag() }
-                        editing.toggle()
-                    } label: {
-                        Text(editing ? "Done editing" : flagged ? "Fix now" : "Edit")
-                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                            .contentShape(Rectangle())
-                    }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.muted)
-                    .accessibilityLabel(editing ? "Done editing \(draft.title)" : "Edit \(draft.title)")
-                }
-            }
-            .frame(minHeight: 44)
-
-            VStack(alignment: .leading, spacing: 5) {
-                if editing && !saved {
-                    fields
-                } else {
-                    Button { editing = true } label: {
-                        Text(draft.title.isEmpty ? "Untitled draft" : draft.title)
-                            .font(.title2.weight(.semibold))
-                            .tracking(-0.45)
-                            .frame(minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityHint("Edit the title")
-                }
-                if draft.kind == .plan && !editing {
-                    Button { editing = true } label: {
-                        detail.font(.subheadline).foregroundStyle(Theme.muted)
-                            .frame(minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityHint("Edit timing")
-                } else {
-                    detail.font(.subheadline).foregroundStyle(Theme.muted)
-                }
-                if draft.kind == .plan, let deadline = draft.deadline {
-                    Text("Due \(deadline.formatted(date: .abbreviated, time: .omitted))")
-                        .font(.subheadline).foregroundStyle(Theme.time)
-                }
-                if flagged {
-                    Label("Needs changes", systemImage: "pencil.circle")
-                        .font(.footnote.weight(.semibold)).foregroundStyle(Theme.time)
-                }
-                if failed {
-                    Label("Couldn’t save · retry available", systemImage: "exclamationmark.circle")
-                        .font(.footnote).foregroundStyle(Theme.time)
-                }
-                if !changes.isEmpty {
-                    Text("Updated: \(changes.joined(separator: ", "))")
-                        .font(.caption.weight(.semibold)).foregroundStyle(Theme.time)
-                }
-                if saved {
-                    if !draft.tagNames.isEmpty { TagChip(title: draft.tagNames.joined(separator: " · ")) }
-                } else {
-                    Button(action: editTags) {
-                        TagChip(title: draft.tagNames.isEmpty ? "Add tags" : draft.tagNames.joined(separator: " · "),
-                                selected: !draft.tagNames.isEmpty)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityHint("Edit tags for \(draft.title)")
-                }
-            }
-
-            if !saved && draft.kind == .plan && draft.ambiguousTime, let minutes = draft.minutes {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 9) {
-                        timeOptions(for: minutes)
-                    }
-                    VStack(alignment: .leading, spacing: 9) {
-                        timeOptions(for: minutes)
-                    }
-                }
-                .padding(.top, 10)
-            }
-            if saved {
-                Label(savedTitle, systemImage: "checkmark")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.time)
-                    .padding(.top, 12)
+        VStack(alignment: .leading, spacing: 4) {
+            cardHeader
+            if editing {
+                fields
             } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    if draft.kind == .plan, draft.day == nil, draft.minutes != nil {
-                        Text("Choose a day to keep the time, or save the title to Inbox.")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.muted)
-                    }
-                    if duplicate {
-                        Text(duplicateMessage)
-                            .font(.footnote)
-                            .foregroundStyle(Theme.muted)
-                    }
-                    Button(action: save) {
-                        Label {
-                            Text(actionTitle)
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } icon: {
-                            Image(systemName: "plus")
-                                .imageScale(.small)
-                        }
-                    }
-                    .buttonStyle(ReviewSaveButtonStyle())
-                    .disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              (draft.kind == .plan && draft.day != nil && draft.ambiguousTime) ||
-                              (flagged && !editing))
-                    HStack {
-                        if !flagged {
-                            Button("Needs changes", action: flag).frame(minHeight: 44)
-                        }
-                        Spacer(minLength: 0)
-                        Menu("More") {
-                            Button("Split draft", action: split)
-                            Button("Discard draft", role: .destructive, action: discard)
-                        }
-                        .frame(minHeight: 44)
-                    }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.muted)
+                titleButton
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { metadata }
+                VStack(alignment: .leading, spacing: 0) { metadata }
+            }
+            fieldNotes
+            if draft.kind == .plan && draft.ambiguousTime, let minutes = draft.minutes {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 9) { timeOptions(for: minutes) }
+                    VStack(alignment: .leading, spacing: 9) { timeOptions(for: minutes) }
                 }
-                .padding(.top, 12)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    approveButton
+                    Spacer(minLength: 0)
+                    draftActions
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    approveButton
+                    HStack(spacing: 14) { draftActions }
+                }
             }
         }
-        .padding(.top, 2)
-        .padding(.bottom, 2)
         .onAppear { if initialEdit { editing = true } }
+    }
+
+    private var cardHeader: some View {
+        let action = editing ? "Done editing" : flagged ? "Fix now" : "Edit"
+        return HStack {
+            Button { editing = true } label: {
+                Text("\(position) · \(draft.kind == .plan ? "TASK" : "IDEA")")
+                    .font(.caption2.weight(.bold))
+                    .tracking(1.4)
+                    .foregroundStyle(Theme.time)
+                    .frame(minHeight: 44)
+            }
+            .accessibilityHint("Change the item type")
+            Spacer(minLength: 8)
+            Button {
+                if editing { clearFlag() }
+                editing.toggle()
+            } label: {
+                Text(action)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Theme.muted)
+            .accessibilityLabel("\(action) \(draft.title)")
+        }
+    }
+
+    private var titleButton: some View {
+        Button { editing = true } label: {
+            Text(draft.title.isEmpty ? "Untitled draft" : draft.title)
+                .font(.title3.weight(.semibold))
+                .tracking(-0.25)
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .accessibilityHint("Edit the title")
+    }
+
+    @ViewBuilder
+    private var metadata: some View {
+        if draft.kind == .plan && !editing {
+            Button { editing = true } label: {
+                detail.font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityHint("Edit timing")
+        } else if draft.kind == .idea {
+            detail.font(.subheadline).foregroundStyle(Theme.muted)
+        }
+        Button(action: editTags) {
+            TagChip(title: draft.tagNames.isEmpty ? "Add tags" : draft.tagNames.joined(separator: " · "),
+                    selected: !draft.tagNames.isEmpty)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityHint("Edit tags for \(draft.title)")
+    }
+
+    @ViewBuilder
+    private var fieldNotes: some View {
+        if draft.kind == .plan, let deadline = draft.deadline, !editing {
+            Text("Due \(deadline.formatted(date: .abbreviated, time: .omitted))")
+                .font(.subheadline).foregroundStyle(Theme.time)
+        }
+        if flagged {
+            Label("Needs changes", systemImage: "pencil.circle")
+                .font(.footnote.weight(.semibold)).foregroundStyle(Theme.time)
+        }
+        if failed {
+            Label("Couldn’t save · retry available", systemImage: "exclamationmark.circle")
+                .font(.footnote).foregroundStyle(Theme.time)
+        }
+        if !changes.isEmpty {
+            Text("Updated: \(changes.joined(separator: ", "))")
+                .font(.caption.weight(.semibold)).foregroundStyle(Theme.time)
+        }
+        if draft.kind == .plan, draft.day == nil, draft.minutes != nil {
+            Text("Choose a day to keep the time, or save the title to Inbox.")
+                .font(.footnote).foregroundStyle(Theme.muted)
+        }
+        if duplicate {
+            Text(duplicateMessage).font(.footnote).foregroundStyle(Theme.muted)
+        }
+    }
+
+    private var approveButton: some View {
+        Button(action: save) {
+            Label(actionTitle, systemImage: "plus")
+                .multilineTextAlignment(.leading)
+        }
+        .buttonStyle(ReviewSaveButtonStyle())
+        .disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                  (draft.kind == .plan && draft.day != nil && draft.ambiguousTime) || (flagged && !editing))
+    }
+
+    @ViewBuilder
+    private var draftActions: some View {
+        if !flagged {
+            Button("Needs changes", action: flag)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+        }
+        Menu("More") {
+            Button("Split draft", action: split)
+            Button("Discard draft", role: .destructive, action: discard)
+        }
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
+        .font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
     }
 
     private var plannedWeekday: String? {
@@ -1269,12 +1269,6 @@ private struct DraftReviewRow: View {
         if draft.kind == .idea { return "A matching idea is already in Ideas." }
         if let day = plannedWeekday { return "A matching task is already on \(day)." }
         return "A matching task is already in Inbox."
-    }
-
-    private var savedTitle: String {
-        if draft.kind == .idea { return "Saved to Ideas" }
-        if let day = plannedWeekday { return "Added to \(day)" }
-        return "Saved to Inbox"
     }
 
     private func timeOptions(for minutes: Int) -> some View {
