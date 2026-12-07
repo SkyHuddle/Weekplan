@@ -81,154 +81,12 @@ struct EntryEditor: View {
     private var hasTitle: Bool { !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                TextField("Title", text: $title, axis: .vertical)
-                    .focused($titleFocused)
-                    .accessibilityIdentifier(isNewTask ? "plan.quickAdd.title" : "entry.title")
-                Section("Organization") {
-                    Button { showTags = true } label: {
-                        LabeledContent("Tags", value: tagNames.isEmpty ? "Add tags" : tagNames.joined(separator: ", "))
-                    }
-                    let catalog = TagIndex(tags: tags)
-                    let chosen = tagNames.compactMap { catalog.resolve($0)?.key }
-                    let inherited = tags.filter { tag in !chosen.contains(tag.key) && catalog.matches(chosen, filter: tag.key) }
-                    if !inherited.isEmpty {
-                        Text("Also appears under \(inherited.map(\.name).joined(separator: ", "))")
-                            .font(.footnote).foregroundStyle(Theme.muted)
-                    }
-                }
-                if entry.kind == .idea {
-                    Section {
-                        Picker("Category", selection: $category) {
-                            ForEach(Category.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                        TextField("Note", text: $note, axis: .vertical)
-                    }
-                } else {
-                    Section {
-                        TextField("Note", text: $note, axis: .vertical)
-                    }
-                    Section {
-                        Toggle("Planned day", isOn: $hasDay)
-                            .tint(.gray)
-                        if hasDay {
-                            DatePicker("Day", selection: $day, displayedComponents: .date)
-                            Toggle(isOn: priorityBinding) {
-                                Label("Top Three", systemImage: "star")
-                            }
-                            .accessibilityIdentifier("entry.topThree")
-                            .accessibilityHint("Choose this task as a priority for its planned day.")
-                            if let replacingPriority,
-                               let replaced = otherPriorities.first(where: { $0.key == replacingPriority }) {
-                                Text("Replaces \(replaced.title) when saved.")
-                                    .font(.footnote).foregroundStyle(Theme.muted)
-                            }
-                            Toggle("Time", isOn: $hasTime)
-                                .tint(.gray)
-                            if hasTime { DatePicker("Time", selection: $time, displayedComponents: .hourAndMinute) }
-                        } else {
-                            Text("Undated tasks are kept in Inbox.").font(.footnote).foregroundStyle(Theme.muted)
-                        }
-                    }
-                    if hasDay && hasTime {
-                        Section("Timed items on this day") {
-                            ForEach(agenda) { line in
-                                HStack {
-                                    Text(line.title)
-                                    Spacer()
-                                    Text(clockLabel(line.minutes, calendar: calendar))
-                                        .monospacedDigit()
-                                        .foregroundStyle(Theme.muted)
-                                }
-                            }
-                        }
-                    }
-                    if hasDay {
-                        Section {
-                            Picker("Repeat", selection: $repeatRule) {
-                                Text("Never").tag(nil as TaskRepeatRule?)
-                                ForEach(TaskRepeatRule.allCases) { rule in
-                                    Text(rule.title).tag(Optional(rule))
-                                }
-                            }
-                        } footer: {
-                            if repeatRule != nil {
-                                Text(entry.nextOccurrenceKey == nil
-                                     ? "The next occurrence starts from this planned day when you mark the task done."
-                                     : "This task has already created its next occurrence.")
-                            }
-                        }
-                    }
-                    Section {
-                        Toggle("Deadline", isOn: $hasDeadline)
-                            .tint(.gray)
-                        if hasDeadline { DatePicker("Deadline", selection: $deadline) }
-                    }
-                }
-                if let openLinked, !links.isEmpty {
-                    Section(entry.kind == .plan ? "Source idea" : "Linked tasks") {
-                        ForEach(links, id: \.key) { linked in
-                            Button { openLinked(linked) } label: {
-                                Label(linked.title, systemImage: "link")
-                                    .foregroundStyle(.white)
-                            }
-                        }
-                    }
-                }
-                if lifecycleAction != nil || archiveIdea != nil || planIdea != nil {
-                    Section {
-                        if let lifecycleAction {
-                            Button(lifecycleTitle) {
-                                if save(), lifecycleAction() { dismiss() }
-                            }
-                            .disabled(!hasTitle)
-                        }
-                        if let planIdea {
-                            Button("Make a task") { if save() { planIdea() } }
-                                .disabled(!hasTitle)
-                        }
-                        if let archiveIdea {
-                            Button("Archive") {
-                                if save(), archiveIdea() { dismiss() }
-                            }
-                            .disabled(!hasTitle)
-                        }
-                    }
-                }
-                if entry.kind == .plan, deleteTask != nil {
-                    Section {
-                        Button(role: .destructive) {
-                            confirmingDeletion = true
-                        } label: {
-                            Label {
-                                Text("Delete task").foregroundStyle(.white)
-                            } icon: {
-                                Image(systemName: "trash").foregroundStyle(Theme.red)
-                            }
-                        }
-                    }
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
-            .navigationTitle(isNewTask ? "New task" : entry.kind == .plan ? "Edit task" : "Edit idea")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(isNewTask ? "Add task" : "Save") { if save() { dismiss() } }
-                        .disabled(!hasTitle)
-                        .accessibilityIdentifier(isNewTask ? "plan.quickAdd.save" : "entry.save")
-                }
-            }
-            .onAppear {
-                tagNames = TagIndex(tags: tags).direct(entry).map(\.name)
-                titleFocused = isNewTask
-            }
-            .sheet(isPresented: $showTags) { TagPicker(names: $tagNames, tags: tags) }
-            .onChange(of: RoutineDay(day, calendar: calendar)) { _, _ in resetPriorityChoice() }
-            .onChange(of: hasDay) { _, _ in resetPriorityChoice() }
+        NavigationStack { editorWithPriorityActions }
+            .tint(.white)
+    }
+
+    private var editorWithPriorityActions: some View {
+        editorWithNavigation
             .confirmationDialog("Replace a priority for this day?", isPresented: $choosingReplacement, titleVisibility: .visible) {
                 ForEach(otherPriorities, id: \.key) { choice in
                     Button(choice.title) {
@@ -258,8 +116,194 @@ struct EntryEditor: View {
             .alert("Couldn’t delete the task", isPresented: $deleteError) {
                 Button("OK", role: .cancel) {}
             }
+    }
+
+    private var editorWithNavigation: some View {
+        editorForm
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle(isNewTask ? "New task" : entry.kind == .plan ? "Edit task" : "Edit idea")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isNewTask ? "Add task" : "Save") { if save() { dismiss() } }
+                        .disabled(!hasTitle)
+                        .accessibilityIdentifier(isNewTask ? "plan.quickAdd.save" : "entry.save")
+                }
+            }
+            .onAppear {
+                tagNames = TagIndex(tags: tags).direct(entry).map(\.name)
+                titleFocused = isNewTask
+            }
+            .sheet(isPresented: $showTags) { TagPicker(names: $tagNames, tags: tags) }
+            .onChange(of: RoutineDay(day, calendar: calendar)) { _, _ in resetPriorityChoice() }
+            .onChange(of: hasDay) { _, _ in resetPriorityChoice() }
+    }
+
+    private var editorForm: some View {
+        Form {
+            TextField("Title", text: $title, axis: .vertical)
+                .focused($titleFocused)
+                .accessibilityIdentifier(isNewTask ? "plan.quickAdd.title" : "entry.title")
+            organizationSection
+            itemSections
+            linkedSection
+            actionSection
+            deletionSection
         }
-        .tint(.white)
+    }
+
+    private var organizationSection: some View {
+        Section("Organization") {
+            Button { showTags = true } label: {
+                LabeledContent("Tags", value: tagNames.isEmpty ? "Add tags" : tagNames.joined(separator: ", "))
+            }
+            let catalog = TagIndex(tags: tags)
+            let chosen = tagNames.compactMap { catalog.resolve($0)?.key }
+            let inherited = tags.filter { tag in !chosen.contains(tag.key) && catalog.matches(chosen, filter: tag.key) }
+            if !inherited.isEmpty {
+                Text("Also appears under \(inherited.map(\.name).joined(separator: ", "))")
+                    .font(.footnote).foregroundStyle(Theme.muted)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var itemSections: some View {
+        if entry.kind == .idea {
+            Section {
+                Picker("Category", selection: $category) {
+                    ForEach(Category.allCases) { Text($0.rawValue).tag($0) }
+                }
+                TextField("Note", text: $note, axis: .vertical)
+            }
+        } else {
+            Section { TextField("Note", text: $note, axis: .vertical) }
+            scheduledSection
+            if hasDay && hasTime { agendaSection }
+            if hasDay { repeatSection }
+            deadlineSection
+        }
+    }
+
+    private var scheduledSection: some View {
+        Section {
+            Toggle("Planned day", isOn: $hasDay)
+                .tint(.gray)
+            if hasDay {
+                DatePicker("Day", selection: $day, displayedComponents: .date)
+                Toggle(isOn: priorityBinding) {
+                    Label("Top Three", systemImage: "star")
+                }
+                .accessibilityIdentifier("entry.topThree")
+                .accessibilityHint("Choose this task as a priority for its planned day.")
+                if let replacingPriority,
+                   let replaced = otherPriorities.first(where: { $0.key == replacingPriority }) {
+                    Text("Replaces \(replaced.title) when saved.")
+                        .font(.footnote).foregroundStyle(Theme.muted)
+                }
+                Toggle("Time", isOn: $hasTime)
+                    .tint(.gray)
+                if hasTime { DatePicker("Time", selection: $time, displayedComponents: .hourAndMinute) }
+            } else {
+                Text("Undated tasks are kept in Inbox.").font(.footnote).foregroundStyle(Theme.muted)
+            }
+        }
+    }
+
+    private var agendaSection: some View {
+        Section("Timed items on this day") {
+            ForEach(agenda) { line in
+                HStack {
+                    Text(line.title)
+                    Spacer()
+                    Text(clockLabel(line.minutes, calendar: calendar))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+        }
+    }
+
+    private var repeatSection: some View {
+        Section {
+            Picker("Repeat", selection: $repeatRule) {
+                Text("Never").tag(nil as TaskRepeatRule?)
+                ForEach(TaskRepeatRule.allCases) { rule in
+                    Text(rule.title).tag(Optional(rule))
+                }
+            }
+        } footer: {
+            if repeatRule != nil {
+                Text(entry.nextOccurrenceKey == nil
+                     ? "The next occurrence starts from this planned day when you mark the task done."
+                     : "This task has already created its next occurrence.")
+            }
+        }
+    }
+
+    private var deadlineSection: some View {
+        Section {
+            Toggle("Deadline", isOn: $hasDeadline)
+                .tint(.gray)
+            if hasDeadline { DatePicker("Deadline", selection: $deadline) }
+        }
+    }
+
+    @ViewBuilder
+    private var linkedSection: some View {
+        if let openLinked, !links.isEmpty {
+            Section(entry.kind == .plan ? "Source idea" : "Linked tasks") {
+                ForEach(links, id: \.key) { linked in
+                    Button { openLinked(linked) } label: {
+                        Label(linked.title, systemImage: "link")
+                            .foregroundStyle(.white)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var actionSection: some View {
+        if lifecycleAction != nil || archiveIdea != nil || planIdea != nil {
+            Section {
+                if let lifecycleAction {
+                    Button(lifecycleTitle) {
+                        if save(), lifecycleAction() { dismiss() }
+                    }
+                    .disabled(!hasTitle)
+                }
+                if let planIdea {
+                    Button("Make a task") { if save() { planIdea() } }
+                        .disabled(!hasTitle)
+                }
+                if let archiveIdea {
+                    Button("Archive") {
+                        if save(), archiveIdea() { dismiss() }
+                    }
+                    .disabled(!hasTitle)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var deletionSection: some View {
+        if entry.kind == .plan, deleteTask != nil {
+            Section {
+                Button(role: .destructive) {
+                    confirmingDeletion = true
+                } label: {
+                    Label {
+                        Text("Delete task").foregroundStyle(.white)
+                    } icon: {
+                        Image(systemName: "trash").foregroundStyle(Theme.red)
+                    }
+                }
+            }
+        }
     }
 
     private struct AgendaLine: Identifiable {
