@@ -40,6 +40,8 @@ struct CaptureScreen: View {
     @State private var lastDay: Date?
     @State private var savedIdea = false
     @State private var motionStart = Date()
+    @State private var voicePrefix = ""
+    @State private var finalizingSpeech = false
     @State private var message: String?
     @State private var activeTagNames: [String]
     @State private var receipt: OrganizationReceipt?
@@ -169,6 +171,12 @@ struct CaptureScreen: View {
         .tint(Theme.blue)
         .sensoryFeedback(.selection, trigger: approvalPulse)
         .task(id: stage) { await runStage() }
+        .task(id: finalizingSpeech) {
+            guard finalizingSpeech,
+                  (try? await Task.sleep(for: .milliseconds(850))) != nil else { return }
+            speech.stop()
+            finishTranscript()
+        }
         .onChange(of: transcript) { _, _ in ignored = [] }
         .onChange(of: drafts) { _, _ in
             if stage == .review { persist() }
@@ -236,7 +244,7 @@ struct CaptureScreen: View {
 
     private var listening: some View {
         VStack(spacing: 16) {
-            if stage == .listening {
+            if stage == .listening && !finalizingSpeech {
                 if !reduceMotion && scenePhase == .active {
                     TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
                         listeningIndicator(elapsed: timeline.date.timeIntervalSince(motionStart))
@@ -248,7 +256,7 @@ struct CaptureScreen: View {
                 CapturePebbleReaction(width: 132, expression: .reading, animate: !reduceMotion && scenePhase == .active)
                     .frame(height: 154)
                 Label {
-                    Text("Reading…")
+                    Text(finalizingSpeech ? "Finishing transcription…" : "Reading…")
                 } icon: {
                     Circle().fill(Theme.time).frame(width: 6, height: 6)
                         .accessibilityHidden(true)
@@ -266,12 +274,10 @@ struct CaptureScreen: View {
                 .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line) }
                 .accessibilityLabel("Transcript: \(transcript)")
                 .accessibilityHidden(transcript.isEmpty)
-            if stage == .listening {
+            if stage == .listening && !finalizingSpeech {
                 Button {
-                    speech.stop()
-                    if transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        showTyping("Nothing was heard yet. You can try again or type.")
-                    } else { stage = .reading }
+                    if speech.finish() { finalizingSpeech = true }
+                    else { speech.stop(); finishTranscript() }
                 } label: {
                     Text("Stop")
                         .frame(minWidth: 44, minHeight: 44)
@@ -574,11 +580,11 @@ struct CaptureScreen: View {
                 }
                 stage = .reading
             } else {
-                await speech.start(onUpdate: { transcript = $0 }, onFinish: {
-                    if transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        showTyping("Nothing was heard yet. You can try again or type.")
-                    } else { stage = .reading }
-                }, onError: { showTyping($0) })
+                await speech.start(onUpdate: { spoken in
+                    transcript = [voicePrefix, spoken].filter { !$0.isEmpty }.joined(separator: " ")
+                }, onFinish: finishTranscript, onError: { error in
+                    if finalizingSpeech { finishTranscript() } else { showTyping(error) }
+                })
             }
         case .typing:
             fieldFocused = true
@@ -611,8 +617,18 @@ struct CaptureScreen: View {
         }
     }
 
+    private func finishTranscript() {
+        finalizingSpeech = false
+        if transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            showTyping("Nothing was heard yet. You can try again or type.")
+        } else {
+            stage = .reading
+        }
+    }
+
     private func showTyping(_ status: String?) {
         speech.stop()
+        finalizingSpeech = false
         message = status
         stage = .typing
     }
@@ -620,6 +636,7 @@ struct CaptureScreen: View {
     private func startListening() {
         fieldFocused = false
         speaker.stopSpeaking(at: .immediate)
+        voicePrefix = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         stage = .listening
     }
 
@@ -813,6 +830,7 @@ struct CaptureScreen: View {
         let titles = flaggedPending.map(\.title).joined(separator: "; ")
         let utterance = AVSpeechUtterance(string: "These items need changes: \(titles). What should change?")
         speaker.stopSpeaking(at: .immediate)
+        speaker.usesApplicationAudioSession = false
         speaker.speak(utterance)
     }
 

@@ -7,6 +7,7 @@ import Observation
 final class SpeechCapture {
     private let engine = AVAudioEngine()
     private var task: SFSpeechRecognitionTask?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognizer: SFSpeechRecognizer?
     private var active = false
     private var tapped = false
@@ -59,6 +60,7 @@ final class SpeechCapture {
             engine.prepare()
             try engine.start()
             active = true
+            self.request = request
             self.recognizer = recognizer
             task = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 let transcript = result?.bestTranscription.formattedString
@@ -80,16 +82,29 @@ final class SpeechCapture {
         }
     }
 
-    func stop() {
-        sessionID = UUID()
-        active = false
+    // Stop recording immediately while letting Speech finish the buffered words.
+    func finish() -> Bool {
+        guard active, let request else { return false }
+        stopInput()
+        request.endAudio()
+        return true
+    }
+
+    private func stopInput() {
         engine.stop()
         if tapped {
             engine.inputNode.removeTap(onBus: 0)
             tapped = false
         }
+    }
+
+    func stop() {
+        sessionID = UUID()
+        active = false
+        stopInput()
         task?.cancel()
         task = nil
+        request = nil
         recognizer = nil
         if sessionActive {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
