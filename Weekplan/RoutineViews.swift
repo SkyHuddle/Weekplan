@@ -864,14 +864,10 @@ private struct RoutineLibraryView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 12) {
-                    libraryActions
-                    statusSelector
-                    VStack(alignment: .leading, spacing: 0) {
-                        selectionRows
-                    }
-                }
+            LazyVStack(alignment: .leading, spacing: 0) {
+                libraryActions.padding(.bottom, 12)
+                statusSelector.padding(.bottom, 12)
+                selectionRows
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Planner")
                         .font(.headline)
@@ -886,7 +882,7 @@ private struct RoutineLibraryView: View {
                         .font(Theme.rowMetadata)
                         .foregroundStyle(Theme.muted)
                 }
-                .padding(.top, 4)
+                .padding(.top, 20)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
