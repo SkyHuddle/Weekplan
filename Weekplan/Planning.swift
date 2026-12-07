@@ -98,7 +98,7 @@ struct CaptureParser {
     let calendar: Calendar
     let today: Date
     let week: PlanningWeek
-    let defaultDay: Date?
+    var defaultDay: Date?
     let defaultKind: EntryKind
     let category: Category
     var defaultTags: [String] = []

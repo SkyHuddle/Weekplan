@@ -268,6 +268,8 @@ struct EntryDirectory: View {
     let entries: [Entry]
     let searchable: Bool
     let select: (Entry) -> Void
+    var openInbox: (() -> Void)? = nil
+    var openHistory: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
 
@@ -282,7 +284,22 @@ struct EntryDirectory: View {
                 if searchable {
                     TextField("Search task titles", text: $query)
                         .textFieldStyle(.roundedBorder)
-                        .padding(20)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 16)
+                        .padding(.bottom, query.isEmpty ? 0 : 16)
+                    if query.isEmpty {
+                        HStack(spacing: 16) {
+                            if let openInbox {
+                                Button(action: openInbox) { Label("Inbox", systemImage: "tray").frame(minHeight: 44) }
+                            }
+                            if let openHistory {
+                                Button(action: openHistory) { Label("History", systemImage: "clock.arrow.circlepath").frame(minHeight: 44) }
+                            }
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                    }
                 }
                 if results.isEmpty {
                     ContentUnavailableView(
