@@ -90,9 +90,16 @@ jobs:
           xcrun simctl io "$simulator" screenshot screenshots/04-review-duplicates.png
           xcrun simctl terminate "$simulator" "$app" || true
 
+          xcrun simctl io "$simulator" recordVideo --codec=h264 --force screenshots/06-pebble.mov &
+          recorder=$!
+          trap 'kill -INT "$recorder" 2>/dev/null || true' EXIT
+          sleep 1
           xcrun simctl launch "$simulator" "$app" --demo --preview-review-clean
           sleep 6
           xcrun simctl io "$simulator" screenshot screenshots/05-review.png
+          kill -INT "$recorder" 2>/dev/null || true
+          wait "$recorder" || true
+          trap - EXIT
 
       - name: Upload screenshots
         if: always()

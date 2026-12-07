@@ -72,7 +72,7 @@ struct WeekplanScreen: View {
             if deleted != nil { undoBar }
             bottomBar
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(Theme.background.ignoresSafeArea())
         .buttonStyle(.plain)
         .sheet(item: $sheet, onDismiss: {
             if let pendingCapture {
@@ -100,6 +100,8 @@ struct WeekplanScreen: View {
                         }
                         .disabled(demo)
                     }
+                    .scrollContentBackground(.hidden)
+                    .background(Theme.background)
                     .navigationTitle("Settings")
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { sheet = nil } } }
                 }
@@ -498,7 +500,7 @@ struct WeekplanScreen: View {
             .padding(.horizontal, 26)
         }
         .padding(.bottom, 3)
-        .background(.black)
+        .background(Theme.background)
     }
 
     private var undoBar: some View {
@@ -687,7 +689,7 @@ struct SwipeRow<Content: View>: View {
                     .accessibilityHidden(true)
             }
             content
-                .background(.black)
+                .background(Theme.background)
                 .offset(x: offset)
         }
         .clipped()
