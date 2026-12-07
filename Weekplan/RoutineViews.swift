@@ -194,29 +194,13 @@ struct RoutineFocusView: View {
         .sheet(item: $editing) { selection in
             RoutineEditorSheet(store: store, calendar: calendar, selection: selection)
         }
-        .tint(Theme.time)
+        .tint(.white)
     }
 
     private var dayPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text(date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
-                    .font(.headline)
-                if initialOccurrence == nil {
-                    NavigationLink {
-                        RoutineLibraryView(store: store, calendar: calendar)
-                    } label: {
-                        Label("Manage routines", systemImage: "slider.horizontal.3")
-                            .foregroundStyle(Theme.time)
-                            .frame(minHeight: 44, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    if let filter, let tag = TagIndex(tags: tags).tag(filter) {
-                        Text("Showing \(tag.name) routines")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
+                dayHeader
                 dayContents
             }
             .padding(.horizontal, 20)
@@ -225,6 +209,48 @@ struct RoutineFocusView: View {
         .background(Theme.background.ignoresSafeArea())
         .navigationTitle(initialOccurrence?.spec.title ?? "Routines")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private var dayHeader: some View {
+        if initialOccurrence == nil {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 10) {
+                    dayLabel.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    libraryLink.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    dayLabel
+                    libraryLink
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            dayLabel
+        }
+    }
+
+    private var dayLabel: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            if initialOccurrence == nil, let filter, let tag = TagIndex(tags: tags).tag(filter) {
+                Text("Showing \(tag.name) routines")
+                    .font(Theme.rowMetadata)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+    }
+
+    private var libraryLink: some View {
+        NavigationLink {
+            RoutineLibraryView(store: store, calendar: calendar)
+        } label: {
+            RoutineUtilityLabel(title: "Manage routines", symbol: "slider.horizontal.3")
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -241,18 +267,13 @@ struct RoutineFocusView: View {
                     .font(.subheadline)
                     .foregroundStyle(Theme.muted)
                 if initialOccurrence == nil {
-                    Button("Create a routine") { editing = .new(filter: filter) }
-                        .frame(minHeight: 44)
+                    Button { editing = .new(filter: filter) } label: {
+                        RoutineUtilityLabel(title: "Create a routine", symbol: "plus")
+                    }
+                    .buttonStyle(.plain)
                 }
             } else {
-                Text(progressText(occurrences))
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(Theme.muted)
-                if initialOccurrence == nil && occurrences.contains(where: { $0.completedAt != nil }) {
-                    Toggle("Hide completed", isOn: $completedHidden)
-                        .font(.subheadline)
-                        .frame(minHeight: 44)
-                }
+                progressHeader(for: occurrences)
                 if projection.hasOverlap {
                     Label("Scheduled routine times overlap", systemImage: "exclamationmark.circle")
                         .font(.footnote)
@@ -260,6 +281,11 @@ struct RoutineFocusView: View {
                 }
             }
             let visible = completedHidden ? occurrences.filter { $0.completedAt == nil } : occurrences
+            if completedHidden && visible.isEmpty && !occurrences.isEmpty {
+                Text("Completed routines are hidden.")
+                    .font(Theme.rowMetadata)
+                    .foregroundStyle(Theme.muted)
+            }
             RoutineOccurrenceList(store: store, calendar: calendar, occurrences: visible,
                                   grouped: initialOccurrence == nil && visible.count > 4,
                                   startExpanded: initialOccurrence != nil, today: today, canRecord: day <= today,
@@ -267,6 +293,63 @@ struct RoutineFocusView: View {
                                       visible.contains { $0.slot.daypart == part && $0.completedAt == nil && $0.skippedAt == nil }
                                   }, showsNextStep: initialOccurrence == nil && day == today)
         }
+    }
+
+    @ViewBuilder
+    private func progressHeader(for occurrences: [RoutineOccurrence]) -> some View {
+        if initialOccurrence == nil {
+            let hasCompleted = occurrences.contains { $0.completedAt != nil }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    progressLabel(occurrences).fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    visibilityToggle(enabled: hasCompleted).fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    progressLabel(occurrences)
+                    visibilityToggle(enabled: hasCompleted)
+                }
+            }
+        } else {
+            progressLabel(occurrences)
+        }
+    }
+
+    private func progressLabel(_ occurrences: [RoutineOccurrence]) -> some View {
+        Text(progressText(occurrences))
+            .font(Theme.rowMetadata.monospacedDigit())
+            .foregroundStyle(Theme.muted)
+    }
+
+    private func visibilityToggle(enabled: Bool) -> some View {
+        Button {
+            completedHidden.toggle()
+        } label: {
+            Label("Hide completed", systemImage: completedHidden ? "checkmark.circle.fill" : "circle")
+                .font(Theme.rowMetadata.weight(.medium))
+                .foregroundStyle(completedHidden ? .white : Theme.muted)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled && !completedHidden)
+        .accessibilityValue(completedHidden ? "On" : "Off")
+        .accessibilityAddTraits(completedHidden ? .isSelected : [])
+    }
+}
+
+private struct RoutineUtilityLabel: View {
+    let title: String
+    let symbol: String
+
+    var body: some View {
+        Label(title, systemImage: symbol)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+            .weekplanGlass(in: Capsule())
     }
 }
 
@@ -588,7 +671,7 @@ private struct RoutineOccurrenceList: View {
         } label: {
             HStack(spacing: 0) {
                 Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(checked ? Theme.time : Theme.muted)
+                    .foregroundStyle(checked ? .white : Theme.muted)
                     .frame(width: 44, height: 44)
                     .accessibilityHidden(true)
                 Text(step.title)
@@ -625,13 +708,13 @@ private struct RoutineOccurrenceList: View {
                     Button("Mark all done") {
                         perform("Routine completed", inlineFor: occurrence.id) { try store.markAllDone(occurrence) }
                     }
-                    .foregroundStyle(Theme.time)
+                    .foregroundStyle(.white)
                     .frame(minHeight: 44)
                 }
                 Spacer(minLength: 0)
                 if let inlineUndo {
                     Button("Undo") { undoChange(inlineUndo.receipt) }
-                        .foregroundStyle(Theme.muted)
+                        .foregroundStyle(.white)
                         .frame(minWidth: 44, minHeight: 44)
                         .accessibilityHint(inlineUndo.message)
                 }
@@ -687,7 +770,7 @@ private struct RoutineFeedbackLine: View {
             Spacer(minLength: 0)
             Button("Undo", action: undo)
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(Theme.time)
+                .foregroundStyle(.white)
                 .frame(minWidth: 44, minHeight: 44)
             Button(action: hide) {
                 Image(systemName: "xmark")
@@ -747,7 +830,7 @@ private struct RoutineMoveSheet: View {
                 Button("Choose another day", role: .cancel) {}
             }
         }
-        .tint(Theme.time)
+        .tint(.white)
     }
 
     private func move(keepBoth: Bool) {
@@ -780,38 +863,107 @@ private struct RoutineLibraryView: View {
     }
 
     var body: some View {
-        Form {
-            Section("Routine library") {
-                Picker("Status", selection: $selectedState) {
-                    ForEach(RoutineDefinitionState.allCases, id: \.self) { state in
-                        Text(state.rawValue.capitalized).tag(state)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
+                    libraryActions
+                    statusSelector
+                    VStack(alignment: .leading, spacing: 0) {
+                        selectionRows
                     }
                 }
-                selectionRows
-                Button("Create a routine", systemImage: "plus") { editing = .new(filter: nil) }
-                Menu("Start from a template", systemImage: "sparkles") {
-                    Button("Weekly Reset", systemImage: "calendar") { editing = .weeklyReset }
-                }
-            }
-            Section {
-                Picker("Routine groups", selection: $display) {
-                    ForEach(RoutinePlannerDisplay.allCases) { mode in
-                        Text(mode.title).tag(mode.rawValue)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Planner")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    Picker("Routine groups", selection: $display) {
+                        ForEach(RoutinePlannerDisplay.allCases) { mode in
+                            Text(mode.title).tag(mode.rawValue)
+                        }
                     }
+                    .frame(minHeight: 44)
+                    Text("Automatic displays up to four occurrences inline. Larger groups use daypart summaries.")
+                        .font(Theme.rowMetadata)
+                        .foregroundStyle(Theme.muted)
                 }
-            } header: {
-                Text("Planner")
-            } footer: {
-                Text("Automatic displays up to four occurrences inline. Larger groups use daypart summaries.")
+                .padding(.top, 4)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.background)
+        .background(Theme.background.ignoresSafeArea())
         .navigationTitle("Manage routines")
         .navigationBarTitleDisplayMode(.inline)
-        .tint(Theme.time)
+        .tint(.white)
         .sheet(item: $editing) { selection in
             RoutineEditorSheet(store: store, calendar: calendar, selection: selection)
+        }
+    }
+
+    private var libraryActions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                createButton.fixedSize(horizontal: true, vertical: false)
+                templateMenu.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                createButton
+                templateMenu
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var createButton: some View {
+        Button { editing = .new(filter: nil) } label: {
+            RoutineUtilityLabel(title: "Create a routine", symbol: "plus")
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var templateMenu: some View {
+        Menu {
+            Button("Weekly Reset", systemImage: "calendar") { editing = .weeklyReset }
+        } label: {
+            Label("Start from a template", systemImage: "sparkles")
+                .font(Theme.rowMetadata.weight(.medium))
+                .foregroundStyle(.white)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+    }
+
+    private var statusSelector: some View {
+        WeekplanGlassGroup(spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                statusButtons(in: HStackLayout(spacing: 6))
+                statusButtons(in: VStackLayout(alignment: .leading, spacing: 2))
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Routine status")
+    }
+
+    private func statusButtons(in layout: some Layout) -> some View {
+        layout {
+            ForEach(RoutineDefinitionState.allCases, id: \.self) { state in
+                let selected = selectedState == state
+                Button { selectedState = state } label: {
+                    let title = Text(state.rawValue.capitalized)
+                        .font(Theme.rowMetadata.weight(.semibold))
+                        .foregroundStyle(selected ? .white : Theme.muted)
+                        .padding(.horizontal, 11)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Capsule())
+                    if selected {
+                        title.weekplanGlass(in: Capsule())
+                    } else {
+                        title
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
         }
     }
 
@@ -835,18 +987,28 @@ private struct RoutineLibraryView: View {
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: summary.spec.symbol)
-                                .foregroundStyle(Theme.time)
-                                .frame(width: 22)
+                                .foregroundStyle(summary.spec.color == nil ? Theme.muted : RoutineAppearance.accent(summary.spec.color))
+                                .frame(width: 32)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(summary.spec.title).font(Theme.rowTitle)
+                                    .foregroundStyle(.white)
                                 Text(summary.spec.summary)
                                     .font(Theme.rowMetadata)
                                     .foregroundStyle(Theme.muted)
                             }
                             .frame(minHeight: 44, alignment: .leading)
+                            Spacer(minLength: 2)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.muted)
+                                .accessibilityHidden(true)
                         }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    Line()
                 }
             }
         }
@@ -931,7 +1093,7 @@ private struct RoutineOverview: View {
         } message: {
             Text(issue ?? "")
         }
-        .tint(Theme.time)
+        .tint(.white)
     }
 
     @ViewBuilder
@@ -1018,7 +1180,7 @@ private struct RoutineOverview: View {
                 }
             }
         }
-        .tint(Theme.time)
+        .tint(.white)
     }
 
     private func change(_ message: String, commit: () throws -> RoutineUndo) {
@@ -1132,9 +1294,9 @@ private struct RoutineEditorSheet: View {
                     }
                     RoutineSpecFields(spec: $spec, calendar: calendar)
                     if let issue {
-                        Text(issue)
+                        Label(issue, systemImage: "exclamationmark.circle")
                             .font(.footnote)
-                            .foregroundStyle(Theme.time)
+                            .foregroundStyle(Theme.muted)
                     }
                 }
                 .padding(20)
@@ -1156,7 +1318,7 @@ private struct RoutineEditorSheet: View {
             tagNames = spec.tagKeys.compactMap { catalog.tag($0)?.name }
         }
         .sheet(isPresented: $showTags) { TagPicker(names: $tagNames, tags: tags) }
-        .tint(Theme.time)
+        .tint(.white)
     }
 
     private func commit() {
@@ -1205,9 +1367,9 @@ struct RoutineSpecFields: View {
                     .padding(.top, 6)
             }
             .font(.subheadline.weight(.medium))
-            .tint(Theme.time)
         }
         .buttonStyle(.plain)
+        .tint(.white)
     }
 
     private var weekdays: Set<Int> {
@@ -1233,6 +1395,8 @@ struct RoutineSpecFields: View {
             if customRepeat.wrappedValue {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 2)], spacing: 5) {
                     ForEach([2, 3, 4, 5, 6, 7, 1], id: \.self) { day in
+                        let selected = weekdays.contains(day)
+                        let outline = RoundedRectangle(cornerRadius: 9)
                         Button {
                             var selected = weekdays
                             if !selected.insert(day).inserted { selected.remove(day) }
@@ -1241,12 +1405,12 @@ struct RoutineSpecFields: View {
                             Text(calendar.shortWeekdaySymbols[day - 1])
                                 .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity, minHeight: 44)
-                                .foregroundStyle(weekdays.contains(day) ? Theme.time : Theme.muted)
-                                .background(weekdays.contains(day) ? Theme.blue.opacity(0.16) : Theme.surface,
-                                            in: RoundedRectangle(cornerRadius: 9))
+                                .foregroundStyle(selected ? .white : Theme.muted)
+                                .background(selected ? .white.opacity(0.15) : Theme.surface, in: outline)
+                                .overlay { outline.strokeBorder(selected ? .white.opacity(0.4) : .clear) }
                         }
                         .accessibilityLabel(calendar.weekdaySymbols[day - 1])
-                        .accessibilityAddTraits(weekdays.contains(day) ? .isSelected : [])
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
                 .accessibilityElement(children: .contain)
@@ -1271,7 +1435,7 @@ struct RoutineSpecFields: View {
                 Button("Add a step", systemImage: "plus") {
                     spec.steps.append(RoutineStep(title: ""))
                 }
-                .foregroundStyle(Theme.time)
+                .foregroundStyle(.white)
                 .frame(minHeight: 44)
             }
             .padding(.top, 7)
@@ -1284,7 +1448,6 @@ struct RoutineSpecFields: View {
                     .foregroundStyle(Theme.muted)
             }
         }
-        .tint(Theme.time)
     }
 
     private func stepActions(id: UUID, name: String) -> some View {
@@ -1378,7 +1541,7 @@ private struct RoutineSlotFields: View {
                 slots.append(RoutineSlot(daypart: next))
             }
             .font(.subheadline.weight(.medium))
-            .foregroundStyle(Theme.time)
+            .foregroundStyle(.white)
             .frame(minHeight: 44)
         }
     }
@@ -1464,7 +1627,7 @@ private enum RoutineAppearance {
         case "Lavender": return Color(red: 0.79, green: 0.73, blue: 0.97)
         case "Amber": return Color(red: 0.95, green: 0.81, blue: 0.55)
         case "Rose": return Color(red: 0.97, green: 0.69, blue: 0.75)
-        default: return Theme.time
+        default: return .white
         }
     }
 }

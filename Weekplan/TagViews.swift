@@ -8,10 +8,10 @@ struct TagChip: View {
     var body: some View {
         Text(title)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(selected ? Theme.time : Theme.muted)
+            .foregroundStyle(selected ? Color.white : Theme.muted)
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
-            .background(selected ? Theme.blue.opacity(0.15) : Theme.surface, in: Capsule())
+            .background(selected ? Color.white.opacity(0.12) : Theme.surface, in: Capsule())
     }
 }
 
@@ -48,7 +48,7 @@ struct TagPicker: View {
                                 HStack {
                                     Text(name).foregroundStyle(.white)
                                     Spacer()
-                                    if selected { Image(systemName: "checkmark").foregroundStyle(Theme.time) }
+                                    if selected { Image(systemName: "checkmark").foregroundStyle(.white) }
                                 }
                             }
                             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -66,7 +66,7 @@ struct TagPicker: View {
                 }
             }
         }
-        .tint(Theme.time)
+        .tint(.white)
     }
 
     private func add() {
@@ -113,7 +113,7 @@ struct TagManager: View {
                                     }
                                 }
                                 Spacer()
-                                if tag.pinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(Theme.time) }
+                                if tag.pinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(Theme.muted) }
                             }
                         }
                     }
@@ -126,7 +126,7 @@ struct TagManager: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .tint(Theme.time)
+        .tint(.white)
     }
 
     private func add() {
@@ -161,6 +161,7 @@ private struct TagSettings: View {
                 TextField("Name", text: $name)
                 TextField("Aliases, separated by commas", text: $aliases)
                 Toggle("Pin to filter bar", isOn: $pinned)
+                    .tint(.gray)
             }
             Section {
                 Picker("Belongs under", selection: $parent) {
@@ -173,7 +174,15 @@ private struct TagSettings: View {
                     .font(.footnote).foregroundStyle(Theme.muted)
             }
             if let issue { Text(issue).font(.footnote).foregroundStyle(Theme.muted) }
-            Button("Delete tag", role: .destructive) { confirmRemoval = true }
+            Button(role: .destructive) {
+                confirmRemoval = true
+            } label: {
+                Label {
+                    Text("Delete tag").foregroundStyle(.white)
+                } icon: {
+                    Image(systemName: "trash").foregroundStyle(Theme.red)
+                }
+            }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)

@@ -57,7 +57,7 @@ struct EntryFeedbackBar: View {
             Button(action: undo) {
                 Text("Undo")
                     .fontWeight(.semibold)
-                    .foregroundStyle(Theme.time)
+                    .foregroundStyle(.white)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -238,7 +238,7 @@ struct HistoryScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Theme.background)
         .buttonStyle(.plain)
-        .tint(Theme.time)
+        .tint(.white)
         .task(id: request) { loadRoutineHistory(request) }
         .onChange(of: kind) { _, _ in
             if !statusOptions.contains(status) { status = .completed }
@@ -248,15 +248,12 @@ struct HistoryScreen: View {
     private var backBar: some View {
         ZStack(alignment: .leading) {
             if !dynamicTypeSize.isAccessibilitySize {
-                HStack(spacing: 6) {
-                    Pebble()
-                    Text("weekplan")
-                        .font(.body.weight(.bold))
-                        .tracking(-0.3)
-                }
-                .frame(maxWidth: .infinity)
-                .accessibilityHidden(true)
-                .allowsHitTesting(false)
+                Text("Weekplan")
+                    .font(.body.weight(.bold))
+                    .tracking(-0.3)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
             }
             Button {
                 searchFocused = false
@@ -264,9 +261,11 @@ struct HistoryScreen: View {
             } label: {
                 Label(backTitle, systemImage: "chevron.left")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.time)
-                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 13)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Capsule())
+                    .weekplanGlass(in: Capsule())
             }
             .accessibilityLabel("Back to \(backTitle)")
         }
@@ -287,6 +286,7 @@ struct HistoryScreen: View {
                 panelButton(.search, icon: "magnifyingglass", label: "Search history")
                 panelButton(.filters, icon: "slider.horizontal.3", label: "History filters")
             }
+            .weekplanGlass(in: Capsule(), interactive: false)
         }
         .padding(.bottom, 10)
     }
@@ -305,7 +305,7 @@ struct HistoryScreen: View {
                 .foregroundStyle(panel == target ? Color.white : Theme.muted)
                 .frame(width: 44, height: 44)
                 .background {
-                    if panel == target { Circle().fill(Theme.surface).padding(4) }
+                    if panel == target { Circle().fill(.white.opacity(0.15)).padding(4) }
                 }
                 .contentShape(Circle())
         }
@@ -383,7 +383,11 @@ struct HistoryScreen: View {
                     .padding(.horizontal, 12)
                     .frame(minWidth: 44, minHeight: 44)
                     .background {
-                        if selected { Capsule().fill(Theme.surface).padding(.vertical, 4) }
+                        if selected {
+                            Capsule().fill(Theme.surface)
+                                .overlay { Capsule().strokeBorder(Theme.line) }
+                                .padding(.vertical, 4)
+                        }
                     }
                     .contentShape(Capsule())
                 }
@@ -396,7 +400,7 @@ struct HistoryScreen: View {
         Button { panel = .filters } label: {
             Label(filterSummary, systemImage: "line.3.horizontal.decrease")
                 .font(.footnote)
-                .foregroundStyle(Theme.time)
+                .foregroundStyle(.white)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -408,7 +412,7 @@ struct HistoryScreen: View {
         Button { panel = .search } label: {
             Label(query, systemImage: "magnifyingglass")
                 .font(.footnote)
-                .foregroundStyle(Theme.time)
+                .foregroundStyle(.white)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -444,7 +448,7 @@ struct HistoryScreen: View {
             if kind == .routines, range == .all, !waitingForRoutines {
                 Button("Choose earlier dates", action: chooseEarlierRoutineDates)
                     .font(Theme.rowMetadata.weight(.semibold))
-                    .foregroundStyle(Theme.time)
+                    .foregroundStyle(.white)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -455,7 +459,7 @@ struct HistoryScreen: View {
                         .foregroundStyle(Theme.muted)
                     Button("Retry") { routineRetry += 1 }
                         .font(Theme.rowMetadata.weight(.semibold))
-                        .foregroundStyle(Theme.time)
+                        .foregroundStyle(.white)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
@@ -479,7 +483,7 @@ struct HistoryScreen: View {
                     panel = nil
                 }
                 .font(Theme.rowMetadata.weight(.semibold))
-                .foregroundStyle(Theme.time)
+                .foregroundStyle(.white)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
@@ -626,12 +630,13 @@ struct HistoryScreen: View {
                 Button { openRoutineOccurrence(occurrence) } label: {
                     recordLabel(occurrence.spec.title, metadata: routineDetail(occurrence, day: day, group: group, state: state))
                 }
+                .accessibilityValue(state.rawValue)
                 .accessibilityHint("Open routine occurrence details")
                 if state == .notCheckedOff {
                     Button { openRoutineOccurrence(occurrence) } label: {
                         Text("Log")
                             .font(Theme.rowMetadata.weight(.semibold))
-                            .foregroundStyle(Theme.time)
+                            .foregroundStyle(.white)
                             .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                             .contentShape(Rectangle())
                     }
@@ -644,7 +649,7 @@ struct HistoryScreen: View {
 
     private func routineDetail(_ occurrence: RoutineOccurrence, day: Date, group: Group,
                                state: RoutineOccurrenceStatus) -> String {
-        var parts = ["Routine", state.rawValue]
+        var parts = kind == .all ? ["Routine"] : []
         if state == .partial {
             parts.append("\(occurrence.completedStepCount) of \(occurrence.spec.steps.count) steps")
         } else {
@@ -662,7 +667,7 @@ struct HistoryScreen: View {
             Button { restore(entry) } label: {
                 Text(action)
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.time)
+                    .foregroundStyle(.white)
                     .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
             }

@@ -28,6 +28,7 @@ struct CaptureScreen: View {
     @Query(sort: \Entry.created) private var savedEntries: [Entry]
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var fieldFocused: Bool
     @State private var speech = SpeechCapture()
@@ -145,47 +146,45 @@ struct CaptureScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    if (showsVoiceCapture || stage == .typing),
-                       !launch.parser.defaultTags.isEmpty || !activeTagNames.isEmpty {
-                        Button { openTagEditor(.context, names: activeTagNames) } label: {
-                            HStack(spacing: 7) {
-                                Text(activeTagNames.isEmpty ? "Choose tags" : "Adding to")
-                                    .font(.footnote).foregroundStyle(Theme.muted)
-                                if !activeTagNames.isEmpty {
-                                    TagChip(title: activeTagNames.joined(separator: " · "), selected: true)
-                                }
-                                Image(systemName: "chevron.down").font(.caption2).foregroundStyle(Theme.muted)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if (showsVoiceCapture || stage == .typing),
+                   !launch.parser.defaultTags.isEmpty || !activeTagNames.isEmpty {
+                    Button { openTagEditor(.context, names: activeTagNames) } label: {
+                        HStack(spacing: 7) {
+                            Text(activeTagNames.isEmpty ? "Choose tags" : "Adding to")
+                                .font(.footnote).foregroundStyle(Theme.muted)
+                            if !activeTagNames.isEmpty {
+                                CaptureTag(title: activeTagNames.joined(separator: " · "))
                             }
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
+                            Image(systemName: "chevron.down").font(.caption2).foregroundStyle(Theme.muted)
                         }
-                        .accessibilityHint("Change the default tags for this capture")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                    switch stage {
-                    case .listening, .reading, .ready: voiceCapture
-                    case .typing: typing
-                    case .review: review
-                    case .receipt: receiptView
-                    }
+                    .accessibilityHint("Change the default tags for this capture")
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 24)
-                .padding(.bottom, 28)
+                switch stage {
+                case .listening, .reading, .ready: voiceCapture
+                case .typing: typing
+                case .review: review
+                case .receipt: receiptView
+                }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if stage == .review { reviewFooter }
-                if showsVoiceCapture { voiceFooter }
-            }
+            .padding(.horizontal, 20)
+            .padding(.top, 24)
+            .padding(.bottom, 28)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .top, spacing: 0) { header }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if stage == .review { reviewFooter }
+            if showsVoiceCapture { voiceFooter }
         }
         .background(Theme.background.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .buttonStyle(.plain)
-        .tint(Theme.blue)
+        .tint(.white)
         .sensoryFeedback(.selection, trigger: approvalPulse)
         .task(id: stage) { await runStage() }
         .task(id: finalizingSpeech) {
@@ -222,6 +221,18 @@ struct CaptureScreen: View {
     }
 
     private var header: some View {
+        VStack(spacing: 8) {
+            headerControls.overlay {
+                if !dynamicTypeSize.isAccessibilitySize { captureTitle }
+            }
+            if dynamicTypeSize.isAccessibilitySize { captureTitle }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 20)
+        .frame(minHeight: 44)
+    }
+
+    private var headerControls: some View {
         WeekplanGlassGroup(spacing: 10) {
             HStack {
                 if stage == .review {
@@ -240,15 +251,16 @@ struct CaptureScreen: View {
                 }
             }
         }
-        .foregroundStyle(stage == .review ? Color.white : Theme.blue)
-        .padding(.horizontal, 20)
-        .frame(minHeight: 44)
-        .overlay {
-            if stage != .review && stage != .receipt {
-                Text(purpose == .correct ? "Correct drafts" : "Add").font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                    .allowsHitTesting(false)
-            }
+    }
+
+    @ViewBuilder
+    private var captureTitle: some View {
+        if stage != .review && stage != .receipt {
+            Text(purpose == .correct ? "Correct drafts" : "Add")
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+                .allowsHitTesting(false)
         }
     }
 
@@ -365,7 +377,7 @@ struct CaptureScreen: View {
                             .accessibilityHidden(true)
                     }
                     Text(status)
-                        .foregroundStyle(active ? Color(red: 1, green: 141 / 255, blue: 136 / 255) : Theme.muted)
+                        .foregroundStyle(active ? .white : Theme.muted)
                 }
                 .accessibilityAddTraits(.updatesFrequently)
             }
@@ -430,7 +442,7 @@ struct CaptureScreen: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(draft.title).font(.subheadline).foregroundStyle(Theme.muted)
                         if !draft.tagNames.isEmpty {
-                            TagChip(title: draft.tagNames.joined(separator: " · "))
+                            CaptureTag(title: draft.tagNames.joined(separator: " · "), emphasized: false)
                         }
                     }
                     if let routine = draft.routine {
@@ -452,8 +464,8 @@ struct CaptureScreen: View {
                                     .font(.footnote.weight(.semibold))
                                     .padding(.horizontal, 12)
                                     .frame(minHeight: 44)
-                                    .foregroundStyle(removed ? Theme.muted : Theme.time)
-                                    .background(removed ? .white.opacity(0.07) : Theme.blue.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(removed ? Theme.muted : .white)
+                                    .background(.white.opacity(removed ? 0.06 : 0.13), in: Capsule())
                                     .contentShape(Capsule())
                             }
                             .accessibilityValue(removed ? "Kept in title" : "Used for scheduling")
@@ -526,7 +538,7 @@ struct CaptureScreen: View {
                     discardUndo = nil
                     persist()
                 }
-                .foregroundStyle(Theme.time)
+                .foregroundStyle(.white)
                 .frame(minHeight: 44)
             }
             if !saved.isEmpty {
@@ -549,7 +561,7 @@ struct CaptureScreen: View {
                             Spacer(minLength: 0)
                             if approvalUndo[draft.id] != nil || routineApprovalUndo[draft.id] != nil {
                                 Button("Undo add") { undoItem(draft.id) }
-                                    .foregroundStyle(Theme.time)
+                                    .foregroundStyle(.white)
                                     .frame(minHeight: 44)
                             }
                         }
@@ -576,34 +588,28 @@ struct CaptureScreen: View {
     }
 
     private var reviewHeading: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 7) {
-                let count = reviewState.waitingCount
-                Text(startEditingID != nil && drafts.count == 1 && count == 1
-                     ? (drafts.first?.routine != nil ? "New routine" : drafts.first?.kind == .idea ? "New idea" : "New task")
-                     : count == 0 ? "Review complete" : count == 1 ? "Review 1 item" : "Review \(count) items")
-                    .font(.largeTitle.weight(.bold))
-                    .tracking(-1)
-                    .accessibilityAddTraits(.isHeader)
-                let pending = reviewState.pending
-                let routines = pending.filter { $0.routine != nil }.count
-                let ideas = pending.filter { $0.kind == .idea }.count
-                let tasks = pending.count - routines - ideas
-                if count > 0 {
-                    let labels = [
-                        tasks > 0 ? "\(tasks) \(tasks == 1 ? "task" : "tasks")" : nil,
-                        ideas > 0 ? "\(ideas) \(ideas == 1 ? "idea" : "ideas")" : nil,
-                        routines > 0 ? "\(routines) \(routines == 1 ? "routine" : "routines")" : nil
-                    ]
-                    Text(labels.compactMap { $0 }.joined(separator: " · "))
-                        .font(.subheadline).foregroundStyle(Theme.muted)
-                } else if receipt != nil {
-                    Text(receipt?.title ?? "").font(.subheadline).foregroundStyle(Theme.muted)
-                }
-            }
-            Spacer(minLength: 0)
-            if launch.mode != .type {
-                CapturePebbleReaction(width: 48, expression: .ready, animate: !reduceMotion && scenePhase == .active)
+        VStack(alignment: .leading, spacing: 7) {
+            let count = reviewState.waitingCount
+            Text(startEditingID != nil && drafts.count == 1 && count == 1
+                 ? (drafts.first?.routine != nil ? "New routine" : drafts.first?.kind == .idea ? "New idea" : "New task")
+                 : count == 0 ? "Review complete" : count == 1 ? "Review 1 item" : "Review \(count) items")
+                .font(.largeTitle.weight(.bold))
+                .tracking(-1)
+                .accessibilityAddTraits(.isHeader)
+            let pending = reviewState.pending
+            let routines = pending.filter { $0.routine != nil }.count
+            let ideas = pending.filter { $0.kind == .idea }.count
+            let tasks = pending.count - routines - ideas
+            if count > 0 {
+                let labels = [
+                    tasks > 0 ? "\(tasks) \(tasks == 1 ? "task" : "tasks")" : nil,
+                    ideas > 0 ? "\(ideas) \(ideas == 1 ? "idea" : "ideas")" : nil,
+                    routines > 0 ? "\(routines) \(routines == 1 ? "routine" : "routines")" : nil
+                ]
+                Text(labels.compactMap { $0 }.joined(separator: " · "))
+                    .font(.subheadline).foregroundStyle(Theme.muted)
+            } else if let receipt {
+                Text(receipt.title).font(.subheadline).foregroundStyle(Theme.muted)
             }
         }
     }
@@ -697,7 +703,7 @@ struct CaptureScreen: View {
                 }
                 if !failed.isEmpty {
                     Text("\(saved.count) added · \(failed.count) couldn’t be saved. Retry the affected drafts.")
-                        .font(.footnote.weight(.semibold)).foregroundStyle(Theme.time)
+                        .font(.footnote.weight(.semibold)).foregroundStyle(.white)
                 }
             }
         }
@@ -719,38 +725,48 @@ struct CaptureScreen: View {
 
     private var reviewFooter: some View {
         let eligible = batchApprovalDrafts
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                footerActions(eligible: eligible)
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                footerActions(eligible: eligible)
+        return Group {
+            if eligible.isEmpty {
+                addMoreButton
+                    .weekplanGlass(in: Capsule(), fallback: Theme.surface)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        addMoreButton.fixedSize(horizontal: true, vertical: false)
+                        batchApprovalButton(eligible)
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        addMoreButton
+                        batchApprovalButton(eligible)
+                    }
+                }
+                .padding(7)
+                .frame(maxWidth: .infinity)
+                .weekplanGlass(in: RoundedRectangle(cornerRadius: 31), interactive: false, fallback: Theme.surface)
             }
         }
-        .padding(7)
-        .frame(maxWidth: eligible.isEmpty ? nil : .infinity)
-        .weekplanGlass(in: RoundedRectangle(cornerRadius: 23), interactive: false, fallback: Theme.surface)
+        .foregroundStyle(.white)
         .padding(.horizontal, 18)
         .padding(.top, 8)
         .padding(.bottom, 5)
         .frame(maxWidth: .infinity)
     }
 
-    @ViewBuilder
-    private func footerActions(eligible: [CaptureDraft]) -> some View {
+    private var addMoreButton: some View {
         Button { beginInput(.append) } label: {
             Label("Add more", systemImage: "plus")
                 .font(.footnote.weight(.semibold))
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 14)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
-        if !eligible.isEmpty {
-            let prefix = saved.isEmpty && flaggedPending.isEmpty && discarded.isEmpty && eligible.count == drafts.count
-                ? "Add all" : "Add remaining"
-            Button("\(prefix) \(eligible.count)") { approve(eligible) }
-                .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true))
-        }
+    }
+
+    private func batchApprovalButton(_ eligible: [CaptureDraft]) -> some View {
+        let prefix = saved.isEmpty && flaggedPending.isEmpty && discarded.isEmpty && eligible.count == drafts.count
+            ? "Add all" : "Add remaining"
+        return Button("\(prefix) \(eligible.count)") { approve(eligible) }
+            .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true))
     }
 
     private var batchApprovalDrafts: [CaptureDraft] {
@@ -764,7 +780,8 @@ struct CaptureScreen: View {
         let duplicate = duplicate(for: draft)
         let swipeApproval: (() -> Void)? = flagged || duplicate != nil || !draft.canApprove ? nil : { approve([draft]) }
         return SwipeRow(leading: "Add", toggle: swipeApproval,
-                        delete: { flagDraft(draft.id) }, trailing: "Needs changes", trailingColor: Theme.time) {
+                        delete: { flagDraft(draft.id) }, trailing: "Needs changes",
+                        trailingColor: Theme.surface, trailingForeground: .white) {
             DraftReviewRow(
                 draft: $drafts[index], calendar: launch.parser.calendar,
                 duplicate: duplicate, prominentApproval: prominentApproval, timedEntries: savedEntries,
@@ -1124,7 +1141,7 @@ struct CaptureScreen: View {
                 }
             }
         }
-        .tint(Theme.time)
+        .tint(.white)
     }
 
     private func splitDraft() {
@@ -1193,8 +1210,8 @@ struct CaptureScreen: View {
                                 Button {
                                     openTagEditor(.item(entry.key), names: direct.map(\.name))
                                 } label: {
-                                    TagChip(title: direct.isEmpty ? "Add tags" : direct.map(\.name).joined(separator: " · "),
-                                            selected: !direct.isEmpty)
+                                    CaptureTag(title: direct.isEmpty ? "Add tags" : direct.map(\.name).joined(separator: " · "),
+                                               emphasized: !direct.isEmpty)
                                         .frame(minHeight: 44, alignment: .leading)
                                         .contentShape(Rectangle())
                                 }
@@ -1210,7 +1227,7 @@ struct CaptureScreen: View {
                 }
                 if receiptEntries.count > 1 {
                     Button("Add tags to these items") { openTagEditor(.batch, names: []) }
-                        .foregroundStyle(Theme.time)
+                        .foregroundStyle(.white)
                         .frame(minHeight: 44, alignment: .leading)
                 }
             }
@@ -1227,7 +1244,7 @@ struct CaptureScreen: View {
                         }
                     } catch { receiptIssue = error.localizedDescription }
                 }
-                .foregroundStyle(Theme.time)
+                .foregroundStyle(.white)
                 .frame(minHeight: 44, alignment: .leading)
             }
             if let receiptIssue {
@@ -1348,6 +1365,20 @@ struct CaptureScreen: View {
     }
 }
 
+private struct CaptureTag: View {
+    let title: String
+    var emphasized = true
+
+    var body: some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(emphasized ? .white : Theme.muted)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(.white.opacity(emphasized ? 0.12 : 0.06), in: Capsule())
+    }
+}
+
 private struct CapturePebbleReaction: View {
     let width: CGFloat
     let expression: Pebble.Expression
@@ -1400,7 +1431,7 @@ private struct DraftReviewRow: View {
         let date = day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
         if draft.ambiguousTime { return Text("\(date) · Choose AM or PM") }
         guard let time = draft.minutes else { return Text(date) }
-        let timeLabel = Text(clockLabel(time, calendar: calendar)).foregroundColor(Theme.time)
+        let timeLabel = Text(clockLabel(time, calendar: calendar)).monospacedDigit()
         return Text("\(date) · \(timeLabel)")
     }
 
@@ -1419,7 +1450,7 @@ private struct DraftReviewRow: View {
             if draft.ambiguousTime {
                 timing = Text("\(weekday) · Choose AM or PM")
             } else if let minutes = draft.minutes {
-                let time = Text(clockLabel(minutes, calendar: calendar)).foregroundColor(Theme.time)
+                let time = Text(clockLabel(minutes, calendar: calendar)).monospacedDigit()
                 timing = Text("\(weekday) · \(time)")
             } else {
                 timing = Text(weekday)
@@ -1575,7 +1606,7 @@ private struct DraftReviewRow: View {
         VStack(alignment: .leading, spacing: 4) {
             if draft.kind == .plan, let deadline = draft.deadline, !editing {
                 Text("Due \(deadline.formatted(date: .abbreviated, time: .omitted))")
-                    .foregroundStyle(Theme.time)
+                    .foregroundStyle(.white.opacity(0.82))
             }
             if flagged {
                 Label("Needs changes", systemImage: "pencil.circle")
@@ -1855,7 +1886,9 @@ private struct DraftReviewRow: View {
                 HStack {
                     Text(lines[index].0)
                     Spacer()
-                    Text(clockLabel(lines[index].1, calendar: calendar)).foregroundStyle(Theme.time)
+                    Text(clockLabel(lines[index].1, calendar: calendar))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.82))
                 }
                 .font(.footnote)
             }
@@ -1883,7 +1916,7 @@ private struct ReviewSaveButtonStyle: ButtonStyle {
             case .quiet: fill = configuration.isPressed ? .white.opacity(0.09) : .clear
             }
         }
-        let foreground = enabled ? (appearance == .filled ? Theme.ink : .white.opacity(0.9)) : Theme.muted
+        let foreground = enabled ? (appearance == .filled ? Color(white: 0.08) : .white.opacity(0.9)) : Theme.muted
         return configuration.label
             .font(.system(size == .primary ? .subheadline : .footnote, weight: .semibold))
             .foregroundStyle(foreground)

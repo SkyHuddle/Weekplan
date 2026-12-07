@@ -176,7 +176,7 @@ struct PlanningPreferencesScreen: View {
                     PlanningPreferenceEditor()
                 } label: {
                     Label("Add preference", systemImage: "plus.circle")
-                        .foregroundStyle(Theme.time)
+                        .foregroundStyle(.white)
                 }
             } footer: {
                 Text("Save choices you want Weekplan to remember for future planning suggestions.")
@@ -186,7 +186,7 @@ struct PlanningPreferencesScreen: View {
         .background(Theme.background)
         .navigationTitle("Planning preferences")
         .navigationBarTitleDisplayMode(.inline)
-        .tint(Theme.time)
+        .tint(.white)
     }
 
     private func preferenceRow(_ preference: PlanningPreference) -> some View {
@@ -204,7 +204,7 @@ struct PlanningPreferencesScreen: View {
             }
         } icon: {
             Image(systemName: draft?.kind.symbol ?? "slider.horizontal.3")
-                .foregroundStyle(Theme.time)
+                .foregroundStyle(Theme.muted)
         }
         .accessibilityElement(children: .combine)
     }
@@ -272,12 +272,20 @@ private struct PlanningPreferenceEditor: View {
                 Section {
                     Text(issue)
                         .font(.footnote)
-                        .foregroundStyle(Theme.time)
+                        .foregroundStyle(.white)
                 }
             }
             if preferenceKey != nil {
                 Section {
-                    Button("Remove preference", role: .destructive) { confirmingRemoval = true }
+                    Button(role: .destructive) {
+                        confirmingRemoval = true
+                    } label: {
+                        Label {
+                            Text("Remove preference").foregroundStyle(.white)
+                        } icon: {
+                            Image(systemName: "trash").foregroundStyle(Theme.red)
+                        }
+                    }
                 }
             }
         }
@@ -293,7 +301,7 @@ private struct PlanningPreferenceEditor: View {
         .confirmationDialog("Remove this preference?", isPresented: $confirmingRemoval, titleVisibility: .visible) {
             Button("Remove preference", role: .destructive, action: remove)
         }
-        .tint(Theme.time)
+        .tint(.white)
     }
 
     private var tagPicker: some View {
