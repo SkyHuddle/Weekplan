@@ -23,6 +23,7 @@ struct WeekplanScreen: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 32
     @ScaledMetric(relativeTo: .body) private var dateNumberSize: CGFloat = 18
+    @Namespace private var dateGlass
     @Query(sort: \Entry.created) private var entries: [Entry]
     @AppStorage("weekStartsOn") private var firstWeekday = 2
     @State private var tab: Tab = .plan
@@ -217,35 +218,59 @@ struct WeekplanScreen: View {
     }
 
     private var dateCells: some View {
-        HStack(spacing: 0) {
-            ForEach(week.days, id: \.self) { day in
-                let current = calendar.isDate(day, inSameDayAs: openDay)
-                Button { select(day) } label: {
-                    VStack(spacing: 3) {
-                        Text(day, format: .dateTime.day())
-                            .font(.system(size: dateNumberSize, weight: current ? .semibold : .regular))
-                            .monospacedDigit()
-                            .foregroundStyle(current ? Theme.time : .white)
-                        Text(day.formatted(.dateTime.weekday(.abbreviated)).uppercased())
-                            .font(.caption2.weight(.semibold))
-                            .tracking(0.45)
-                            .foregroundStyle(current ? Theme.time : Theme.muted)
+        WeekplanGlassGroup(spacing: 8) {
+            HStack(spacing: 0) {
+                ForEach(week.days, id: \.self) { day in
+                    let current = calendar.isDate(day, inSameDayAs: openDay)
+                    Button { select(day) } label: {
+                        if current {
+                            selectedDate(day)
+                        } else {
+                            dateLabel(day, selected: false)
+                        }
                     }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 3)
-                    .padding(.bottom, 5)
-                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 48)
-                    .overlay(alignment: .bottom) {
-                        if current { Capsule().fill(Theme.blue).frame(width: 22, height: 2) }
-                    }
-                    .contentShape(Rectangle())
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
+                    .accessibilityAddTraits(current ? .isSelected : [])
+                    .id(day)
                 }
-                .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
-                .accessibilityAddTraits(current ? .isSelected : [])
-                .id(day)
             }
         }
         .padding(.horizontal, 12)
+    }
+
+    private func dateLabel(_ day: Date, selected: Bool) -> some View {
+        VStack(spacing: 3) {
+            Text(day, format: .dateTime.day())
+                .font(.system(size: dateNumberSize, weight: selected ? .semibold : .regular))
+                .monospacedDigit()
+                .foregroundStyle(selected ? Theme.time : .white)
+            Text(day.formatted(.dateTime.weekday(.abbreviated)).uppercased())
+                .font(.caption2.weight(.semibold))
+                .tracking(0.45)
+                .foregroundStyle(selected ? Theme.time : Theme.muted)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 3)
+        .frame(minWidth: 44, minHeight: 48)
+        .contentShape(Capsule())
+    }
+
+    @ViewBuilder
+    private func selectedDate(_ day: Date) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, *) {
+            dateLabel(day, selected: true)
+                .glassEffect(.regular.tint(Theme.blue.opacity(0.23)).interactive(), in: .capsule)
+                .glassEffectID("selected-date", in: dateGlass)
+        } else {
+            dateLabel(day, selected: true)
+                .background(Theme.surface, in: Capsule())
+        }
+        #else
+        dateLabel(day, selected: true)
+            .background(Theme.surface, in: Capsule())
+        #endif
     }
 
     private var weekLabel: String {
@@ -481,25 +506,27 @@ struct WeekplanScreen: View {
     }
 
     private var bottomBar: some View {
-        VStack(spacing: 5) {
-            Line()
-            HStack {
+        WeekplanGlassGroup(spacing: 10) {
+            HStack(spacing: 12) {
                 tabButton(.plan, title: "Plan", icon: "calendar")
                 Button {
                     capture = launch(voice: true)
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 21, weight: .semibold))
+                        .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(Theme.ink)
-                        .frame(width: 44, height: 44)
-                        .background(Theme.blue, in: Circle())
+                        .frame(width: 51, height: 51)
+                        .contentShape(Circle())
+                        .weekplanGlass(in: Circle(), tint: Theme.blue, fallback: Theme.blue)
                 }
                 .accessibilityLabel("Add a plan or an idea")
                 tabButton(.ideas, title: "Ideas", icon: "lightbulb")
             }
-            .padding(.horizontal, 26)
         }
-        .padding(.bottom, 3)
+        .padding(.horizontal, 20)
+        .padding(.top, 4)
+        .padding(.bottom, 4)
+        .frame(maxWidth: .infinity)
         .background(Theme.background)
     }
 
@@ -529,9 +556,15 @@ struct WeekplanScreen: View {
                 Image(systemName: icon).font(.system(size: 19, weight: .medium))
                 Text(title).font(.caption2.weight(.semibold))
             }
-            .foregroundStyle(tab == target ? .white : Theme.muted)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
+            .foregroundStyle(tab == target ? Theme.time : .white)
+            .padding(.horizontal, 18)
+            .frame(minWidth: 84, minHeight: 51)
+            .contentShape(Capsule())
+            .weekplanGlass(
+                in: Capsule(),
+                tint: tab == target ? Theme.blue.opacity(0.22) : nil,
+                fallback: tab == target ? Theme.blue.opacity(0.14) : Theme.surface
+            )
         }
         .accessibilityAddTraits(tab == target ? .isSelected : [])
     }

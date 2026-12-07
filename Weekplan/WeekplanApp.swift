@@ -65,6 +65,8 @@ struct Pebble: View {
     var expression: Expression = .resting
     var gaze: CGFloat = 0
     var openness: CGFloat = 1
+    var tension: CGFloat = 0
+    var lean: CGFloat = 0
 
     var body: some View {
         let detailed = width > 30
@@ -73,11 +75,7 @@ struct Pebble: View {
         let eyeScale: CGFloat = expression == .reading ? 0.52 : expression == .ready ? 0.78 : 1
 
         ZStack {
-            // The transparent border leaves room for the soft rim light during motion.
-            Image("PebbleShell")
-                .resizable()
-                .interpolation(.high)
-                .frame(width: width * 1.356, height: width * 1.017)
+            PebbleGlassShell(width: width, tension: tension, lean: lean)
                 .offset(x: width * 0.011)
 
             HStack(spacing: width * 0.148) {
@@ -97,6 +95,76 @@ struct Pebble: View {
         }
         .frame(width: width, height: width * 0.854)
         .accessibilityHidden(true)
+    }
+}
+
+private struct PebbleGlassShell: View, Animatable {
+    let width: CGFloat
+    var tension: CGFloat
+    var lean: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(tension, lean) }
+        set {
+            tension = newValue.first
+            lean = newValue.second
+        }
+    }
+
+    var body: some View {
+        Image("PebbleShell")
+            .resizable()
+            .interpolation(.high)
+            .frame(width: width * 1.356, height: width * 1.017)
+            .padding(width * 0.18)
+            .distortionEffect(
+                ShaderLibrary.pebbleMorph(
+                    .boundingRect,
+                    .float(Float(width)),
+                    .float(Float(tension)),
+                    .float(Float(lean))
+                ),
+                maxSampleOffset: CGSize(width: width * 0.29, height: width * 0.16),
+                isEnabled: tension != 0 || lean != 0
+            )
+    }
+}
+
+struct WeekplanGlassGroup<Content: View>: View {
+    var spacing: CGFloat = 12
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, *) {
+            GlassEffectContainer(spacing: spacing, content: content)
+        } else {
+            content()
+        }
+        #else
+        content()
+        #endif
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func weekplanGlass<S: Shape>(
+        in shape: S,
+        tint: Color? = nil,
+        interactive: Bool = true,
+        fallback: Color = Theme.surface
+    ) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, *) {
+            let material = tint.map { Glass.regular.tint($0) } ?? .regular
+            glassEffect(material.interactive(interactive), in: shape)
+        } else {
+            background(fallback, in: shape)
+        }
+        #else
+        background(fallback, in: shape)
+        #endif
     }
 }
 
