@@ -4,8 +4,20 @@ final class WeekplanFlowTests: XCTestCase {
     @MainActor
     func testFlaggedDraftSurvivesClosingAndIsExcludedFromBatchApproval() {
         let app = XCUIApplication()
-        app.launchArguments = ["--demo", "--preview-tag-receipt"]
+        app.launchArguments = ["--demo"]
         app.launch()
+
+        let capture = app.buttons["Add a task"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 12))
+        capture.tap()
+        let words = app.descendants(matching: .any)["What would you like to add?"].firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: 5))
+        words.tap()
+        words.typeText("For Huddle, fix signup and email the designer Friday. For family, book dinner. Also save an idea for Bruut about program sharing.")
+        let review = app.buttons["Review"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        if !review.isHittable { app.swipeUp() }
+        review.tap()
 
         let addAll = app.buttons["Add all 4"]
         XCTAssertTrue(addAll.waitForExistence(timeout: 12))
