@@ -77,15 +77,15 @@ jobs:
           fi
           echo "WEEKPLAN_SIMULATOR=$device" >> "$GITHUB_ENV"
 
-      - name: Build Weekplan
+      - name: Build Weekplan and its simulator tests
         if: ${{ !contains(github.event.head_commit.message, '[test only]') }}
         shell: bash
         run: |
           set -euo pipefail
           xcodebuild -project Weekplan.xcodeproj -scheme Weekplan -configuration Debug \
             -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
-            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES \
-            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" build -quiet
+            -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- ONLY_ACTIVE_ARCH=YES \
+            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" build-for-testing -quiet
           plist="$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :UILaunchScreen:UIColorName' "$plist")" = WeekplanBackground
 
@@ -179,6 +179,8 @@ jobs:
           retention-days: 14
 
       - name: Verify review and History on the iPhone simulator
+        env:
+          TEST_ACTION: ${{ contains(github.event.head_commit.message, '[test only]') && 'test' || 'test-without-building' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -190,7 +192,7 @@ jobs:
             -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
             -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- ONLY_ACTIVE_ARCH=YES \
             -resultBundlePath "$result" \
-            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" test 2>&1 \
+            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" "$TEST_ACTION" 2>&1 \
             | tee "$RUNNER_TEMP/weekplan-tests.log" || status=${PIPESTATUS[0]}
           if [[ -d "$result" ]]; then
             xcrun xcresulttool get test-results summary --path "$result" || true
