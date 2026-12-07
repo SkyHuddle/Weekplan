@@ -54,6 +54,7 @@ struct WeekplanApp: App {
     var body: some Scene {
         WindowGroup {
             WeekplanScreen(demo: demo)
+                .tint(.white)
                 .preferredColorScheme(.dark)
         }
         .modelContainer(for: [Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self,
@@ -65,9 +66,7 @@ struct WeekplanApp: App {
 enum Theme {
     static let background = Color("WeekplanBackground")
     static let surface = Color(red: 25 / 255, green: 29 / 255, blue: 36 / 255)
-    static let blue = Color(red: 0, green: 180 / 255, blue: 237 / 255)
-    static let time = Color(red: 115 / 255, green: 230 / 255, blue: 1)
-    static let ink = Color(red: 4 / 255, green: 16 / 255, blue: 24 / 255)
+    static let ink = Color(white: 0.055)
     static let red = Color(red: 1, green: 59 / 255, blue: 48 / 255)
     static let muted = Color.white.opacity(0.64)
     static let quiet = Color.white.opacity(0.48)
@@ -124,7 +123,8 @@ struct Pebble: View {
                         .frame(width: width * 0.073, height: eyeHeight)
                         .scaleEffect(x: 1, y: (reduceMotion ? 1 : openness) * eyeScale)
                         .rotationEffect(.degrees(expression == .ready ? (index == 0 ? -7 : 7) : 0))
-                        .shadow(color: Theme.time.opacity(hasSurfaceDetail ? 0.58 : 0.82), radius: eyeGlow)
+                        .shadow(color: Color(red: 115 / 255, green: 230 / 255, blue: 1)
+                            .opacity(hasSurfaceDetail ? 0.58 : 0.82), radius: eyeGlow)
                 }
             }
             .offset(x: (reduceMotion ? 0 : gaze) + width * focus,
@@ -198,40 +198,43 @@ struct WeekplanGlassGroup<Content: View>: View {
 }
 
 extension View {
-    @ViewBuilder
     func weekplanGlass<S: Shape>(
         in shape: S,
-        tint: Color? = nil,
         interactive: Bool = true,
         fallback: Color = Theme.surface
     ) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26, *) {
-            let material = tint.map { Glass.regular.tint($0) } ?? .regular
-            glassEffect(material.interactive(interactive), in: shape)
-        } else {
-            background(fallback, in: shape)
-        }
-        #else
-        background(fallback, in: shape)
-        #endif
+        modifier(WeekplanGlassEffect(shape: shape, interactive: interactive, fallback: fallback))
     }
 }
 
-struct ActionButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
+private struct WeekplanGlassEffect<S: Shape>: ViewModifier {
+    let shape: S
+    let interactive: Bool
+    let fallback: Color
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(.body, design: .default, weight: .semibold))
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 2)
-            .foregroundStyle(enabled ? Theme.ink : .white.opacity(0.35))
-            .background(enabled ? Theme.blue.opacity(configuration.isPressed ? 0.8 : 1) :
-                Theme.surface,
-                in: RoundedRectangle(cornerRadius: 14))
-            .contentShape(Rectangle())
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, *), !reduceTransparency, contrast == .standard {
+            content.glassEffect(.regular.interactive(interactive), in: shape)
+        } else {
+            solid(content)
+        }
+        #else
+        solid(content)
+        #endif
+    }
+
+    private func solid(_ content: Content) -> some View {
+        content.background(fallback, in: shape)
+            .overlay {
+                shape.stroke(.white.opacity(contrast == .increased ? 0.36 : 0.13))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
     }
 }
 

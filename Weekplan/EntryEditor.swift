@@ -98,9 +98,11 @@ struct EntryEditor: View {
                     }
                     Section {
                         Toggle("Planned day", isOn: $hasDay)
+                            .tint(.gray)
                         if hasDay {
                             DatePicker("Day", selection: $day, displayedComponents: .date)
                             Toggle("Time", isOn: $hasTime)
+                                .tint(.gray)
                             if hasTime { DatePicker("Time", selection: $time, displayedComponents: .hourAndMinute) }
                         } else {
                             Text("Undated tasks are kept in Inbox.").font(.footnote).foregroundStyle(Theme.muted)
@@ -113,7 +115,8 @@ struct EntryEditor: View {
                                     Text(line.title)
                                     Spacer()
                                     Text(clockLabel(line.minutes, calendar: calendar))
-                                        .foregroundStyle(Theme.time)
+                                        .monospacedDigit()
+                                        .foregroundStyle(Theme.muted)
                                 }
                             }
                         }
@@ -136,6 +139,7 @@ struct EntryEditor: View {
                     }
                     Section {
                         Toggle("Deadline", isOn: $hasDeadline)
+                            .tint(.gray)
                         if hasDeadline { DatePicker("Deadline", selection: $deadline) }
                     }
                 }
@@ -144,7 +148,7 @@ struct EntryEditor: View {
                         ForEach(links, id: \.key) { linked in
                             Button { openLinked(linked) } label: {
                                 Label(linked.title, systemImage: "link")
-                                    .foregroundStyle(Theme.time)
+                                    .foregroundStyle(.white)
                             }
                         }
                     }
@@ -171,8 +175,14 @@ struct EntryEditor: View {
                 }
                 if entry.kind == .plan, deleteTask != nil {
                     Section {
-                        Button("Delete task", role: .destructive) {
+                        Button(role: .destructive) {
                             confirmingDeletion = true
+                        } label: {
+                            Label {
+                                Text("Delete task").foregroundStyle(.white)
+                            } icon: {
+                                Image(systemName: "trash").foregroundStyle(Theme.red)
+                            }
                         }
                     }
                 }
@@ -204,7 +214,7 @@ struct EntryEditor: View {
                 Button("OK", role: .cancel) {}
             }
         }
-        .tint(Theme.blue)
+        .tint(.white)
     }
 
     private struct AgendaLine: Identifiable {
@@ -298,6 +308,6 @@ struct EntryDirectory: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         }
-        .tint(Theme.blue)
+        .tint(.white)
     }
 }

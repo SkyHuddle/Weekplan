@@ -8,17 +8,18 @@ Weekplan opens one day at a time. The open day puts tasks first. The other days 
 | --- | --- |
 | Page | Graphite `#101216` from the system launch screen through Plan, Review, and History. |
 | Contained content | Graphite surface `#191D24` for a transcript, an expanded checklist, an inline proposal, or a selected control. |
-| Reading | White titles, 64% white supporting text, and light dividers. Keep dates, conflict explanations, and error recovery legible at reading size. |
-| Accent | Cyan for scheduled times and small state cues. Pair state with a recognizable shape, a label, or both. |
+| Reading | White titles, neutral white supporting text, and light dividers. Times stay distinct through placement, weight, and tabular figures. Keep conflict explanations and recovery text legible at reading size. |
+| Accent | Pebble carries the blue palette. Pair other state cues with a recognizable shape, a label, or both. |
 | Approval | One solid light action per decision. A batch approval can lead while the draft row actions remain available. If a row is the only way to approve, give its action visible emphasis. |
-| Recording and destruction | Use red with explicit text. Stop ends a recording. Delete removes a task. Neither means approval. |
-| Liquid Glass | Use native glass for navigation and utility controls on supported systems. Keep the text-bearing rows and panels opaque. Use graphite fallbacks and check contrast over moving content. |
+| Recording and destruction | Use a red indicator with an explicit recording label, and give destructive actions recognizable red icon or platform treatment. Stop ends a recording. Delete removes a task. |
+| Liquid Glass | Use native glass for navigation, grouped utility controls, and key selections on supported systems. Keep reading rows and their content panels opaque. Use a graphite fallback on older iOS and with Reduce Transparency or Increase Contrast. |
 
 ## Rows and controls
 
 Use system type, a shared title and metadata scale, and tabular numbers for clocks and counts. Give task rows, disclosures, and buttons at least 44 points of touch space. At accessibility text sizes, let a secondary control stack below the title if needed. A narrow date rail can scroll horizontally to keep its seven controls usable.
 
 - **Plan.** Use one completion circle per task and a right-aligned time. The selected date and Today each have their own visible and accessible cue. Keep routine step detail out of the collapsed week.
+- **Ideas.** Align titles with the page margin and give descriptive details a quieter line. Keep category and tag filters above the rows.
 - **Earlier time.** A timed one-off task can open a proposal under its own row. Show the exact proposed start and a way to keep the current time. Check known task starts and routine times across the full day. Commit on approval and offer Undo. The proposal concerns a start time within Weekplan.
 - **Routines.** A parent with steps is a disclosure with a progress count. Give steps stable positions and visible checkmarks. In Today’s focus view, a quiet Next cue can help the user find the next unchecked step. Complete individual steps or the whole occurrence explicitly.
 - **Review.** Keep one scrollable set of drafts with stable titles. Give duplicates and flagged items an explanation in their own row. Use explicit Add and Save actions, and retain Undo for an approved item.
@@ -26,7 +27,7 @@ Use system type, a shared title and metadata scale, and tabular numbers for cloc
 
 ## Capture states
 
-Pebble sits in one place from Listening through Ready. Keep the transcript and footer in predictable positions as the words develop. The large orb can move its reflection within the shell while listening. The eyes and status text communicate state without the motion. The compact dock image is static. Stop ends listening and leads to Review. Respect Reduce Motion throughout.
+Use one Pebble per visible screen where it has a role. Plan, Ideas, and History use a text-only Weekplan header and place Pebble in the dock. Voice Capture uses the large, animated Pebble. Keep the transcript and footer in predictable positions from Listening through Ready. The eyes and status text communicate state without the motion. The compact dock image is static. Stop ends listening and leads to a text-focused Review. Respect Reduce Motion throughout.
 
 ## Verification
 

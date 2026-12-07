@@ -176,7 +176,7 @@ struct WeekplanScreen: View {
                     .navigationTitle("Capture drafts")
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { sheet = nil } } }
                 }
-                .tint(Theme.time)
+                .tint(.white)
             case .settings:
                 NavigationStack {
                     Form {
@@ -199,7 +199,7 @@ struct WeekplanScreen: View {
                     .navigationTitle("Settings")
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { sheet = nil } } }
                 }
-                .tint(Theme.blue)
+                .tint(.white)
             }
         }
         .fullScreenCover(item: $capture) { launch in
@@ -286,9 +286,11 @@ struct WeekplanScreen: View {
             if tab == .plan { dateStrip }
             if !waitingReviews.isEmpty { waitingReviewButton }
             ScrollViewReader { proxy in
-                ScrollView {
-                    Color.clear.frame(height: 0).id("top")
-                    if tab == .plan { weekStack } else { ideaList }
+                plannerScrollEdge {
+                    ScrollView {
+                        Color.clear.frame(height: 0).id("top")
+                        if tab == .plan { weekStack } else { ideaList }
+                    }
                 }
                 .scrollIndicators(.hidden)
                 .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
@@ -297,6 +299,19 @@ struct WeekplanScreen: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func plannerScrollEdge<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, *), !reduceTransparency, contrast == .standard {
+            content().scrollEdgeEffectStyle(.soft, for: .bottom)
+        } else {
+            content()
+        }
+        #else
+        content()
+        #endif
     }
 
     private func entryEditor(_ entry: Entry) -> some View {
@@ -325,7 +340,7 @@ struct WeekplanScreen: View {
         } label: {
             Label("\(total) waiting for review", systemImage: "tray")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(Theme.time)
+                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .padding(.horizontal, 20)
                 .contentShape(Rectangle())
@@ -374,30 +389,37 @@ struct WeekplanScreen: View {
     }
 
     private var header: some View {
-        ZStack {
-            HStack(spacing: 6) {
-                Pebble()
-                Text("weekplan")
+        WeekplanGlassGroup(spacing: 8) {
+            ZStack {
+                Text("Weekplan")
                     .font(.system(.body, weight: .bold))
                     .tracking(-0.3)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            .allowsHitTesting(false)
+                    .accessibilityAddTraits(.isHeader)
+                    .allowsHitTesting(false)
 
-            HStack(spacing: 0) {
-                if tab == .plan {
-                    icon("chevron.left", label: "Previous week") { moveWeek(-1) }
-                    icon("chevron.right", label: "Next week") { moveWeek(1) }
+                HStack(spacing: 0) {
+                    if tab == .plan {
+                        toolbarGroup {
+                            icon("chevron.left", label: "Previous week") { moveWeek(-1) }
+                            icon("chevron.right", label: "Next week") { moveWeek(1) }
+                        }
+                    }
+                    Spacer()
+                    toolbarGroup {
+                        icon("magnifyingglass", label: "Search tasks") { sheet = .search }
+                        icon("gearshape", label: "Settings") { sheet = .settings }
+                    }
                 }
-                Spacer()
-                icon("magnifyingglass", label: "Search tasks") { sheet = .search }
-                icon("gearshape", label: "Settings") { sheet = .settings }
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 12)
         .frame(minHeight: 44)
+    }
+
+    private func toolbarGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 0, content: content)
+            .weekplanGlass(in: Capsule(), interactive: false)
     }
 
     private var dateStrip: some View {
@@ -451,7 +473,8 @@ struct WeekplanScreen: View {
             if !calendar.isDate(openDay, inSameDayAs: today) {
                 Button { select(today) } label: {
                     Text("Today")
-                        .foregroundStyle(Theme.time)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.white)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
@@ -557,7 +580,7 @@ struct WeekplanScreen: View {
         .overlay(alignment: .bottom) {
             if isToday {
                 Circle()
-                    .fill(Theme.time)
+                    .fill(.white)
                     .frame(width: 4, height: 4)
                     .padding(.bottom, 3)
                     .accessibilityHidden(true)
@@ -714,7 +737,7 @@ struct WeekplanScreen: View {
                         .frame(width: 10)
                         .accessibilityHidden(true)
                 }
-                .foregroundStyle(Theme.time)
+                .foregroundStyle(expanded ? .white : .white.opacity(0.88))
                 .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                 .contentShape(Rectangle())
             }
@@ -728,7 +751,7 @@ struct WeekplanScreen: View {
         } else {
             Text(time)
                 .font(.footnote.weight(.semibold).monospacedDigit())
-                .foregroundStyle(Theme.time)
+                .foregroundStyle(.white.opacity(0.84))
                 .padding(.trailing, 15)
                 .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? 30 : 44)
                 .fixedSize()
@@ -818,7 +841,7 @@ struct WeekplanScreen: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle")
-                        .foregroundStyle(Theme.time)
+                        .foregroundStyle(Theme.muted)
                         .accessibilityHidden(true)
                     Text("Completed today")
                     Spacer(minLength: 4)
@@ -830,7 +853,7 @@ struct WeekplanScreen: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .tint(Theme.time)
+            .tint(.white)
         }
     }
 
@@ -841,7 +864,7 @@ struct WeekplanScreen: View {
         return HStack(alignment: .top, spacing: 0) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 21))
-                .foregroundStyle(Theme.time)
+                .foregroundStyle(.white.opacity(0.84))
                 .frame(width: leadingColumnWidth, height: 44, alignment: .leading)
                 .accessibilityHidden(true)
             layout {
@@ -861,7 +884,7 @@ struct WeekplanScreen: View {
                 Button { _ = reopen(entry) } label: {
                     Text("Reopen")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.time)
+                        .foregroundStyle(.white)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
@@ -912,11 +935,11 @@ struct WeekplanScreen: View {
             scrollReset += 1
         } label: {
             Text(value?.rawValue ?? "All categories")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(value == category ? Theme.time : Theme.muted)
+                .font(.footnote.weight(value == category ? .semibold : .medium))
+                .foregroundStyle(value == category ? .white : Theme.muted)
                 .padding(.vertical, 11)
                 .overlay(alignment: .bottom) {
-                    if value == category { Capsule().fill(Theme.blue).frame(height: 2) }
+                    if value == category { Capsule().fill(.white).frame(height: 2) }
                 }
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
@@ -954,7 +977,7 @@ struct WeekplanScreen: View {
                     ideaRow(entry)
                     Line()
                 }
-                addLine("Add an idea") { capture = launch(voice: false, kind: .idea) }
+                addLine("Add an idea", iconWidth: 24) { capture = launch(voice: false, kind: .idea) }
                 completedToday(for: .idea, expanded: $showingCompletedIdeas)
             }
             .padding(.horizontal, 20)
@@ -964,13 +987,8 @@ struct WeekplanScreen: View {
     private func ideaRow(_ entry: Entry) -> some View {
         let hasLinkedTask = !linkedEntries(for: entry, in: entries).isEmpty
         return SwipeRow(leading: "Done", toggle: { _ = markDone(entry) }, delete: { _ = archive(entry) },
-                        trailing: "Archive", trailingColor: Theme.surface, trailingForeground: .white) {
+                        trailing: "Archive", trailingColor: Theme.surface) {
             HStack(alignment: .top, spacing: 0) {
-                Image(systemName: "lightbulb")
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(Theme.muted)
-                    .frame(width: leadingColumnWidth, height: 44, alignment: .leading)
-                    .accessibilityHidden(true)
                 ideaDetails(entry, hasLinkedTask: hasLinkedTask)
                 Menu {
                     Button("Make a task", systemImage: "plus.circle") { makeTask(from: entry) }
@@ -989,39 +1007,33 @@ struct WeekplanScreen: View {
     }
 
     private func ideaDetails(_ entry: Entry, hasLinkedTask: Bool) -> some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        let direct = index.direct(entry)
+        let tags = direct.first.map { direct.count > 1 ? "\($0.name) +\(direct.count - 1)" : $0.name }
+        let categoryName = category == nil ? entry.category.rawValue : nil
+        let planned = hasLinkedTask ? "Planned" : nil
+        let metadata = [categoryName, tags, planned].compactMap { $0 }.joined(separator: " · ")
+        let spokenMetadata = ([categoryName, planned].compactMap { $0 } + direct.map(\.name)).joined(separator: ", ")
         return Button { sheet = .edit(entry) } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                layout {
-                    Text(entry.title).font(Theme.rowTitle)
-                    if category == nil {
-                        if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                        Text(entry.category.rawValue)
-                            .font(Theme.rowMetadata)
-                            .foregroundStyle(Theme.muted)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.title)
+                    .font(Theme.rowTitle)
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !entry.note.isEmpty {
                     Text(entry.note)
                         .font(Theme.rowMetadata)
                         .foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                let direct = index.direct(entry)
-                if let first = direct.first {
-                    TagChip(title: direct.count > 1 ? "\(first.name) +\(direct.count - 1)" : first.name)
-                        .accessibilityLabel(direct.map(\.name).joined(separator: ", "))
-                }
-                if hasLinkedTask {
-                    Label("Planned", systemImage: "link")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.time)
+                if !metadata.isEmpty {
+                    Text(metadata)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(spokenMetadata)
                 }
             }
-            .padding(.vertical, 13)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -1041,21 +1053,14 @@ struct WeekplanScreen: View {
     }
 
     private var bottomBar: some View {
-        Group {
-            if reduceTransparency || contrast == .increased {
-                dockControls
-                    .background(Theme.surface, in: Capsule())
-                    .overlay { Capsule().strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.19)) }
-            } else {
-                dockControls.weekplanGlass(in: Capsule(), interactive: false)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Weekplan navigation")
-        .padding(.horizontal, 20)
-        .padding(.top, 4)
-        .padding(.bottom, 5)
-        .frame(maxWidth: .infinity)
+        dockControls
+            .weekplanGlass(in: Capsule(), interactive: false)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Weekplan navigation")
+            .padding(.horizontal, 20)
+            .padding(.top, 4)
+            .padding(.bottom, 5)
+            .frame(maxWidth: .infinity)
     }
 
     private var dockControls: some View {
@@ -1082,8 +1087,8 @@ struct WeekplanScreen: View {
             .accessibilityHint("You can switch to typing in capture")
             tabButton(.ideas, title: "Ideas", icon: "lightbulb")
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
     }
 
     private func tabButton(_ target: Tab, title: String, icon: String) -> some View {
@@ -1099,7 +1104,8 @@ struct WeekplanScreen: View {
             VStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.subheadline.weight(.medium))
-                Text(title).font(.caption2.weight(.semibold))
+                    .symbolVariant(isSelected ? .fill : .none)
+                Text(title).font(.caption2.weight(isSelected ? .semibold : .medium))
             }
             .foregroundStyle(isSelected ? .white : Theme.muted)
             .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 8 : 12)
@@ -1107,7 +1113,7 @@ struct WeekplanScreen: View {
             .background {
                 if isSelected {
                     Capsule()
-                        .fill(.white.opacity(0.14))
+                        .fill(.white.opacity(contrast == .increased ? 0.24 : 0.14))
                         .matchedGeometryEffect(id: "dock-selection", in: dockSelection)
                 }
             }
@@ -1128,13 +1134,13 @@ struct WeekplanScreen: View {
         .accessibilityLabel(label)
     }
 
-    private func addLine(_ title: String, action: @escaping () -> Void) -> some View {
+    private func addLine(_ title: String, iconWidth: CGFloat? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 0) {
                 Image(systemName: "plus")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.time)
-                    .frame(width: leadingColumnWidth, alignment: .leading)
+                    .foregroundStyle(.white.opacity(0.84))
+                    .frame(width: iconWidth ?? leadingColumnWidth, alignment: .leading)
                     .accessibilityHidden(true)
                 Text(title)
                     .font(.subheadline)
@@ -1640,7 +1646,7 @@ struct WeekplanScreen: View {
                     Text("Close this preview and choose the tasks again.")
                 }
             }
-            .tint(Theme.time)
+            .tint(.white)
         }
     }
 }
@@ -1650,8 +1656,8 @@ struct SwipeRow<Content: View>: View {
     let toggle: (() -> Void)?
     let delete: () -> Void
     var trailing: String = "Delete"
-    var trailingColor: Color = Theme.red
-    var trailingForeground: Color = .black
+    var trailingColor = Color(red: 0.69, green: 0.12, blue: 0.12)
+    var trailingForeground: Color = .white
     @ViewBuilder var content: Content
     @GestureState private var offset: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1665,7 +1671,7 @@ struct SwipeRow<Content: View>: View {
                     .padding(.horizontal, 8)
                     .frame(width: max(96, abs(offset)))
                     .frame(maxHeight: .infinity)
-                    .background(offset > 0 ? Theme.blue : trailingColor)
+                    .background(offset > 0 ? .white : trailingColor)
                     .accessibilityHidden(true)
             }
             content
