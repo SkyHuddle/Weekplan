@@ -300,18 +300,15 @@ struct CaptureScreen: View {
         let blinkTime = time.truncatingRemainder(dividingBy: 3.8)
         let blink = max(0, 1 - abs(blinkTime - 1.37) / 0.10)
         let gaze = elapsed == nil ? 0 : 3.8 * sin(cycle + 0.65)
-        let stillWave = [0.4, 0.65, 1, 0.65, 0.4]
+        let bob = CGFloat(drop - 5 * drift)
+        let rotation = Angle.degrees(-7 + 3 * drift)
+        let pebble = Pebble(width: 132, gaze: CGFloat(gaze), openness: CGFloat(1 - blink * 0.86),
+                            tension: CGFloat(0.74 + 0.18 * drift - 0.88 * squash),
+                            lean: CGFloat(0.65 + 0.25 * drift))
 
         return VStack(spacing: 16) {
-            Pebble(
-                width: 132,
-                gaze: gaze,
-                openness: 1 - blink * 0.86,
-                tension: 0.74 + 0.18 * drift - 0.88 * squash,
-                lean: 0.65 + 0.25 * drift
-            )
-                .rotationEffect(.degrees(-7 + 3 * drift))
-                .offset(y: drop - 5 * drift)
+            pebble.rotationEffect(rotation)
+                .offset(y: bob)
                 .frame(height: 154)
             HStack(spacing: 7) {
                 Circle().fill(Color(red: 1, green: 90 / 255, blue: 82 / 255))
@@ -320,15 +317,21 @@ struct CaptureScreen: View {
                 Text("Listening").font(.footnote.weight(.semibold))
                     .foregroundStyle(Color(red: 1, green: 141 / 255, blue: 136 / 255))
             }
-            HStack(spacing: 4) {
-                ForEach(stillWave.indices, id: \.self) { index in
-                    let wave = elapsed.map { 0.675 + 0.325 * cos(($0 / 0.8 + Double(index) * 0.13) * 2 * .pi) }
-                    Capsule().fill(.white.opacity(0.8)).frame(width: 3, height: 18)
-                        .scaleEffect(x: 1, y: wave ?? stillWave[index])
-                }
-            }
-            .accessibilityHidden(true)
+            listeningWave(elapsed: elapsed)
         }
+    }
+
+    private func listeningWave(elapsed: TimeInterval?) -> some View {
+        let stillWave: [CGFloat] = [0.4, 0.65, 1, 0.65, 0.4]
+        return HStack(spacing: 4) {
+            ForEach(stillWave.indices, id: \.self) { index in
+                let phase = (elapsed ?? 0) / 0.8 + Double(index) * 0.13
+                let height = elapsed == nil ? stillWave[index] : CGFloat(0.675 + 0.325 * cos(phase * 2 * Double.pi))
+                Capsule().fill(.white.opacity(0.8)).frame(width: 3, height: 18)
+                    .scaleEffect(x: 1, y: height)
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     private var typing: some View {
@@ -470,7 +473,7 @@ struct CaptureScreen: View {
             VStack(alignment: .leading, spacing: 7) {
                 let count = reviewState.waitingCount
                 Text(startEditingID != nil && drafts.count == 1 && count == 1
-                     ? "New task"
+                     ? (drafts.first?.kind == .idea ? "New idea" : "New task")
                      : count == 0 ? "Review complete" : count == 1 ? "Review 1 item" : "Review \(count) items")
                     .font(.largeTitle.weight(.bold))
                     .tracking(-1)
@@ -497,7 +500,7 @@ struct CaptureScreen: View {
     private var reviewActions: some View {
         VStack(alignment: .leading, spacing: 6) {
             let eligible = reviewState.eligible
-            if eligible.count > 1 {
+            if !eligible.isEmpty && reviewState.pending.count + saved.count + discarded.count > 1 {
                 let prefix = saved.isEmpty && flaggedPending.isEmpty && discarded.isEmpty && eligible.count == drafts.count
                     ? "Add all" : "Add remaining"
                 Button("\(prefix) \(eligible.count)") { approve(eligible) }
@@ -1343,7 +1346,8 @@ private struct DraftReviewRow: View {
 
     private func timeContext(on day: Date, minutes: Int) -> some View {
         let existing = timedEntries.compactMap { entry -> (String, Int)? in
-            guard let date = entry.plannedDay, calendar.isDate(date, inSameDayAs: day),
+            guard entry.kind == .plan, EntryLifecycle(entry).isActive,
+                  let date = entry.plannedDay, calendar.isDate(date, inSameDayAs: day),
                   let time = entry.minutes else { return nil }
             return (entry.title, time)
         }
