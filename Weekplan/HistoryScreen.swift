@@ -30,14 +30,14 @@ struct EntryLifecycle: Equatable {
 enum EntryFeedback {
     case deleted(Entry)
     case lifecycle(key: UUID, before: EntryLifecycle, after: EntryLifecycle, message: String)
-    case rescheduled(from: [UUID: Date], into: Date)
+    case rescheduled(from: [UUID: Date], into: Date, priorityDays: [UUID: Int])
     case retimed(key: UUID, day: Date, prior: Int, updated: Int, message: String)
 
     var message: String {
         switch self {
         case .deleted: return "Deleted"
         case .lifecycle(_, _, _, let message): return message
-        case .rescheduled(let from, _): return from.count == 1 ? "Moved 1 task" : "Moved \(from.count) tasks"
+        case .rescheduled(let from, _, _): return from.count == 1 ? "Moved 1 task" : "Moved \(from.count) tasks"
         case .retimed(_, _, _, _, let message): return message
         }
     }

@@ -78,3 +78,49 @@ func verifyReview() throws {
 }
 
 try await verifyReview()
+
+@MainActor
+func verifyDailyPriorities() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let model = try ModelContainer(for: Entry.self, configurations: ModelConfiguration(url: url))
+    let context = model.mainContext
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+    let day = calendar.date(from: DateComponents(year: 2027, month: 3, day: 13))!
+    let tomorrow = calendar.date(byAdding: .day, value: 1, to: day)!
+    let list = (1...4).map { Entry("Task \($0)", day: day) }
+    for entry in list { context.insert(entry) }
+    try context.save()
+    precondition(list.allSatisfy { !$0.isDailyPriority(calendar: calendar) })
+    let beforePin = EntrySnapshot(list[0])
+    for entry in list.prefix(3) {
+        try DailyPriorities.assign(true, to: entry, on: day, replacing: nil, context: context, calendar: calendar)
+        try context.save()
+    }
+    precondition(beforePin != EntrySnapshot(list[0]))
+    EntryLifecycle(completed: true, completedAt: day).apply(to: list[0])
+    do {
+        try DailyPriorities.assign(true, to: list[3], on: day, replacing: nil, context: context, calendar: calendar)
+        preconditionFailure("A completed priority still occupies its day slot")
+    } catch DailyPriorities.SelectionError.dayIsFull {}
+    try DailyPriorities.assign(true, to: list[3], on: day, replacing: list[1].key, context: context, calendar: calendar)
+    try context.save()
+    let savedDay = list[1].plannedDay.map { RoutineDay($0, calendar: calendar).rawValue }
+    DailyPriorities.restore(savedDay, to: list[1], among: list, calendar: calendar)
+    precondition(list[1].priorityDay == nil && list[3].isDailyPriority(calendar: calendar))
+
+    list[0].repeatRule = "daily"
+    let successor = TaskRepeatRule.successor(after: list[0], calendar: calendar)!
+    precondition(successor.priorityDay == nil && successor.plannedDay == tomorrow)
+    list[2].plannedDay = tomorrow
+    try DailyPriorities.assign(false, to: list[2], on: tomorrow, replacing: nil, context: context, calendar: calendar)
+    DailyPriorities.restore(savedDay, to: list[1], among: list, calendar: calendar)
+    precondition(list[1].isDailyPriority(calendar: calendar) && list[2].priorityDay == nil)
+    try context.save()
+    let reopened = try ModelContainer(for: Entry.self, configurations: ModelConfiguration(url: url))
+    let persisted = try reopened.mainContext.fetch(FetchDescriptor<Entry>())
+    precondition(Set(persisted.filter { $0.isDailyPriority(calendar: calendar) }.map(\.key)) == Set([list[0], list[1], list[3]].map(\.key)))
+    print("Daily priority selection, replacement, completion, move, capacity-safe Undo and disk persistence passed.")
+}
+
+try await verifyDailyPriorities()

@@ -15,6 +15,7 @@ func verifyRoutineMigration(at url: URL, addRoutine: Bool) throws {
     let reports = items.filter { $0.title == "Submit the report" }
     let original = reports.first(where: \.completed)!
     let successor = reports.first { !$0.completed }!
+    precondition(items.allSatisfy { $0.priorityDay == nil })
     precondition(idea.note == "Keep the original idea." && idea.kind == .idea && idea.archivedAt == day)
     precondition(original.completedAt == day && original.deadline == deadline && original.sourceIdea == idea.key)
     precondition(original.nextOccurrenceKey == successor.key && original.seriesKey == successor.seriesKey)

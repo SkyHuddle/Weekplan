@@ -6,6 +6,7 @@ struct EntryEditor: View {
     let plans: [Entry]
     let calendar: Calendar
     let planIdea: (() -> Void)?
+    let isNewTask: Bool
     let links: [Entry]
     let openLinked: ((Entry) -> Void)?
     let lifecycleAction: (() -> Bool)?
@@ -14,6 +15,8 @@ struct EntryEditor: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
+    @Query(filter: #Predicate<Entry> { $0.priorityDay != nil }, sort: \Entry.created)
+    private var chosenPriorities: [Entry]
     @State private var tagNames: [String] = []
     @State private var showTags = false
     @State private var title: String
@@ -21,6 +24,11 @@ struct EntryEditor: View {
     @State private var category: Category
     @State private var hasDay: Bool
     @State private var day: Date
+    @State private var isPriority: Bool
+    @State private var editedPriority = false
+    @State private var replacingPriority: UUID?
+    @State private var choosingReplacement = false
+    @State private var prioritySaveConflict = false
     @State private var hasTime: Bool
     @State private var time: Date
     @State private var repeatRule: TaskRepeatRule?
@@ -29,15 +37,17 @@ struct EntryEditor: View {
     @State private var saveError = false
     @State private var confirmingDeletion = false
     @State private var deleteError = false
+    @FocusState private var titleFocused: Bool
 
     init(entry: Entry, plans: [Entry], calendar: Calendar, planIdea: (() -> Void)?,
          links: [Entry] = [], openLinked: ((Entry) -> Void)? = nil,
          lifecycleAction: (() -> Bool)? = nil, archiveIdea: (() -> Bool)? = nil,
-         deleteTask: (() -> Bool)? = nil) {
+         deleteTask: (() -> Bool)? = nil, isNewTask: Bool = false) {
         self.entry = entry
         self.plans = plans
         self.calendar = calendar
         self.planIdea = planIdea
+        self.isNewTask = isNewTask
         self.links = links
         self.openLinked = openLinked
         self.lifecycleAction = lifecycleAction
@@ -49,6 +59,7 @@ struct EntryEditor: View {
         _category = State(initialValue: entry.category)
         _hasDay = State(initialValue: entry.plannedDay != nil)
         _day = State(initialValue: initialDay)
+        _isPriority = State(initialValue: entry.isDailyPriority(calendar: calendar))
         _hasTime = State(initialValue: entry.minutes != nil)
         _time = State(initialValue: clockDate(entry.minutes ?? 540, on: initialDay, calendar: calendar))
         _repeatRule = State(initialValue: entry.repeatRule.flatMap(TaskRepeatRule.init(rawValue:)))
@@ -73,6 +84,8 @@ struct EntryEditor: View {
         NavigationStack {
             Form {
                 TextField("Title", text: $title, axis: .vertical)
+                    .focused($titleFocused)
+                    .accessibilityIdentifier(isNewTask ? "plan.quickAdd.title" : "entry.title")
                 Section("Organization") {
                     Button { showTags = true } label: {
                         LabeledContent("Tags", value: tagNames.isEmpty ? "Add tags" : tagNames.joined(separator: ", "))
@@ -101,6 +114,16 @@ struct EntryEditor: View {
                             .tint(.gray)
                         if hasDay {
                             DatePicker("Day", selection: $day, displayedComponents: .date)
+                            Toggle(isOn: priorityBinding) {
+                                Label("Top Three", systemImage: "star")
+                            }
+                            .accessibilityIdentifier("entry.topThree")
+                            .accessibilityHint("Choose this task as a priority for its planned day.")
+                            if let replacingPriority,
+                               let replaced = otherPriorities.first(where: { $0.key == replacingPriority }) {
+                                Text("Replaces \(replaced.title) when saved.")
+                                    .font(.footnote).foregroundStyle(Theme.muted)
+                            }
                             Toggle("Time", isOn: $hasTime)
                                 .tint(.gray)
                             if hasTime { DatePicker("Time", selection: $time, displayedComponents: .hourAndMinute) }
@@ -189,17 +212,39 @@ struct EntryEditor: View {
             }
             .scrollContentBackground(.hidden)
             .background(Theme.background)
-            .navigationTitle(entry.kind == .plan ? "Edit task" : "Edit idea")
+            .navigationTitle(isNewTask ? "New task" : entry.kind == .plan ? "Edit task" : "Edit idea")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { if save() { dismiss() } }
+                    Button(isNewTask ? "Add task" : "Save") { if save() { dismiss() } }
                         .disabled(!hasTitle)
+                        .accessibilityIdentifier(isNewTask ? "plan.quickAdd.save" : "entry.save")
                 }
             }
-            .onAppear { tagNames = TagIndex(tags: tags).direct(entry).map(\.name) }
+            .onAppear {
+                tagNames = TagIndex(tags: tags).direct(entry).map(\.name)
+                titleFocused = isNewTask
+            }
             .sheet(isPresented: $showTags) { TagPicker(names: $tagNames, tags: tags) }
+            .onChange(of: RoutineDay(day, calendar: calendar)) { _, _ in resetPriorityChoice() }
+            .onChange(of: hasDay) { _, _ in resetPriorityChoice() }
+            .confirmationDialog("Replace a priority for this day?", isPresented: $choosingReplacement, titleVisibility: .visible) {
+                ForEach(otherPriorities, id: \.key) { choice in
+                    Button(choice.title) {
+                        replacingPriority = choice.key
+                        isPriority = true
+                        editedPriority = true
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Three tasks are already chosen. Select the one to replace when you save.")
+            }
+            .alert("This day already has three priorities", isPresented: $prioritySaveConflict) {
+                Button("Choose a replacement") { choosingReplacement = true }
+                Button("Cancel", role: .cancel) { resetPriorityChoice() }
+            }
             .alert("Couldn’t save the change", isPresented: $saveError) {
                 Button("OK", role: .cancel) {}
             }
@@ -234,11 +279,40 @@ struct EntryEditor: View {
             .sorted { $0.minutes < $1.minutes }
     }
 
+    private var otherPriorities: [Entry] {
+        DailyPriorities.others(on: day, for: entry, among: chosenPriorities, calendar: calendar)
+    }
+
+    private var priorityBinding: Binding<Bool> {
+        Binding(get: { isPriority }, set: { selected in
+            replacingPriority = nil
+            if selected && otherPriorities.count >= DailyPriorities.limit {
+                choosingReplacement = true
+            } else {
+                isPriority = selected
+                editedPriority = true
+            }
+        })
+    }
+
+    private func resetPriorityChoice() {
+        replacingPriority = nil
+        editedPriority = false
+        isPriority = hasDay && entry.plannedDay.map { calendar.isDate($0, inSameDayAs: day) } == true
+            && entry.isDailyPriority(calendar: calendar)
+    }
+
     private func save() -> Bool {
+        let updatedDay = hasDay ? calendar.startOfDay(for: day) : nil
+        let oldCivilDay = entry.plannedDay.map { RoutineDay($0, calendar: calendar) }
+        let moved = oldCivilDay != updatedDay.map { RoutineDay($0, calendar: calendar) }
+        // Keep the displayed draft detached so Cancel and a failed insertion both preserve the form.
+        let entry = isNewTask ? Entry(title) : self.entry
+        if isNewTask { entry.key = self.entry.key }
         entry.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         entry.note = note
         if entry.kind == .plan {
-            entry.plannedDay = hasDay ? calendar.startOfDay(for: day) : nil
+            entry.plannedDay = updatedDay
             entry.minutes = hasDay && hasTime ? minutes : nil
             entry.deadline = hasDeadline ? deadline : nil
             entry.repeatRule = hasDay ? repeatRule?.rawValue : nil
@@ -249,12 +323,21 @@ struct EntryEditor: View {
             entry.categoryName = category.rawValue
         }
         do {
+            if isNewTask { context.insert(entry) }
+            if entry.kind == .plan && (moved || editedPriority) {
+                try DailyPriorities.assign(editedPriority && isPriority, to: entry, on: entry.plannedDay, replacing: replacingPriority,
+                                           context: context, calendar: calendar)
+            }
             let revisedTags = try TagStore(context: context).resolve(tagNames).map(\.key)
             if Set(revisedTags) != Set(entry.tagKeys) {
                 entry.updateTags(revisedTags)
             }
             try context.save()
             return true
+        } catch DailyPriorities.SelectionError.dayIsFull {
+            context.rollback()
+            prioritySaveConflict = true
+            return false
         } catch {
             context.rollback()
             saveError = true

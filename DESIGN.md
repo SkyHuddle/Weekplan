@@ -1,15 +1,15 @@
 # Weekplan design
 
-Weekplan opens one day at a time. The open day puts tasks first. The other days and routine groups keep their contents folded until requested. Pebble is the entrance to capture, and Review presents Weekplan’s interpretation before anything is added.
+Weekplan opens one day at a time. The weekly date rail selects one daily agenda. Timed tasks appear chronologically, followed by other tasks on that day. A compact routine summary opens its checklist in a sheet. Pebble is the entrance to capture, and Review presents Weekplan’s interpretation before anything is added.
 
 ## Color and material
 
 | Role | Treatment |
 | --- | --- |
-| Page | Neutral charcoal `#111214` from the system launch screen through Plan, Review, and History. Keep contained reading surfaces graphite. |
-| Contained content | Graphite surface `#1E2024` for a transcript, an expanded checklist, an inline proposal, or a selected control. |
+| Page | Neutral charcoal `#101010` from the system launch screen through Plan, Review, and History. Keep contained reading surfaces graphite. |
+| Contained content | Graphite surface `#1C1C1C` for a transcript, an expanded checklist, an inline proposal, or a selected control. |
 | Reading | White titles, neutral white supporting text, and light dividers. Times stay distinct through placement, weight, and tabular figures. Keep conflict explanations and recovery text legible at reading size. |
-| Accent | Reserve blue for the open day’s cap, the selected date, navigation accents, and Pebble. Use a light underline for the selected date. Pair state cues with a recognizable shape, a label, or both. |
+| Accent | Reserve blue for the open day’s cap, the selected date, navigation accents, and Pebble. Give the selected date a filled surface and mark the actual current day separately. Pair state cues with a recognizable shape, a label, or both. |
 | Approval | One solid light action per decision. A batch approval can lead while the draft row actions remain available. If a row is the only way to approve, give its action visible emphasis. |
 | Recording and destruction | Use a red indicator with an explicit recording label, and give destructive actions recognizable red icon or platform treatment. Stop ends a recording. Delete removes a task. |
 | Liquid Glass | Use native glass for navigation, grouped utility controls, and key selections on supported systems. Keep reading rows and their content panels opaque. Use solid charcoal for navigation and deep blue for the day header on older iOS and with Reduce Transparency or Increase Contrast. |
@@ -18,16 +18,19 @@ Weekplan opens one day at a time. The open day puts tasks first. The other days 
 
 Use system type, a shared title and metadata scale, and tabular numbers for clocks and counts. Give task rows, disclosures, and buttons at least 44 points of touch space. At accessibility text sizes, let a secondary control stack below the title if needed. A narrow date rail can scroll horizontally to keep its seven controls usable.
 
-- **Plan.** Place the date controls on one glass rail close to the open day. The selected date has an underline and Today has its own indicator. Give the blue day header a single tinted glass surface with softer lower corners above the graphite task list. Use one completion circle per task and a right-aligned time. Filter the full day using the tag controls at the top of the task surface. Count completed tasks against all tasks scheduled for that day and filter. Show routines as a counted disclosure beneath the schedule. Use one neutral glass surface for the tag controls and one for the folded weekday navigation. Each group shares its material across all its buttons.
+- **Plan.** Set the prominent weekday and date together in the blue cap. Keep the surrounding agenda matte, with one title column, trailing tabular times and subdued tag dots. Tap the rail to select a day, swipe the rail to change weeks, or swipe the day header to move one day. The range menu supplies tap alternatives. Keep row-level swipes independent.
+- **Priorities.** Mark up to three explicitly chosen tasks with a small inline star. Retain each task’s position and show it once. Progress in the day cap counts the tasks matching the current date and filter. Routine progress has its own label.
+- **Adding.** Add a task opens the manual editor with the chosen date and filter. Saving there is explicit approval. The separate dock Pebble opens voice or typed capture and its draft review.
+- **Inbox.** Unscheduled active tasks share Plan’s row actions and tag filters. Plan, Ideas and Inbox are peer destinations inside one floating glass capsule. Use a filled tab selection, visible labels and a separate bare Pebble.
 - **Ideas.** Align titles with the page margin and give descriptive details a quieter line. Keep category and tag filters above the rows.
 - **Earlier time.** A timed one-off task can open a proposal under its own row. Show the exact proposed start and a way to keep the current time. Check known task starts and routine times across the full day. Commit on approval and offer Undo. The proposal concerns a start time within Weekplan.
-- **Routines.** A parent with steps is a disclosure with a progress count. Give steps stable positions and visible checkmarks. In Today’s focus view, a quiet Next cue can help the user find the next unchecked step. Complete individual steps or the whole occurrence explicitly.
+- **Routines.** Show one named routine or an aggregate progress row. A simple occurrence can be checked in place. Open detailed steps in a sheet and return to the same place in the planner. Give steps stable positions and visible checkmarks. In Today’s focus view, a quiet Next cue can help the user find the next unchecked step. Complete individual steps or the whole occurrence explicitly.
 - **Review.** Keep one scrollable set of drafts with stable titles. Give duplicates and flagged items an explanation in their own row. Use explicit Add and Save actions, and retain Undo for an approved item.
 - **History.** Mark the status filter with a filled surface and checkmark. Keep Reopen for completed tasks and Restore for ideas and archives. Plan or Ideas in the back label identify the origin.
 
 ## Capture states
 
-Use one Pebble per visible screen where it has a role. Plan, Ideas, and History use a text-only Weekplan header and place Pebble in the dock. Voice Capture uses the large, animated Pebble. Keep the transcript and footer in predictable positions from Listening through Ready. The eyes and status text communicate state without the motion. The compact dock image is static. Stop ends listening and leads to a text-focused Review. Respect Reduce Motion throughout.
+Use one Pebble per visible screen where it has a role. Plan, Ideas, and History use a text-only Weekplan header and place Pebble in the dock. Voice Capture uses the large, animated Pebble. Keep the transcript and footer in predictable positions from Listening through Ready. The eyes and status text communicate state without the motion. Give the resting dock Pebble a slow breathing movement and pause it while obscured or inactive. Stop ends listening and leads to a text-focused Review. Respect Reduce Motion throughout.
 
 ## Verification
 

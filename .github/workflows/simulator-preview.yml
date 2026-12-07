@@ -11,7 +11,7 @@ permissions:
 jobs:
   preview:
     runs-on: macos-26-intel
-    timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || 25 }}
+    timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || 55 }}
     env:
       PLAN_ONLY: ${{ contains(github.event.head_commit.message, '[plan only]') }}
       PLAN_DIAGNOSTIC: ${{ contains(github.event.head_commit.message, '[plan diagnostic]') }}

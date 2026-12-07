@@ -84,6 +84,7 @@ struct EntrySnapshot: Codable, Equatable {
     let title: String
     let kind: EntryKind
     let day: Date?
+    let priorityDay: Int?
     let time: Int?
     let deadline: Date?
     let tags: [UUID]
@@ -100,6 +101,7 @@ struct EntrySnapshot: Codable, Equatable {
         title = entry.title
         kind = entry.kind
         day = entry.plannedDay
+        priorityDay = entry.priorityDay
         time = entry.minutes
         deadline = entry.deadline
         tags = entry.tagKeys

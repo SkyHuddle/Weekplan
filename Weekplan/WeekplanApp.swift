@@ -9,6 +9,8 @@ final class Entry {
     var note: String
     var categoryName: String
     var plannedDay: Date?
+    // The civil day the person explicitly chose this occurrence for.
+    var priorityDay: Int?
     var minutes: Int?
     var deadline: Date?
     var completed: Bool
@@ -32,6 +34,11 @@ final class Entry {
     var kind: EntryKind { EntryKind(rawValue: kindName) ?? .plan }
     var category: Category { Category(rawValue: categoryName) ?? .projects }
 
+    func isDailyPriority(calendar: Calendar) -> Bool {
+        guard kind == .plan, let priorityDay, let plannedDay else { return false }
+        return RoutineDay(plannedDay, calendar: calendar).rawValue == priorityDay
+    }
+
     init(_ title: String, kind: EntryKind = .plan, day: Date? = nil, minutes: Int? = nil,
          note: String = "", category: Category = .projects, sourceIdea: UUID? = nil) {
         self.key = UUID()
@@ -45,6 +52,47 @@ final class Entry {
         self.completed = false
         self.created = .now
     }
+}
+
+enum DailyPriorities {
+    static let limit = 3
+
+    static func others(on day: Date, for entry: Entry, among entries: [Entry], calendar: Calendar) -> [Entry] {
+        let key = RoutineDay(day, calendar: calendar).rawValue
+        return entries.filter {
+            $0.key != entry.key && $0.priorityDay == key && $0.isDailyPriority(calendar: calendar)
+        }
+    }
+
+    // The editor calls this before saving its other edits in the same transaction.
+    static func assign(_ selected: Bool, to entry: Entry, on day: Date?, replacing otherKey: UUID?,
+                       context: ModelContext, calendar: Calendar) throws {
+        guard selected, let day, entry.kind == .plan else {
+            entry.priorityDay = nil
+            return
+        }
+        let dayKey: Int? = RoutineDay(day, calendar: calendar).rawValue
+        let matching = try context.fetch(FetchDescriptor<Entry>(predicate: #Predicate<Entry> { $0.priorityDay == dayKey }))
+        let otherPriorities = others(on: day, for: entry, among: matching, calendar: calendar)
+        if otherPriorities.count >= limit {
+            guard otherPriorities.count == limit, let replacement = otherPriorities.first(where: { $0.key == otherKey })
+            else { throw SelectionError.dayIsFull }
+            replacement.priorityDay = nil
+        }
+        entry.priorityDay = dayKey
+    }
+
+    // Undo can restore a prior selection only while its original day still has room.
+    static func restore(_ savedDay: Int?, to entry: Entry, among entries: [Entry], calendar: Calendar) {
+        guard let savedDay, let day = entry.plannedDay, RoutineDay(day, calendar: calendar).rawValue == savedDay,
+              others(on: day, for: entry, among: entries, calendar: calendar).count < limit else {
+            entry.priorityDay = nil
+            return
+        }
+        entry.priorityDay = savedDay
+    }
+
+    enum SelectionError: Error { case dayIsFull }
 }
 
 @main
@@ -65,8 +113,8 @@ struct WeekplanApp: App {
 
 enum Theme {
     static let background = Color("WeekplanBackground")
-    static let surface = Color(red: 30 / 255, green: 32 / 255, blue: 36 / 255)
-    static let raised = Color(red: 41 / 255, green: 44 / 255, blue: 49 / 255)
+    static let surface = Color(white: 0.11)
+    static let raised = Color(white: 0.16)
     static let ink = Color(white: 0.055)
     static let red = Color(red: 1, green: 59 / 255, blue: 48 / 255)
     static let muted = Color.white.opacity(0.64)
