@@ -285,6 +285,39 @@ final class WeekplanFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testBlueHourLightBusyAndRoutineScreens() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--preview-blue-hour", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let routine = app.buttons["plan.routines.disclosure"]
+        let progress = app.descendants(matching: .any)["plan.openDay.progress"].firstMatch
+        XCTAssertTrue(app.buttons["Mark Review the homepage done"].waitForExistence(timeout: 25))
+        XCTAssertEqual(progress.value as? String, "0 of 10 tasks completed")
+        XCTAssertEqual(routine.value as? String, "2 of 4 steps")
+        attachPlan(app, named: "Blue Hour - Busy day")
+
+        app.buttons["plan.date.3"].tap()
+        XCTAssertTrue(app.buttons["Mark Review the new logo done"].waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
+        XCTAssertEqual(routine.value as? String, "0 of 4 steps")
+        attachPlan(app, named: "Blue Hour - Light day")
+
+        app.buttons["plan.date.2"].tap()
+        XCTAssertTrue(app.buttons["Mark Review the homepage done"].waitForExistence(timeout: 5))
+        XCTAssertEqual(routine.value as? String, "2 of 4 steps")
+        routine.tap()
+        XCTAssertTrue(app.buttons["routine.done"].waitForExistence(timeout: 5))
+        let steps = ["Drink a glass of water", "Stretch for five minutes", "Make the bed", "Review today’s schedule"]
+        for (index, title) in steps.enumerated() {
+            let step = app.buttons[title]
+            XCTAssertTrue(step.exists)
+            XCTAssertEqual(step.value as? String == "Done", index < 2)
+        }
+        attachPlan(app, named: "Blue Hour - Routine sheet")
+    }
+
+    @MainActor
     func testLargeRoutineCollectionLeavesTheThreeScheduledTasksVisible() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "--preview-routines"]

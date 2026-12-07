@@ -304,7 +304,7 @@ struct EntryEditor: View {
 
     private func save() -> Bool {
         let updatedDay = hasDay ? calendar.startOfDay(for: day) : nil
-        let oldCivilDay = entry.plannedDay.map { RoutineDay($0, calendar: calendar) }
+        let oldCivilDay = self.entry.plannedDay.map { RoutineDay($0, calendar: calendar) }
         let moved = oldCivilDay != updatedDay.map { RoutineDay($0, calendar: calendar) }
         // Keep the displayed draft detached so Cancel and a failed insertion both preserve the form.
         let entry = isNewTask ? Entry(title) : self.entry

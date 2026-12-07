@@ -83,8 +83,19 @@ struct WeekplanScreen: View {
         return result
     }
 
+    #if DEBUG
+    private var usesBlueHourPreview: Bool {
+        demo && ProcessInfo.processInfo.arguments.contains("--preview-blue-hour")
+    }
+    #endif
+
     private var today: Date {
         if demo {
+            #if DEBUG
+            if usesBlueHourPreview {
+                return calendar.date(from: DateComponents(year: 2026, month: 12, day: 7)) ?? .now
+            }
+            #endif
             return calendar.date(from: DateComponents(year: 2026, month: 12, day: 6)) ?? .now
         }
         return calendar.startOfDay(for: .now)
@@ -511,34 +522,40 @@ struct WeekplanScreen: View {
 
     private var dateStrip: some View {
         ViewThatFits(in: .horizontal) {
-            dateCells
-                .simultaneousGesture(weekPagingGesture)
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    dateCells.fixedSize(horizontal: true, vertical: false)
-                }
-                .scrollIndicators(.hidden)
-                .onChange(of: openDay, initial: true) {
-                    let date = calendar.startOfDay(for: openDay)
-                    proxy.scrollTo(date, anchor: .center)
+            railSurface { dateCells.simultaneousGesture(weekPagingGesture) }
+                .padding(.horizontal, planStackInset)
+            railSurface { dateCells.simultaneousGesture(weekPagingGesture) }
+                .padding(.horizontal, 3)
+            railSurface {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        dateCells.fixedSize(horizontal: true, vertical: false)
+                    }
+                    .scrollIndicators(.hidden)
+                    .onChange(of: openDay, initial: true) {
+                        proxy.scrollTo(calendar.startOfDay(for: openDay), anchor: .center)
+                    }
                 }
             }
+            .padding(.horizontal, 3)
         }
-        .padding(.horizontal, 2)
-        .padding(.vertical, 3)
-        .frame(maxWidth: .infinity)
-        .background(Color(white: 0.114), in: RoundedRectangle(cornerRadius: 16))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16)
-                .strokeBorder(.white.opacity(contrast == .increased ? 0.4 : 0.08), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
-        .padding(.horizontal, planStackInset)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Week dates")
         .accessibilityIdentifier("plan.dateRail")
         .accessibilityAction(named: Text("Previous week")) { moveWeek(-1) }
         .accessibilityAction(named: Text("Next week")) { moveWeek(1) }
+    }
+
+    private func railSurface<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(.horizontal, 2)
+            .padding(.vertical, 3)
+            .background(Color(white: 0.114), in: RoundedRectangle(cornerRadius: 16))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16)
+                    .strokeBorder(.white.opacity(contrast == .increased ? 0.4 : 0.08), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
     }
 
     private var weekPagingGesture: some Gesture {
@@ -662,12 +679,12 @@ struct WeekplanScreen: View {
     }
 
     private var dateCells: some View {
-        let scheduled = scheduledTasksByDay
-        return HStack(spacing: 2) {
+        let schedule = weekSchedule
+        return HStack(spacing: 0) {
             ForEach(week.days, id: \.self) { day in
                 let isSelected = calendar.isDate(day, inSameDayAs: openDay)
                 let isToday = calendar.isDate(day, inSameDayAs: today)
-                let taskCount = scheduled[calendar.startOfDay(for: day)]?.count ?? 0
+                let taskCount = schedule[day]?.visible.count ?? 0
                 let spokenDate = day.formatted(date: .complete, time: .omitted)
                 Button { select(day) } label: {
                     dateLabel(day, selected: isSelected, isToday: isToday, hasTasks: taskCount > 0)
@@ -737,39 +754,44 @@ struct WeekplanScreen: View {
         return "\(first) – \(last)\(year)"
     }
 
-    private var scheduledTasksByDay: [Date: [Entry]] {
+    private struct AgendaDay {
+        var visible: [Entry] = []
+        var timedCount = 0
+    }
+
+    private var weekSchedule: [Date: AgendaDay] {
         let calendar = self.calendar
         let tagIndex = index
-        let tag = filter.flatMap(tagIndex.tag)?.key
+        let tag = activeTag?.key
         var days = Set(week.days)
         for delta in [-1, 1] {
             if let adjacent = calendar.date(byAdding: .day, value: delta, to: calendar.startOfDay(for: openDay)) {
                 days.insert(adjacent)
             }
         }
-        var scheduled: [Date: [Entry]] = [:]
+        var schedule: [Date: AgendaDay] = [:]
         for entry in entries where entry.kind == .plan && entry.archivedAt == nil {
-            guard let day = entry.plannedDay.map({ calendar.startOfDay(for: $0) }), days.contains(day),
-                  tagIndex.matches(entry.tagKeys, filter: tag) else { continue }
-            scheduled[day, default: []].append(entry)
+            guard let date = entry.plannedDay else { continue }
+            let day = calendar.startOfDay(for: date)
+            guard days.contains(day) else { continue }
+            if entry.minutes != nil { schedule[day, default: AgendaDay()].timedCount += 1 }
+            if tagIndex.matches(entry.tagKeys, filter: tag) {
+                schedule[day, default: AgendaDay()].visible.append(entry)
+            }
         }
-        return scheduled
+        return schedule
     }
 
     private var weekStack: some View {
-        let scheduled = scheduledTasksByDay
-        let timed = Dictionary(grouping: entries.compactMap { entry -> Date? in
-            guard entry.kind == .plan, entry.archivedAt == nil, entry.minutes != nil,
-                  let date = entry.plannedDay else { return nil }
-            return calendar.startOfDay(for: date)
-        }, by: { $0 }).mapValues(\.count)
+        let schedule = weekSchedule
         return VStack(alignment: .leading, spacing: 0) {
             BlueHourPager(day: calendar.startOfDay(for: openDay), calendar: calendar, select: select) { date in
-                let planned = scheduled[date, default: []]
+                let planned = schedule[date]?.visible ?? []
                 let completed = planned.filter { EntryLifecycle($0).isComplete }.count
                 openDayHeader(for: date, completed: completed, total: planned.count)
             } agenda: { date in
-                openDayBody(for: date, planned: scheduled[date, default: []], detailedGroups: timed[date, default: 0] >= 5)
+                let day = schedule[date, default: AgendaDay()]
+                openDayBody(for: date, planned: day.visible, detailedGroups: day.timedCount >= 5)
             }
             .padding(.horizontal, planStackInset)
             .padding(.top, 8)
@@ -815,8 +837,10 @@ struct WeekplanScreen: View {
                                 Line().padding(.leading, leadingColumnWidth)
                             }
                             taskRow(entry)
+                                .transition(.opacity)
                         }
                     }
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: completionPulse)
                     .padding(.trailing, dayPanelInset)
                 }
             }
@@ -924,6 +948,7 @@ struct WeekplanScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: size, height: size)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: completed)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Task progress")
         .accessibilityValue(total == 1 ? "\(completed) of 1 task completed" : "\(completed) of \(total) tasks completed")
@@ -1791,6 +1816,58 @@ struct WeekplanScreen: View {
     }
 
     #if DEBUG
+    private func seedBlueHourPreview() throws {
+        let tags = TagStore(context: context)
+        let names = ["Work", "Family", "Huddle", "Personal"]
+        let catalog = try tags.resolve(names)
+        let keys = Dictionary(uniqueKeysWithValues: catalog.map { ($0.name, $0.key) })
+        for tag in catalog {
+            tag.pinned = ["Work", "Family"].contains(tag.name)
+            if tag.name == "Huddle" { tag.parentKey = keys["Work"] }
+        }
+
+        let rows: [(String, [String], Int?, Int?)] = [
+            ("Review the homepage", ["Huddle"], 540, 0),
+            ("Call the printer", ["Work"], 615, 0),
+            ("Email the designer", ["Huddle", "Work"], 690, 0),
+            ("Pick up the prescription", ["Personal"], 780, 0),
+            ("School pickup", ["Family"], 915, 0),
+            ("Order birthday candles", ["Family"], nil, 0),
+            ("Send the revised estimate", ["Work"], nil, 0),
+            ("Return the library books", ["Personal"], nil, 0),
+            ("Pick up groceries", ["Family"], nil, 0),
+            ("Book the car service", ["Personal"], nil, 0),
+            ("Review the new logo", ["Huddle"], 600, 1),
+            ("Piano lesson", ["Family"], 960, 1),
+            ("Post the birthday card", ["Family"], nil, 1),
+            ("Send the invoice", ["Work"], nil, 2),
+            ("Put out the bins", ["Family"], 1140, 3),
+            ("Order a birthday gift", ["Family"], nil, nil)
+        ]
+        let chosen: Set<String> = ["Email the designer", "School pickup", "Send the revised estimate"]
+        let monday = RoutineDay(today, calendar: calendar)
+        for (position, row) in rows.enumerated() {
+            let (title, tagNames, minutes, offset) = row
+            let date = offset.flatMap { calendar.date(byAdding: .day, value: $0, to: today) }
+            let entry = Entry(title, day: date, minutes: minutes)
+            entry.created = today.addingTimeInterval(Double(position))
+            entry.updateTags(tagNames.compactMap { keys[$0] })
+            if chosen.contains(title) { entry.priorityDay = monday.rawValue }
+            context.insert(entry)
+        }
+        let steps = ["Drink a glass of water", "Stretch for five minutes", "Make the bed",
+                     "Review today’s schedule"].map { RoutineStep(title: $0) }
+        let spec = RoutineSpec(title: "Morning reset", symbol: "sunrise", tagKeys: keys["Personal"].map { [$0] } ?? [],
+                               slots: [RoutineSlot(daypart: .morning)], steps: steps, startDay: monday)
+        _ = try routineStore.stageCreation(spec, key: UUID(), now: today)
+        for step in steps.prefix(2) {
+            if let occurrence = try routineStore.occurrences(on: monday).first {
+                _ = try routineStore.toggle(occurrence, stepID: step.id, now: today)
+            }
+        }
+        try context.save()
+    }
+
     private func seedRoutinePreview() throws {
         let day = RoutineDay(today, calendar: calendar)
         guard try routineStore.summaries(asOf: day).isEmpty else { return }
@@ -1842,7 +1919,15 @@ struct WeekplanScreen: View {
         #else
         let cleanReview = false
         #endif
+        #if DEBUG
+        if usesBlueHourPreview {
+            do { try seedBlueHourPreview() } catch { saveError = true; return }
+        }
+        #endif
         for (index, entry) in fixtures.enumerated() {
+            #if DEBUG
+            if usesBlueHourPreview && entry.kind == .plan { continue }
+            #endif
             if cleanReview && ["Dentist", "Family recipe app"].contains(entry.title) { continue }
             entry.created = today.addingTimeInterval(Double(index))
             context.insert(entry)
@@ -2098,6 +2183,7 @@ private struct BlueHourPager<Header: View, Agenda: View>: View {
                 }
             }
             .clipped()
+            .allowsHitTesting(animationID == nil)
             .background {
                 GeometryReader { proxy in
                     Color.clear

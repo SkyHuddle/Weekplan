@@ -228,7 +228,8 @@ struct RoutineFocusView: View {
                         if rows.isEmpty { Text("This occurrence is no longer scheduled for this day.") }
                         RoutineOccurrenceList(store: store, calendar: calendar, occurrences: rows,
                                               grouped: false, startExpanded: true, today: today,
-                                              canRecord: day <= today, showsNextStep: day == today, focusedDetail: true)
+                                              canRecord: day <= today, showsNextStep: day == today, focusedDetail: true,
+                                              focusedTags: tagNames(for: rows.first))
                     }
                 }
                 .padding(.horizontal, 20)
@@ -357,9 +358,15 @@ struct RoutineFocusView: View {
                                       occurrences.contains { $0.slot.daypart == part && $0.completedAt == nil && $0.skippedAt == nil }
                                   }, showsNextStep: initialOccurrence == nil && day == today,
                                   hideCompleted: !focused && completedHidden,
-                                  focusedDetail: focused, openChecklist: { selectedChecklist = $0.id })
+                                  focusedDetail: focused, focusedTags: focused ? tagNames(for: occurrences.first) : [], openChecklist: { selectedChecklist = $0.id })
             if focused && initialOccurrence == nil { libraryLink }
         }
+    }
+
+    private func tagNames(for occurrence: RoutineOccurrence?) -> [String] {
+        guard let occurrence else { return [] }
+        let catalog = TagIndex(tags: tags)
+        return occurrence.spec.tagKeys.compactMap { catalog.tag($0)?.name ?? occurrence.spec.tagLabels[$0] }
     }
 
     @ViewBuilder
@@ -489,6 +496,7 @@ private struct RoutineOccurrenceList: View {
     var showsNextStep = false
     var hideCompleted = false
     var focusedDetail = false
+    var focusedTags: [String] = []
     var openChecklist: ((RoutineOccurrence) -> Void)?
 
     @AppStorage("routinePlannerDisplay") private var display = RoutinePlannerDisplay.automatic.rawValue
@@ -610,6 +618,12 @@ private struct RoutineOccurrenceList: View {
             Text(occurrenceMetadata(occurrence))
                 .font(Theme.rowMetadata.monospacedDigit())
                 .foregroundStyle(Theme.muted)
+            if !focusedTags.isEmpty {
+                Text(focusedTags.joined(separator: " · "))
+                    .font(Theme.rowMetadata)
+                    .foregroundStyle(Theme.muted)
+                    .accessibilityLabel("Tags: \(focusedTags.joined(separator: ", "))")
+            }
             if let completed = occurrence.completedAt {
                 Text("Recorded \(completed.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
                     .font(Theme.rowMetadata)
@@ -673,8 +687,12 @@ private struct RoutineOccurrenceList: View {
                 .disabled(!canRecord || skipped)
                 .accessibilityLabel(done ? "Reopen \(occurrence.spec.title)" : "Complete \(occurrence.spec.title)")
                 .accessibilityValue("\(timing). \(status.rawValue)")
-                routineTitle(occurrence, details: status == .pending ? timing : "\(timing) · \(status.rawValue)")
-                    .accessibilityElement(children: .combine)
+                Button { openChecklist?(occurrence) } label: {
+                    routineTitle(occurrence, details: status == .pending ? timing : "\(timing) · \(status.rawValue)")
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens routine details")
             }
             occurrenceMenu(occurrence, hasSteps: hasSteps)
         }
