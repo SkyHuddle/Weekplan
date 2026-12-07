@@ -221,7 +221,7 @@ struct WeekplanScreen: View {
     }
 
     private var weekStack: some View {
-        let tasks = tasks(on: openDay)
+        let tasks = self.tasks(on: openDay)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 4) {

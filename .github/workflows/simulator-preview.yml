@@ -33,8 +33,9 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -project Weekplan.xcodeproj -scheme Weekplan -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
-            CODE_SIGNING_ALLOWED=NO build -quiet
+            -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
+            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES \
+            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" build -quiet
 
       - name: Capture Plan, Ideas, and Review
         shell: bash
