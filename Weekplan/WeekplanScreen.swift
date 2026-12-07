@@ -1042,11 +1042,11 @@ struct WeekplanScreen: View {
             .accessibilityHint(expanded ? "Close the earlier time options" : "Check for an earlier time in Weekplan")
             .accessibilityIdentifier("plan.task.time.\(entry.key.uuidString)")
             .accessibilityFocused($earlierFocus, equals: .time(entry.key))
-            .font(.footnote.weight(.semibold).monospacedDigit())
+            .font(.footnote.monospacedDigit())
             .fixedSize()
         } else {
             Text(time)
-                .font(.footnote.weight(.semibold).monospacedDigit())
+                .font(.footnote.monospacedDigit())
                 .foregroundStyle(.white.opacity(0.84))
                 .padding(.trailing, 15)
                 .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? 30 : 44)
@@ -1167,7 +1167,10 @@ struct WeekplanScreen: View {
             layout {
                 Button { openEntry(entry) } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(entry.title).font(Theme.rowTitle).foregroundStyle(.white)
+                        Text(entry.title)
+                            .font(entry.kind == .plan ? .body : Theme.rowTitle)
+                            .foregroundStyle(entry.kind == .plan ? Theme.muted : Color.white)
+                            .strikethrough(entry.kind == .plan)
                         if let date = entry.completedAt {
                             Text(date, format: .dateTime.hour().minute())
                                 .font(Theme.rowMetadata)
@@ -1195,7 +1198,7 @@ struct WeekplanScreen: View {
             let priority = entry.isDailyPriority(calendar: calendar)
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(entry.title)
-                    .font(.system(size: taskTitleSize, weight: priority ? .semibold : .regular))
+                    .font(.system(size: taskTitleSize, weight: priority ? .semibold : .medium))
                     .tracking(-0.2)
                     .fixedSize(horizontal: false, vertical: true)
                 if priority {
