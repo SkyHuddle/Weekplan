@@ -31,8 +31,8 @@ struct CaptureScreen: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var fieldFocused: Bool
-    @State private var speech = SpeechCapture()
-    @State private var speaker = AVSpeechSynthesizer()
+    @State private var speech: SpeechCapture?
+    @State private var speaker: AVSpeechSynthesizer?
     @State private var purpose: InputPurpose = .initial
     @State private var stage: Stage
     @State private var transcript: String
@@ -126,6 +126,7 @@ struct CaptureScreen: View {
     }
 
     private var isLinkedTitle: Bool { purpose == .initial && launch.sourceTitle == transcript }
+    private var hasInput: Bool { !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private var parser: CaptureParser {
         var parser = launch.parser
@@ -135,6 +136,7 @@ struct CaptureScreen: View {
     }
 
     private var preview: [CaptureDraft] {
+        guard hasInput else { return [] }
         if isLinkedTitle {
             return [CaptureDraft(kind: .plan, title: transcript, day: nil,
                                  tagNames: activeTagNames)]
@@ -204,11 +206,11 @@ struct CaptureScreen: View {
         .task(id: finalizingSpeech) {
             guard finalizingSpeech,
                   (try? await Task.sleep(for: .milliseconds(850))) != nil else { return }
-            speech.stop()
+            speech?.stop()
             finishTranscript()
         }
         .onChange(of: transcript) { _, _ in ignored = [] }
-        .onChange(of: speech.isListening) { _, listening in
+        .onChange(of: speech?.isListening == true) { _, listening in
             if listening { motionStart = .now }
         }
         .onChange(of: drafts) { _, _ in
@@ -229,8 +231,8 @@ struct CaptureScreen: View {
             }
         }
         .onDisappear {
-            speech.stop()
-            speaker.stopSpeaking(at: .immediate)
+            speech?.stop()
+            speaker?.stopSpeaking(at: .immediate)
         }
     }
 
@@ -358,8 +360,8 @@ struct CaptureScreen: View {
 
     private var voiceFooter: some View {
         Button {
-            if speech.finish() { finalizingSpeech = true }
-            else { speech.stop(); finishTranscript() }
+            if speech?.finish() == true { finalizingSpeech = true }
+            else { speech?.stop(); finishTranscript() }
         } label: {
             Label("Stop", systemImage: "stop.fill")
                 .frame(minWidth: 134)
@@ -403,7 +405,7 @@ struct CaptureScreen: View {
 
     private var preparingMicrophone: Bool {
         stage == .listening && !finalizingSpeech && !(launch.mode == .demo && purpose == .initial)
-            && !speech.isListening
+            && speech?.isListening != true
     }
 
     private func listeningIndicator(elapsed: TimeInterval?) -> some View {
@@ -448,6 +450,7 @@ struct CaptureScreen: View {
                 .lineLimit(3...8)
                 .focused($fieldFocused)
                 .accessibilityLabel("What would you like to add?")
+                .accessibilityIdentifier("capture.input")
                 .padding(16)
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
                 .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line) }
@@ -465,7 +468,7 @@ struct CaptureScreen: View {
                     }
                 }
             }
-            let tokens = isLinkedTitle || purpose == .correct ? [] : parser.visibleTokens(in: transcript)
+            let tokens = hasInput && !isLinkedTitle && purpose != .correct ? parser.visibleTokens(in: transcript) : []
             if !tokens.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
@@ -489,10 +492,10 @@ struct CaptureScreen: View {
                 }
                 .scrollIndicators(.hidden)
             }
-            if launch.parser.hasSlashDate(transcript) {
+            if hasInput, launch.parser.hasSlashDate(transcript) {
                 Text("Kept the slash date in the title.").font(.footnote).foregroundStyle(Theme.muted)
             }
-            if !isLinkedTitle, let warning = launch.parser.dateWarning(in: transcript) {
+            if hasInput, !isLinkedTitle, let warning = launch.parser.dateWarning(in: transcript) {
                 Text(warning).font(.footnote).foregroundStyle(Theme.muted)
             }
             if let message = receiptIssue {
@@ -504,7 +507,7 @@ struct CaptureScreen: View {
                 submit()
             }
             .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true))
-            .disabled(transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(!hasInput)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 16) {
                     typingActions
@@ -832,7 +835,9 @@ struct CaptureScreen: View {
                 }
                 stage = .reading
             } else {
-                await speech.start(onUpdate: { spoken in
+                let recorder = speech ?? SpeechCapture()
+                speech = recorder
+                await recorder.start(onUpdate: { spoken in
                     transcript = [voicePrefix, spoken].filter { !$0.isEmpty }.joined(separator: " ")
                 }, onFinish: finishTranscript, onError: { error in
                     if finalizingSpeech { finishTranscript() } else { showTyping(error) }
@@ -898,7 +903,7 @@ struct CaptureScreen: View {
     }
 
     private func showTyping(_ status: String?) {
-        speech.stop()
+        speech?.stop()
         finalizingSpeech = false
         message = status
         stage = .typing
@@ -906,7 +911,7 @@ struct CaptureScreen: View {
 
     private func startListening() {
         fieldFocused = false
-        speaker.stopSpeaking(at: .immediate)
+        speaker?.stopSpeaking(at: .immediate)
         voicePrefix = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         stage = .listening
     }
@@ -975,7 +980,7 @@ struct CaptureScreen: View {
         switch purpose {
         case .correct: return "Apply changes"
         case .append: return "Add to review"
-        case .initial: return OrganizationCommand.parse(transcript) == nil ? "Review" : "Apply"
+        case .initial: return hasInput && OrganizationCommand.parse(transcript) != nil ? "Apply" : "Review"
         }
     }
 
@@ -1145,9 +1150,11 @@ struct CaptureScreen: View {
     private func readFlagged() {
         let titles = flaggedPending.map(\.title).joined(separator: "; ")
         let utterance = AVSpeechUtterance(string: "These items need changes: \(titles). What should change?")
-        speaker.stopSpeaking(at: .immediate)
-        speaker.usesApplicationAudioSession = false
-        speaker.speak(utterance)
+        let synthesizer = speaker ?? AVSpeechSynthesizer()
+        speaker = synthesizer
+        synthesizer.stopSpeaking(at: .immediate)
+        synthesizer.usesApplicationAudioSession = false
+        synthesizer.speak(utterance)
     }
 
     private func startSplit(_ draft: CaptureDraft) {
@@ -1371,7 +1378,7 @@ struct CaptureScreen: View {
 
     private func exit() {
         if purpose != .initial && (stage == .typing || showsVoiceCapture) {
-            speech.stop()
+            speech?.stop()
             finalizingSpeech = false
             purpose = .initial
             stage = .review
@@ -1393,7 +1400,7 @@ struct CaptureScreen: View {
     }
 
     private func close() {
-        speech.stop()
+        speech?.stop()
         preserveReviewIfNeeded()
         finish(lastDay, savedIdea, filterOnClose)
         dismiss()

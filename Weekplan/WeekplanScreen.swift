@@ -265,7 +265,12 @@ struct WeekplanScreen: View {
             #if DEBUG
             guard demo else { return }
             let arguments = ProcessInfo.processInfo.arguments
-            if arguments.contains("--preview-ideas") {
+            if usesBlueHourPreview, arguments.contains("--preview-blue-light"),
+               let tuesday = calendar.date(byAdding: .day, value: 1, to: today) {
+                select(tuesday)
+            } else if usesBlueHourPreview, arguments.contains("--preview-blue-checklist") {
+                sheet = .routineFocus(today)
+            } else if arguments.contains("--preview-ideas") {
                 tab = .ideas
             } else if arguments.contains("--preview-routines") || arguments.contains("--preview-routine-history") {
                 do {

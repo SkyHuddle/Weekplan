@@ -10,11 +10,16 @@ permissions:
 
 jobs:
   preview:
+    name: iPhone · ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(contains(github.event.head_commit.message, '[plan only]') && '["preview"]' || '["preview","typed-capture"]') }}
     runs-on: macos-26-intel
     timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || 55 }}
     env:
       PLAN_ONLY: ${{ contains(github.event.head_commit.message, '[plan only]') }}
-      PLAN_DIAGNOSTIC: ${{ contains(github.event.head_commit.message, '[plan diagnostic]') }}
+      PLAN_DIAGNOSTIC: ${{ matrix.shard == 'preview' && contains(github.event.head_commit.message, '[plan diagnostic]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,7 +44,7 @@ jobs:
           fi
 
       - name: Verify sample capture parsing
-        if: ${{ env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ matrix.shard == 'preview' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -63,7 +68,7 @@ jobs:
           swift "$RUNNER_TEMP/verify-capture.swift"
 
       - name: Verify tagging, routines, and migration from the audited build
-        if: ${{ env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ matrix.shard == 'preview' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         shell: bash
         run: Verification/verify-models.sh 4923ba4
 
@@ -81,7 +86,7 @@ jobs:
           echo "WEEKPLAN_SIMULATOR=$device" >> "$GITHUB_ENV"
 
       - name: Build Weekplan and its simulator tests
-        if: ${{ env.PLAN_DIAGNOSTIC == 'true' || (env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]')) }}
+        if: ${{ matrix.shard == 'preview' && (env.PLAN_DIAGNOSTIC == 'true' || (env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]'))) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -151,7 +156,7 @@ jobs:
           retention-days: 14
 
       - name: Capture the redesigned screens
-        if: ${{ env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ matrix.shard == 'preview' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -164,6 +169,7 @@ jobs:
             --batteryState discharging --batteryLevel 100 || true
           xcrun simctl install "$simulator" "$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app"
           mkdir -p screenshots
+          bash Verification/capture-blue-hour.sh "$simulator" "$app" screenshots
 
           xcrun simctl io "$simulator" recordVideo --codec=h264 --force screenshots/13-cold-launch.mov &
           recorder=$!
@@ -231,7 +237,7 @@ jobs:
           xcrun simctl io "$simulator" screenshot screenshots/12-routine-history.png
 
       - name: Upload screenshots
-        if: ${{ always() && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ always() && matrix.shard == 'preview' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         uses: actions/upload-artifact@v4
         with:
           name: weekplan-iphone-preview
@@ -240,36 +246,72 @@ jobs:
           retention-days: 14
 
       - name: Run iPhone interaction checks
+        timeout-minutes: 32
         env:
-          TEST_ACTION: ${{ env.PLAN_DIAGNOSTIC == 'true' && 'test-without-building' || ((env.PLAN_ONLY == 'true' || contains(github.event.head_commit.message, '[test only]')) && 'test' || 'test-without-building') }}
+          SHARD: ${{ matrix.shard }}
+          TEST_ACTION: ${{ (env.PLAN_DIAGNOSTIC == 'true' || (matrix.shard == 'preview' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]'))) && 'test-without-building' || 'test' }}
         shell: bash
         run: |
           set -euo pipefail
+          exec > >(tee "$RUNNER_TEMP/weekplan-tests.log") 2>&1
           xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
           xcrun simctl terminate "$WEEKPLAN_SIMULATOR" app.weekplan.ios || true
           result="$RUNNER_TEMP/weekplan-tests.xcresult"
-          test_options=(-parallel-testing-enabled NO CODE_SIGN_IDENTITY=- ONLY_ACTIVE_ARCH=YES)
+          test_options=(-parallel-testing-enabled NO -test-timeouts-enabled YES
+            -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 480
+            CODE_SIGN_IDENTITY=- ONLY_ACTIVE_ARCH=YES)
           if [[ "$PLAN_ONLY" == "true" ]]; then
-            test_options+=(-only-testing:WeekplanFlowTests/WeekplanFlowTests/testDateRailAndFoldedDaysOpenTheSamePlan)
+            methods=(testDateRailAndFoldedDaysOpenTheSamePlan)
+          else
+            methods=()
+            # Keep typed capture separate. New tests run on the preview shard by default.
+            while IFS= read -r method; do
+              case "$method" in
+                testFlaggedDraftSurvivesClosingAndIsExcludedFromBatchApproval|testRoutineCaptureApprovalAndIndependentNextWeek|testRoutineChecklistKeepsStepsVisibleAndUndoesOneChange)
+                  group=typed-capture ;;
+                *) group=preview ;;
+              esac
+              if [[ "$group" == "$SHARD" ]]; then methods+=("$method"); fi
+            done < <(sed -nE 's/^[[:space:]]*func (test[[:alnum:]_]+)\(\).*$/\1/p' Verification/WeekplanFlowTests.swift)
           fi
-          status=0
+          if (( ${#methods[@]} == 0 )); then
+            echo "No iPhone tests found for $SHARD" >&2
+            exit 1
+          fi
+          for method in "${methods[@]}"; do
+            test_options+=("-only-testing:WeekplanFlowTests/WeekplanFlowTests/$method")
+          done
           xcodebuild -project Weekplan.xcodeproj -scheme Weekplan -configuration Debug \
             -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
             "${test_options[@]}" \
             -resultBundlePath "$result" \
-            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" "$TEST_ACTION" 2>&1 \
-            | tee "$RUNNER_TEMP/weekplan-tests.log" || status=${PIPESTATUS[0]}
+            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" "$TEST_ACTION"
+
+      - name: Upload interaction test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekplan-test-log-${{ matrix.shard }}
+          path: ${{ runner.temp }}/weekplan-tests.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Collect iPhone interaction results
+        if: always()
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          result="$RUNNER_TEMP/weekplan-tests.xcresult"
           if [[ -d "$result" ]]; then
             xcrun xcresulttool get test-results summary --path "$result" || true
             xcrun xcresulttool export attachments --path "$result" --output-path interaction-screenshots || true
           fi
-          exit "$status"
 
       - name: Upload interaction screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: weekplan-interaction-screenshots
+          name: ${{ matrix.shard == 'preview' && 'weekplan-interaction-screenshots' || format('weekplan-interaction-screenshots-{0}', matrix.shard) }}
           path: interaction-screenshots/
           if-no-files-found: ignore
           retention-days: 14

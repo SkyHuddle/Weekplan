@@ -24,8 +24,7 @@ struct EntryEditor: View {
     @State private var category: Category
     @State private var hasDay: Bool
     @State private var day: Date
-    @State private var isPriority: Bool
-    @State private var editedPriority = false
+    @State private var priorityChoice: Bool?
     @State private var replacingPriority: UUID?
     @State private var choosingReplacement = false
     @State private var prioritySaveConflict = false
@@ -59,7 +58,6 @@ struct EntryEditor: View {
         _category = State(initialValue: entry.category)
         _hasDay = State(initialValue: entry.plannedDay != nil)
         _day = State(initialValue: initialDay)
-        _isPriority = State(initialValue: entry.isDailyPriority(calendar: calendar))
         _hasTime = State(initialValue: entry.minutes != nil)
         _time = State(initialValue: clockDate(entry.minutes ?? 540, on: initialDay, calendar: calendar))
         _repeatRule = State(initialValue: entry.repeatRule.flatMap(TaskRepeatRule.init(rawValue:)))
@@ -91,8 +89,7 @@ struct EntryEditor: View {
                 ForEach(otherPriorities, id: \.key) { choice in
                     Button(choice.title) {
                         replacingPriority = choice.key
-                        isPriority = true
-                        editedPriority = true
+                        priorityChoice = true
                     }
                 }
                 Button("Cancel", role: .cancel) {}
@@ -193,11 +190,7 @@ struct EntryEditor: View {
                 .tint(.gray)
             if hasDay {
                 DatePicker("Day", selection: $day, displayedComponents: .date)
-                Toggle(isOn: priorityBinding) {
-                    Label("Top Three", systemImage: "star")
-                }
-                .accessibilityIdentifier("entry.topThree")
-                .accessibilityHint("Choose this task as a priority for its planned day.")
+                priorityControl
                 if let replacingPriority,
                    let replaced = otherPriorities.first(where: { $0.key == replacingPriority }) {
                     Text("Replaces \(replaced.title) when saved.")
@@ -209,6 +202,25 @@ struct EntryEditor: View {
             } else {
                 Text("Undated tasks are kept in Inbox.").font(.footnote).foregroundStyle(Theme.muted)
             }
+        }
+    }
+
+    private var priorityControl: some View {
+        HStack(spacing: 0) {
+            Button { priorityBinding.wrappedValue.toggle() } label: {
+                Label("Top Three", systemImage: "star")
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)
+            Toggle("Top Three", isOn: priorityBinding)
+                .labelsHidden()
+                .fixedSize()
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityLabel("Top Three")
+                .accessibilityIdentifier("entry.topThree")
+                .accessibilityHint("Choose this task as a priority for its planned day.")
         }
     }
 
@@ -328,22 +340,23 @@ struct EntryEditor: View {
     }
 
     private var priorityBinding: Binding<Bool> {
-        Binding(get: { isPriority }, set: { selected in
+        Binding(get: {
+            if let priorityChoice { return priorityChoice }
+            guard hasDay, let planned = entry.plannedDay, calendar.isDate(planned, inSameDayAs: day) else { return false }
+            return entry.isDailyPriority(calendar: calendar)
+        }, set: { selected in
             replacingPriority = nil
             if selected && otherPriorities.count >= DailyPriorities.limit {
                 choosingReplacement = true
             } else {
-                isPriority = selected
-                editedPriority = true
+                priorityChoice = selected
             }
         })
     }
 
     private func resetPriorityChoice() {
         replacingPriority = nil
-        editedPriority = false
-        isPriority = hasDay && entry.plannedDay.map { calendar.isDate($0, inSameDayAs: day) } == true
-            && entry.isDailyPriority(calendar: calendar)
+        priorityChoice = nil
     }
 
     private func save() -> Bool {
@@ -368,8 +381,8 @@ struct EntryEditor: View {
         }
         do {
             if isNewTask { context.insert(entry) }
-            if entry.kind == .plan && (moved || editedPriority) {
-                try DailyPriorities.assign(editedPriority && isPriority, to: entry, on: entry.plannedDay, replacing: replacingPriority,
+            if entry.kind == .plan && (moved || priorityChoice != nil) {
+                try DailyPriorities.assign(priorityChoice ?? false, to: entry, on: entry.plannedDay, replacing: replacingPriority,
                                            context: context, calendar: calendar)
             }
             let revisedTags = try TagStore(context: context).resolve(tagNames).map(\.key)

@@ -469,6 +469,7 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertEqual(priority.value as? String, "0")
         if !priority.isHittable { app.swipeUp() }
         priority.tap()
+        XCTAssertEqual(priority.value as? String, "1", "The switch must change before Save.")
         app.navigationBars["Edit task"].buttons["Save"].tap()
         XCTAssertTrue(markDone.waitForExistence(timeout: 5))
         XCTAssertEqual(progress.value as? String, "0 of 4 tasks completed")
@@ -479,14 +480,19 @@ final class WeekplanFlowTests: XCTestCase {
 
     @MainActor
     private func openTypedCapture(in app: XCUIApplication) -> XCUIElement {
+        continueAfterFailure = false
         let orb = app.buttons["Start voice capture"]
         XCTAssertTrue(orb.waitForExistence(timeout: 12))
         orb.press(forDuration: 1)
         let type = app.buttons["Type a capture"]
         XCTAssertTrue(type.waitForExistence(timeout: 5))
         type.tap()
-        let words = app.descendants(matching: .any)["What would you like to add?"].firstMatch
-        XCTAssertTrue(words.waitForExistence(timeout: 5))
-        return words
+        // A multiline SwiftUI field may be exposed as a text view or a text field.
+        let editor = app.textViews.matching(identifier: "capture.input").firstMatch
+        if editor.exists { return editor }
+        let field = app.textFields.matching(identifier: "capture.input").firstMatch
+        if field.waitForExistence(timeout: 5) { return field }
+        XCTAssertTrue(editor.waitForExistence(timeout: 5), "Typed capture must present an editable input.")
+        return editor
     }
 }
