@@ -47,6 +47,8 @@ struct WeekplanApp: App {
 }
 
 enum Theme {
+    static let background = Color(red: 16 / 255, green: 18 / 255, blue: 22 / 255)
+    static let surface = Color(red: 25 / 255, green: 29 / 255, blue: 36 / 255)
     static let blue = Color(red: 0, green: 180 / 255, blue: 237 / 255)
     static let time = Color(red: 115 / 255, green: 230 / 255, blue: 1)
     static let ink = Color(red: 4 / 255, green: 16 / 255, blue: 24 / 255)
@@ -57,21 +59,83 @@ enum Theme {
 }
 
 struct Pebble: View {
+    enum Expression { case resting, reading, ready }
+
     var width: CGFloat = 22
+    var expression: Expression = .resting
+    var gaze: CGFloat = 0
+    var openness: CGFloat = 1
 
     var body: some View {
-        Capsule()
-            .fill(Color(red: 10 / 255, green: 126 / 255, blue: 184 / 255))
-            .overlay { Capsule().strokeBorder(.white, lineWidth: width > 30 ? 2 : 1.5) }
-            .overlay {
-                HStack(spacing: width * 0.13) {
-                    ForEach(0..<2) { _ in
-                        Capsule().fill(.white).frame(width: width * 0.065, height: width * 0.15)
-                    }
+        let detailed = width > 30
+        let outline = PebbleOutline()
+        let eyeHeight = width * 0.18
+        let focus: CGFloat = expression == .reading ? 0.048 : 0
+        let eyeScale: CGFloat = expression == .reading ? 0.56 : expression == .ready ? 0.8 : 1
+
+        ZStack {
+            outline
+                .fill(Color(red: 23 / 255, green: 100 / 255, blue: 172 / 255))
+            outline
+                .fill(Color(red: 27 / 255, green: 155 / 255, blue: 214 / 255))
+                .padding(.bottom, detailed ? width * 0.045 : 0)
+            outline
+                .stroke(Color(red: 168 / 255, green: 232 / 255, blue: 1), lineWidth: detailed ? 1.5 : 1)
+
+            if detailed {
+                Capsule()
+                    .fill(.white.opacity(0.65))
+                    .frame(width: width * 0.15, height: 1.5)
+                    .rotationEffect(.degrees(-24))
+                    .offset(x: -width * 0.26, y: -width * 0.22)
+            }
+
+            HStack(spacing: width * 0.125) {
+                ForEach(0..<2) { _ in
+                    Capsule()
+                        .fill(.white)
+                        .frame(width: width * 0.061, height: eyeHeight)
+                        .scaleEffect(x: 1, y: openness * eyeScale)
                 }
             }
-            .frame(width: width, height: width * 0.81)
-            .accessibilityHidden(true)
+            .offset(x: gaze + width * focus, y: expression == .ready ? -width * 0.025 : 0)
+
+            PebbleSmile()
+                .stroke(.white.opacity(0.92), style: StrokeStyle(lineWidth: detailed ? 1.7 : 1.15, lineCap: .round))
+                .frame(width: width * 0.12, height: width * 0.05)
+                .opacity(expression == .ready ? 1 : 0)
+                .offset(y: width * 0.13)
+        }
+        .frame(width: width, height: width * 0.79)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct PebbleOutline: Shape {
+    func path(in rect: CGRect) -> Path {
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
+        }
+        return Path { path in
+            path.move(to: point(0.49, 0.02))
+            path.addCurve(to: point(0.985, 0.47), control1: point(0.77, 0.005), control2: point(0.97, 0.175))
+            path.addCurve(to: point(0.51, 0.98), control1: point(1, 0.78), control2: point(0.8, 0.97))
+            path.addCurve(to: point(0.015, 0.54), control1: point(0.235, 1), control2: point(0.025, 0.81))
+            path.addCurve(to: point(0.49, 0.02), control1: point(0, 0.25), control2: point(0.235, 0.05))
+            path.closeSubpath()
+        }
+    }
+}
+
+private struct PebbleSmile: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            path.addQuadCurve(
+                to: CGPoint(x: rect.maxX, y: rect.minY),
+                control: CGPoint(x: rect.midX, y: rect.maxY * 1.7)
+            )
+        }
     }
 }
 
@@ -86,7 +150,7 @@ struct ActionButtonStyle: ButtonStyle {
             .padding(.vertical, 2)
             .foregroundStyle(enabled ? Theme.ink : .white.opacity(0.35))
             .background(enabled ? Theme.blue.opacity(configuration.isPressed ? 0.8 : 1) :
-                Color(red: 28 / 255, green: 31 / 255, blue: 38 / 255),
+                Theme.surface,
                 in: RoundedRectangle(cornerRadius: 14))
             .contentShape(Rectangle())
     }

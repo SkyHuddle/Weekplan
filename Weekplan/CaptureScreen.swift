@@ -73,7 +73,7 @@ struct CaptureScreen: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(Theme.background.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .buttonStyle(.plain)
         .tint(Theme.blue)
@@ -141,14 +141,27 @@ struct CaptureScreen: View {
                     listeningIndicator(elapsed: nil)
                 }
             } else {
-                Pebble(width: 72)
-                Text("Reading…").font(.subheadline).foregroundStyle(Theme.muted)
+                CapturePebbleReaction(width: 116, expression: .reading, animate: !reduceMotion && scenePhase == .active)
+                    .frame(height: 132)
+                Label {
+                    Text("Reading…")
+                } icon: {
+                    Circle().fill(Theme.time).frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.muted)
+                Color.clear.frame(height: 18)
+                    .accessibilityHidden(true)
             }
-            Text(transcript)
-                .font(.title2).tracking(-0.3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 20)
+            Text(transcript.isEmpty ? " " : transcript)
+                .font(.title3).tracking(-0.2)
+                .frame(maxWidth: .infinity, minHeight: 62, alignment: .topLeading)
+                .padding(16)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
+                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line) }
                 .accessibilityLabel("Transcript: \(transcript)")
+                .accessibilityHidden(transcript.isEmpty)
             if launch.mode == .voice && stage == .listening {
                 Button {
                     speech.stop()
@@ -163,16 +176,27 @@ struct CaptureScreen: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 44)
+        .padding(.top, 22)
     }
 
     private func listeningIndicator(elapsed: TimeInterval?) -> some View {
-        let bob = elapsed.map { (1 - cos($0 * 2 * .pi)) / 2 } ?? 0
+        let time = max(0, elapsed ?? 0)
+        let cycle = time * 2 * Double.pi / 1.8
+        let drift = elapsed == nil ? 0 : (1 - cos(cycle)) / 2
+        let entry = elapsed == nil ? 1 : min(time / 0.52, 1)
+        let squash = sin(entry * Double.pi)
+        let drop = -16 * (1 - entry) * (1 - entry) + 5 * squash * squash
+        let blinkTime = time.truncatingRemainder(dividingBy: 3.8)
+        let blink = max(0, 1 - abs(blinkTime - 1.37) / 0.10)
+        let gaze = elapsed == nil ? 0 : 2.6 * sin(cycle + 0.65)
         let stillWave = [0.4, 0.65, 1, 0.65, 0.4]
+
         return VStack(spacing: 16) {
-            Pebble(width: 72)
-                .scaleEffect(x: 1 + 0.03 * bob, y: 1 - 0.04 * bob)
-                .offset(y: 2 * bob)
+            Pebble(width: 116, gaze: gaze, openness: 1 - blink * 0.86)
+                .scaleEffect(x: 1 + 0.075 * squash, y: 1 - 0.085 * squash)
+                .rotationEffect(.degrees(-8 + 3 * drift))
+                .offset(y: drop - 5 * drift)
+                .frame(height: 132)
             HStack(spacing: 7) {
                 Circle().fill(Color(red: 1, green: 90 / 255, blue: 82 / 255))
                     .frame(width: 7, height: 7)
@@ -199,8 +223,9 @@ struct CaptureScreen: View {
                 .lineLimit(3...8)
                 .focused($fieldFocused)
                 .accessibilityLabel("What would you like to add?")
-                .padding(.vertical, 10)
-            Line()
+                .padding(16)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
+                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line) }
             ForEach(Array(preview.enumerated()), id: \.offset) { _, draft in
                 Text(draft.title).font(.subheadline).foregroundStyle(Theme.muted)
             }
@@ -245,14 +270,20 @@ struct CaptureScreen: View {
 
     private var review: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 7) {
-                Text("Review")
-                    .font(.largeTitle.weight(.bold))
-                    .tracking(-1)
-                    .accessibilityAddTraits(.isHeader)
-                Text("Save each item you want to keep.")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.muted)
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Review")
+                        .font(.largeTitle.weight(.bold))
+                        .tracking(-1)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Save each item you want to keep.")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.muted)
+                }
+                Spacer(minLength: 0)
+                if launch.mode != .type {
+                    CapturePebbleReaction(width: 48, expression: .ready, animate: !reduceMotion && scenePhase == .active)
+                }
             }
             .padding(.bottom, 23)
 
@@ -386,6 +417,25 @@ struct CaptureScreen: View {
         speech.stop()
         finish(lastDay, savedIdea)
         dismiss()
+    }
+}
+
+private struct CapturePebbleReaction: View {
+    let width: CGFloat
+    let expression: Pebble.Expression
+    let animate: Bool
+    @State private var settled = false
+
+    var body: some View {
+        let resting = !animate || settled
+        Pebble(width: width, expression: resting ? expression : .resting)
+            .rotationEffect(.degrees(resting ? (expression == .reading ? 4 : -7) : -11))
+            .scaleEffect(resting ? 1 : 0.92)
+            .offset(y: resting ? 0 : 4)
+            .onAppear {
+                guard animate else { return }
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.64)) { settled = true }
+            }
     }
 }
 

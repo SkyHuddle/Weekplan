@@ -85,7 +85,7 @@ struct EntryEditor: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(.black)
+            .background(Theme.background)
             .navigationTitle(entry.kind == .plan ? "Edit task" : "Edit idea")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -180,7 +180,7 @@ struct EntryDirectory: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.black)
+            .background(Theme.background)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
