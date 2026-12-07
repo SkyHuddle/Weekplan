@@ -391,6 +391,16 @@ struct CaptureScreen: View {
                 }, onError: { showTyping($0) })
             }
         case .typing:
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--preview-tag-receipt"),
+               receipt == nil && transcript.isEmpty {
+                transcript = "For Huddle, fix signup, review the logo, and email the designer. For family, buy Dad a birthday gift and book a restaurant."
+                await Task.yield()
+                submit()
+                expandedReceipt = true
+                return
+            }
+            #endif
             fieldFocused = true
         case .reading:
             if launch.mode == .demo && !reduceMotion {

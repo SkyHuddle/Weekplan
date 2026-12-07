@@ -56,6 +56,20 @@ jobs:
           SWIFT
           swift "$RUNNER_TEMP/verify-capture.swift"
 
+      - name: Verify tagging and SwiftData examples
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat Weekplan/Planning.swift Verification/TaggingExamples.swift > "$RUNNER_TEMP/verify-tagging.swift"
+          swift "$RUNNER_TEMP/verify-tagging.swift"
+          {
+            echo 'import SwiftData'
+            cat Weekplan/Planning.swift
+            sed -n '/^@Model/,/^@main/{ /^@main/!p; }' Weekplan/WeekplanApp.swift
+            cat Weekplan/TagStore.swift Verification/TagStoreExamples.swift
+          } > "$RUNNER_TEMP/verify-tag-store.swift"
+          swift "$RUNNER_TEMP/verify-tag-store.swift"
+
       - name: Select and boot an iPhone
         shell: bash
         run: |
@@ -118,6 +132,16 @@ jobs:
           kill -INT "$recorder" 2>/dev/null || true
           wait "$recorder" || true
           trap - EXIT
+          xcrun simctl terminate "$simulator" "$app" || true
+
+          xcrun simctl launch "$simulator" "$app" --demo --preview-tag-receipt
+          sleep 3
+          xcrun simctl io "$simulator" screenshot screenshots/07-tag-receipt.png
+          xcrun simctl terminate "$simulator" "$app" || true
+
+          xcrun simctl launch "$simulator" "$app" --demo --preview-tag-filter
+          sleep 2
+          xcrun simctl io "$simulator" screenshot screenshots/08-tag-filter.png
 
       - name: Upload screenshots
         if: always()

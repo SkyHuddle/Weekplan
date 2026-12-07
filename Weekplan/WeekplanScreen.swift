@@ -149,6 +149,18 @@ struct WeekplanScreen: View {
             let arguments = ProcessInfo.processInfo.arguments
             if demo, arguments.contains("--preview-ideas") {
                 tab = .ideas
+            } else if demo, arguments.contains("--preview-tag-receipt"), capture == nil {
+                capture = launch(voice: false)
+            } else if demo, arguments.contains("--preview-tag-filter"), filter == nil {
+                let store = TagStore(context: context)
+                if let result = try? store.save(
+                    [CaptureDraft(kind: .plan, title: "Fix signup", day: today, tagNames: ["Huddle"]),
+                     CaptureDraft(kind: .plan, title: "Review the logo", day: nil, tagNames: ["Huddle"]),
+                     CaptureDraft(kind: .plan, title: "Email the designer", day: nil, tagNames: ["Huddle"])],
+                    batch: UUID(), source: nil, demo: false
+                ), !result.keys.isEmpty {
+                    filter = try? store.index().resolve("Huddle")?.key
+                }
             } else if demo, arguments.contains("--preview-review") || arguments.contains("--preview-review-clean"), capture == nil {
                 capture = launch(voice: true)
             }
