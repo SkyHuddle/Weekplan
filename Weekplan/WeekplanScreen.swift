@@ -5,6 +5,10 @@ import SwiftUI
 struct WeekplanScreen: View {
     private enum Tab { case plan, ideas }
 
+    private enum EarlierFocus: Hashable {
+        case time(UUID), proposal(UUID)
+    }
+
     private enum Sheet: Identifiable {
         case edit(Entry), search, inbox, settings, tags, reviewQueue
         case routineLibrary, routineFocus(Date), routineOccurrence(RoutineOccurrence)
@@ -29,6 +33,8 @@ struct WeekplanScreen: View {
     let demo: Bool
     @Environment(\.modelContext) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 32
@@ -49,6 +55,8 @@ struct WeekplanScreen: View {
     @State private var capture: CaptureLaunch?
     @State private var pendingCapture: CaptureLaunch?
     @State private var feedback: EntryFeedback?
+    @State private var earlierTimeProposal: EarlierTimeProposal?
+    @AccessibilityFocusState(for: .voiceOver) private var earlierFocus: EarlierFocus?
     @State private var completionPulse = 0
     @State private var completionDay = Date.now
     @State private var showingCompletedTasks = false
@@ -283,6 +291,9 @@ struct WeekplanScreen: View {
                 }
                 .scrollIndicators(.hidden)
                 .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
+                .onChange(of: earlierTimeProposal?.entryKey) { _, key in
+                    if let key { proxy.scrollTo(EarlierFocus.proposal(key)) }
+                }
             }
         }
     }
@@ -294,7 +305,8 @@ struct WeekplanScreen: View {
                            planIdea: activeIdea ? { makeTask(from: entry) } : nil,
                            links: linkedEntries(for: entry, in: entries), openLinked: openEntry,
                            lifecycleAction: lifecycle.isActive ? { markDone(entry) } : { reopen(entry) },
-                           archiveIdea: activeIdea ? { archive(entry) } : nil)
+                           archiveIdea: activeIdea ? { archive(entry) } : nil,
+                           deleteTask: entry.kind == .plan ? { remove(entry, reportError: false) } : nil)
     }
 
     private var waitingReviews: [ReviewSession] {
@@ -355,6 +367,7 @@ struct WeekplanScreen: View {
     }
 
     private func selectTag(_ key: UUID?) {
+        earlierTimeProposal = nil
         filter = key
         scrollReset += 1
     }
@@ -489,7 +502,10 @@ struct WeekplanScreen: View {
     }
 
     private var historyButton: some View {
-        Button { showingHistory = true } label: {
+        Button {
+            earlierTimeProposal = nil
+            showingHistory = true
+        } label: {
             Text("History")
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Theme.muted)
@@ -502,17 +518,19 @@ struct WeekplanScreen: View {
         WeekplanGlassGroup(spacing: 8) {
             HStack(spacing: 0) {
                 ForEach(week.days, id: \.self) { day in
-                    let current = calendar.isDate(day, inSameDayAs: openDay)
+                    let isSelected = calendar.isDate(day, inSameDayAs: openDay)
+                    let isToday = calendar.isDate(day, inSameDayAs: today)
+                    let spokenDate = day.formatted(date: .complete, time: .omitted)
                     Button { select(day) } label: {
-                        if current {
-                            selectedDate(day)
+                        if isSelected {
+                            selectedDate(day, isToday: isToday)
                         } else {
-                            dateLabel(day, selected: false)
+                            dateLabel(day, selected: false, isToday: isToday)
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
-                    .accessibilityAddTraits(current ? .isSelected : [])
+                    .accessibilityLabel(isToday ? "Today, \(spokenDate)" : spokenDate)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                     .id(day)
                 }
             }
@@ -520,38 +538,52 @@ struct WeekplanScreen: View {
         .padding(.horizontal, 12)
     }
 
-    private func dateLabel(_ day: Date, selected: Bool) -> some View {
+    private func dateLabel(_ day: Date, selected: Bool, isToday: Bool) -> some View {
         VStack(spacing: 3) {
             Text(day, format: .dateTime.day())
                 .font(.system(size: dateNumberSize, weight: selected ? .semibold : .regular))
                 .monospacedDigit()
-                .foregroundStyle(selected ? Theme.time : .white)
+                .foregroundStyle(.white)
             Text(day.formatted(.dateTime.weekday(.abbreviated)).uppercased())
                 .font(.caption2.weight(.semibold))
                 .tracking(0.45)
-                .foregroundStyle(selected ? Theme.time : Theme.muted)
+                .foregroundStyle(selected ? .white : Theme.muted)
         }
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 3)
+        .padding(.bottom, 4)
         .frame(minWidth: 44, minHeight: 48)
+        .overlay(alignment: .bottom) {
+            if isToday {
+                Circle()
+                    .fill(Theme.time)
+                    .frame(width: 4, height: 4)
+                    .padding(.bottom, 3)
+                    .accessibilityHidden(true)
+            }
+        }
         .contentShape(Capsule())
     }
 
     @ViewBuilder
-    private func selectedDate(_ day: Date) -> some View {
+    private func selectedDate(_ day: Date, isToday: Bool) -> some View {
         #if compiler(>=6.2)
-        if #available(iOS 26, *) {
-            dateLabel(day, selected: true)
-                .glassEffect(.regular.tint(Theme.blue.opacity(0.23)).interactive(), in: .capsule)
+        if #available(iOS 26, *), !reduceTransparency, contrast == .standard {
+            dateLabel(day, selected: true, isToday: isToday)
+                .glassEffect(.regular.interactive(), in: .capsule)
                 .glassEffectID("selected-date", in: dateGlass)
         } else {
-            dateLabel(day, selected: true)
-                .background(Theme.surface, in: Capsule())
+            solidSelectedDate(day, isToday: isToday)
         }
         #else
-        dateLabel(day, selected: true)
-            .background(Theme.surface, in: Capsule())
+        solidSelectedDate(day, isToday: isToday)
         #endif
+    }
+
+    private func solidSelectedDate(_ day: Date, isToday: Bool) -> some View {
+        dateLabel(day, selected: true, isToday: isToday)
+            .background(Theme.surface, in: Capsule())
+            .overlay { Capsule().strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.19)) }
     }
 
     private var weekLabel: String {
@@ -570,7 +602,8 @@ struct WeekplanScreen: View {
             VStack(alignment: .leading, spacing: 4) {
                 pageTitle(openDay.formatted(.dateTime.weekday(.wide)))
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(openDay, format: .dateTime.month(.abbreviated).day())
+                    let date = openDay.formatted(.dateTime.month(.abbreviated).day())
+                    Text(calendar.isDate(openDay, inSameDayAs: today) ? "Today · \(date)" : date)
                     Spacer(minLength: 0)
                     Text(tasks.count == 1 ? "1 active task" : "\(tasks.count) active tasks")
                         .monospacedDigit()
@@ -578,7 +611,7 @@ struct WeekplanScreen: View {
                 .font(Theme.rowMetadata)
                 .foregroundStyle(Theme.muted)
             }
-            .padding(.top, 14)
+            .padding(.top, 12)
             .padding(.bottom, 8)
 
             ForEach(tasks, id: \.key) { entry in taskRow(entry) }
@@ -635,16 +668,124 @@ struct WeekplanScreen: View {
     }
 
     private func taskRow(_ entry: Entry) -> some View {
-        SwipeRow(leading: "Done", toggle: { _ = markDone(entry) }, delete: { remove(entry) }) {
-            HStack(alignment: .top, spacing: 0) {
-                completionButton(entry)
-                Button { sheet = .edit(entry) } label: {
-                    taskDetails(entry)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+        return VStack(alignment: .leading, spacing: 0) {
+            SwipeRow(leading: "Done", toggle: { _ = markDone(entry) }, delete: { _ = remove(entry) }) {
+                HStack(alignment: .top, spacing: 0) {
+                    completionButton(entry)
+                    layout {
+                        Button {
+                            earlierTimeProposal = nil
+                            sheet = .edit(entry)
+                        } label: {
+                            taskDetails(entry)
+                        }
+                        .accessibilityHint("Edit task")
+                        .accessibilityAction(named: Text("Delete")) { _ = remove(entry) }
+
+                        if let minutes = entry.minutes {
+                            taskTime(entry, minutes: minutes)
+                        }
+                    }
                 }
-                .accessibilityHint("Edit task")
-                .accessibilityAction(named: Text("Delete")) { remove(entry) }
+            }
+            if let proposal = earlierTimeProposal, proposal.entryKey == entry.key {
+                earlierTimePanel(proposal)
+                    .id(EarlierFocus.proposal(entry.key))
+                    .transition(.opacity)
             }
         }
+    }
+
+    @ViewBuilder
+    private func taskTime(_ entry: Entry, minutes: Int) -> some View {
+        let time = clockLabel(minutes, calendar: calendar)
+        let expanded = earlierTimeProposal?.entryKey == entry.key
+        if RoutineAvailability.canSuggestEarlierStart(for: entry) {
+            Button { toggleEarlierTime(for: entry) } label: {
+                HStack(spacing: 5) {
+                    Text(time)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 10)
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(Theme.time)
+                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Suggest earlier time for \(entry.title)")
+            .accessibilityValue(time)
+            .accessibilityHint(expanded ? "Close the earlier time options" : "Check for an earlier time in Weekplan")
+            .accessibilityIdentifier("plan.task.time.\(entry.key.uuidString)")
+            .accessibilityFocused($earlierFocus, equals: .time(entry.key))
+            .font(.footnote.weight(.semibold).monospacedDigit())
+            .fixedSize()
+        } else {
+            Text(time)
+                .font(.footnote.weight(.semibold).monospacedDigit())
+                .foregroundStyle(Theme.time)
+                .padding(.trailing, 15)
+                .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? 30 : 44)
+                .fixedSize()
+        }
+    }
+
+    private func earlierTimePanel(_ proposal: EarlierTimeProposal) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(proposal.heading)
+                .font(Theme.rowTitle)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("plan.earlier.proposal")
+                .accessibilityFocused($earlierFocus, equals: .proposal(proposal.entryKey))
+            Text(proposal.detail)
+                .font(Theme.rowMetadata)
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 18) { earlierTimeActions(proposal) }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 0) { earlierTimeActions(proposal) }
+            }
+        }
+        .padding(.leading, 10)
+        .padding(.top, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(.white.opacity(0.20)).frame(width: 1).accessibilityHidden(true)
+        }
+        .padding(.leading, leadingColumnWidth)
+        .padding(.bottom, 5)
+        .accessibilityElement(children: .contain)
+        .task(id: proposal.entryKey) { earlierFocus = .proposal(proposal.entryKey) }
+    }
+
+    @ViewBuilder
+    private func earlierTimeActions(_ proposal: EarlierTimeProposal) -> some View {
+        if case .offered(let option) = proposal.result {
+            Button { moveEarlier(proposal, to: option.minutes) } label: {
+                Text("Move to \(clockLabel(option.minutes, calendar: calendar))")
+                    .font(Theme.rowMetadata.weight(.semibold))
+                    .foregroundStyle(Theme.background)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(.white, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .accessibilityIdentifier("plan.earlier.accept")
+        }
+        Button { closeEarlierTime(for: proposal.entryKey) } label: {
+            Text("Keep current time")
+                .font(Theme.rowMetadata.weight(.semibold))
+                .foregroundStyle(Theme.muted)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("plan.earlier.keep")
     }
 
     private func completionButton(_ entry: Entry) -> some View {
@@ -729,33 +870,21 @@ struct WeekplanScreen: View {
     }
 
     private func taskDetails(_ entry: Entry) -> some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
-        return layout {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(entry.title)
-                    .font(Theme.rowTitle)
-                    .tracking(-0.2)
-                    .foregroundStyle(.white)
-                    .fixedSize(horizontal: false, vertical: true)
-                let direct = index.direct(entry)
-                if let first = direct.first {
-                    TagChip(title: direct.count > 1 ? "\(first.name) +\(direct.count - 1)" : first.name)
-                        .accessibilityLabel(direct.map(\.name).joined(separator: ", "))
-                }
-                if let rule = entry.repeatRule.flatMap(TaskRepeatRule.init(rawValue:)) {
-                    Label(rule.title, systemImage: "repeat")
-                        .font(Theme.rowMetadata)
-                        .foregroundStyle(Theme.muted)
-                }
+        VStack(alignment: .leading, spacing: 3) {
+            Text(entry.title)
+                .font(Theme.rowTitle)
+                .tracking(-0.2)
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+            let direct = index.direct(entry)
+            if let first = direct.first {
+                TagChip(title: direct.count > 1 ? "\(first.name) +\(direct.count - 1)" : first.name)
+                    .accessibilityLabel(direct.map(\.name).joined(separator: ", "))
             }
-            if let minutes = entry.minutes {
-                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                Text(clockLabel(minutes, calendar: calendar))
-                    .font(.footnote.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(Theme.time)
-                    .fixedSize()
+            if let rule = entry.repeatRule.flatMap(TaskRepeatRule.init(rawValue:)) {
+                Label(rule.title, systemImage: "repeat")
+                    .font(Theme.rowMetadata)
+                    .foregroundStyle(Theme.muted)
             }
         }
         .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 6 : 0)
@@ -911,9 +1040,28 @@ struct WeekplanScreen: View {
     }
 
     private var bottomBar: some View {
-        HStack(spacing: 12) {
+        Group {
+            if reduceTransparency || contrast == .increased {
+                dockControls
+                    .background(Theme.surface, in: Capsule())
+                    .overlay { Capsule().strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.19)) }
+            } else {
+                dockControls.weekplanGlass(in: Capsule(), interactive: false)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Weekplan navigation")
+        .padding(.horizontal, 20)
+        .padding(.top, 4)
+        .padding(.bottom, 5)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var dockControls: some View {
+        HStack(spacing: dynamicTypeSize.isAccessibilitySize ? 6 : 12) {
             tabButton(.plan, title: "Plan", icon: "calendar")
             Button {
+                earlierTimeProposal = nil
                 capture = launch(voice: true)
             } label: {
                 ZStack(alignment: .bottomTrailing) {
@@ -935,22 +1083,17 @@ struct WeekplanScreen: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
-        .weekplanGlass(in: Capsule(), interactive: false)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Weekplan navigation")
-        .padding(.horizontal, 20)
-        .padding(.top, 4)
-        .padding(.bottom, 5)
-        .frame(maxWidth: .infinity)
     }
 
     private func tabButton(_ target: Tab, title: String, icon: String) -> some View {
-        let isSelected = tab == target
+        let isSelected = tab == target && !showingHistory
         return Button {
             let returningFromHistory = showingHistory
+            let switchingTab = tab != target
+            if switchingTab { earlierTimeProposal = nil }
             withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { tab = target }
             showingHistory = false
-            if !returningFromHistory || !isSelected { scrollReset += 1 }
+            if !returningFromHistory || switchingTab { scrollReset += 1 }
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon)
@@ -958,8 +1101,8 @@ struct WeekplanScreen: View {
                 Text(title).font(.caption2.weight(.semibold))
             }
             .foregroundStyle(isSelected ? .white : Theme.muted)
-            .padding(.horizontal, 12)
-            .frame(minWidth: 78, minHeight: 49)
+            .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 8 : 12)
+            .frame(minWidth: dynamicTypeSize.isAccessibilitySize ? 56 : 78, minHeight: 49)
             .background {
                 if isSelected {
                     Capsule()
@@ -1008,6 +1151,77 @@ struct WeekplanScreen: View {
         .sorted { ($0.minutes ?? 1440, $0.created) < ($1.minutes ?? 1440, $1.created) }
     }
 
+    private var earlierTimeNow: Date {
+        if demo, let baseline = calendar.date(bySettingHour: 8, minute: 0, second: 0, of: today) {
+            return baseline
+        }
+        return .now
+    }
+
+    private func routinesAround(_ day: Date) throws -> [RoutineOccurrence] {
+        let civilDay = RoutineDay(day, calendar: calendar)
+        let previousDay = civilDay.adding(days: -1) ?? civilDay
+        return try routineStore.occurrences(from: previousDay, through: civilDay)
+    }
+
+    private func toggleEarlierTime(for entry: Entry) {
+        if earlierTimeProposal?.entryKey == entry.key {
+            closeEarlierTime(for: entry.key)
+            return
+        }
+        guard RoutineAvailability.canSuggestEarlierStart(for: entry), let day = entry.plannedDay,
+              let scheduledMinute = entry.minutes else { return }
+        let result: EarlierTimeProposal.Result
+        do {
+            let routines = try routinesAround(day)
+            let option = RoutineAvailability.earlierStart(for: entry, among: plans, routines: routines,
+                                                         calendar: calendar, now: earlierTimeNow)
+            result = option.map { .offered($0) } ?? .noEarlierTime
+        } catch {
+            result = .scheduleUnavailable
+        }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            earlierTimeProposal = EarlierTimeProposal(entryKey: entry.key, day: day, original: scheduledMinute, result: result)
+        }
+    }
+
+    private func closeEarlierTime(for key: UUID) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { earlierTimeProposal = nil }
+        earlierFocus = .time(key)
+    }
+
+    private func moveEarlier(_ proposal: EarlierTimeProposal, to minutes: Int) {
+        guard let current = earlierTimeProposal, current.entryKey == proposal.entryKey,
+              current.day == proposal.day, current.original == proposal.original,
+              case .offered(let option) = current.result, option.minutes == minutes else { return }
+        guard let entry = plans.first(where: { $0.key == proposal.entryKey }),
+              entry.plannedDay == proposal.day, entry.minutes == proposal.original,
+              RoutineAvailability.canSuggestEarlierStart(for: entry) else {
+            earlierTimeProposal?.result = .taskChanged
+            return
+        }
+        do {
+            let routines = try routinesAround(proposal.day)
+            guard RoutineAvailability.isEarlierStartAvailable(minutes, for: entry, among: plans, routines: routines,
+                                                              calendar: calendar, now: earlierTimeNow) else {
+                earlierTimeProposal?.result = .conflict
+                return
+            }
+        } catch {
+            earlierTimeProposal?.result = .scheduleUnavailable
+            return
+        }
+
+        entry.minutes = minutes
+        guard commit(reportError: false) else {
+            earlierTimeProposal?.result = .saveFailed
+            return
+        }
+        feedback = .retimed(key: entry.key, day: proposal.day, prior: proposal.original, updated: minutes,
+                            message: "Moved to \(clockLabel(minutes, calendar: calendar))")
+        closeEarlierTime(for: entry.key)
+    }
+
     private func canMove(_ entry: Entry) -> Bool {
         // Only one-off tasks participate. An individual repeat can be moved in its editor.
         entry.repeatRule == nil && entry.seriesKey == nil && entry.nextOccurrenceKey == nil
@@ -1048,6 +1262,7 @@ struct WeekplanScreen: View {
     }
 
     private func select(_ day: Date) {
+        earlierTimeProposal = nil
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.17)) { selected = day }
         scrollReset += 1
     }
@@ -1083,6 +1298,7 @@ struct WeekplanScreen: View {
             insertNextOccurrence(after: entry)
         }
         if changed {
+            if earlierTimeProposal?.entryKey == entry.key { earlierTimeProposal = nil }
             completionDay = now
             completionPulse += 1
         }
@@ -1148,6 +1364,15 @@ struct WeekplanScreen: View {
                     entry.plannedDay = prior
                     if calendar.isDate(openDay, inSameDayAs: destination) { returnDay = prior }
                 }
+            case .retimed(let key, let day, let prior, let updated, _):
+                guard let entry = plans.first(where: { $0.key == key }),
+                      entry.plannedDay == day, entry.minutes == updated,
+                      RoutineAvailability.canSuggestEarlierStart(for: entry) else {
+                    self.feedback = nil
+                    return
+                }
+                entry.minutes = prior
+                if earlierTimeProposal?.entryKey == key { earlierTimeProposal = nil }
             }
             if commit() {
                 self.feedback = nil
@@ -1156,7 +1381,8 @@ struct WeekplanScreen: View {
         }
     }
 
-    private func remove(_ entry: Entry) {
+    @discardableResult
+    private func remove(_ entry: Entry, reportError: Bool = true) -> Bool {
         let copy = Entry(entry.title, kind: entry.kind, day: entry.plannedDay, minutes: entry.minutes,
                          note: entry.note, category: entry.category, sourceIdea: entry.sourceIdea)
         copy.key = entry.key
@@ -1171,7 +1397,10 @@ struct WeekplanScreen: View {
         copy.seriesKey = entry.seriesKey
         copy.nextOccurrenceKey = entry.nextOccurrenceKey
         context.delete(entry)
-        if commit() { feedback = .deleted(copy) }
+        guard commit(reportError: reportError) else { return false }
+        if earlierTimeProposal?.entryKey == copy.key { earlierTimeProposal = nil }
+        feedback = .deleted(copy)
+        return true
     }
 
     private func commit(reportError: Bool = true) -> Bool {
@@ -1270,6 +1499,40 @@ struct WeekplanScreen: View {
             context.insert(entry)
         }
         _ = commit()
+    }
+
+    private struct EarlierTimeProposal {
+        enum Result {
+            case offered(RoutineAvailability.EarlierStart)
+            case noEarlierTime, conflict, taskChanged, scheduleUnavailable, saveFailed
+        }
+
+        let entryKey: UUID
+        let day: Date
+        let original: Int
+        var result: Result
+
+        var heading: String {
+            switch result {
+            case .offered: return "Earlier time"
+            case .noEarlierTime: return "No earlier time found"
+            case .conflict: return "That time is no longer available"
+            case .taskChanged: return "This task’s schedule changed"
+            case .scheduleUnavailable: return "Couldn’t check this day’s schedule"
+            case .saveFailed: return "Couldn’t move this task"
+            }
+        }
+
+        var detail: String {
+            switch result {
+            case .offered(let option): return option.scope
+            case .noEarlierTime: return "Weekplan found no earlier start on this day."
+            case .conflict: return "Your task still has its original time."
+            case .taskChanged: return "Tap the task’s time again to check its updated schedule."
+            case .scheduleUnavailable: return "Your task still has its original time."
+            case .saveFailed: return "Your task still has its original time."
+            }
+        }
     }
 
     private struct MoveTaskPreview: Identifiable {

@@ -116,6 +116,83 @@ func verifyRoutineAvailability() {
     precondition(RoutineAvailability.conflicts(for: fixed, among: scheduled) == [earlier, later])
 }
 
+func verifyEarlierStarts() {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    let day = RoutineDay(rawValue: 20261207)
+    let yesterday = day.adding(days: -1)!
+    let date = day.date(in: calendar)!
+    let now = day.instant(at: 8 * 60, in: calendar)!
+    let task = Entry("Finish outline", day: date, minutes: 11 * 60)
+    let outsideFilter = Entry("Meet the illustrator", day: date, minutes: 10 * 60 + 45)
+    task.tagKeys = [UUID()]
+    outsideFilter.tagKeys = [UUID()]
+
+    func routine(_ name: String, on day: RoutineDay, at minute: Int, duration: Int?, scheduled: Bool = true) -> RoutineOccurrence {
+        let slot = RoutineSlot(minutes: minute)
+        let spec = RoutineSpec(title: name, slots: [slot], durationMinutes: duration)
+        return RoutineOccurrence(id: name, routineID: UUID(), revisionID: UUID(), spec: spec, slot: slot,
+                                 originalDay: day, scheduledDay: day, completedSteps: [:], completedAt: nil,
+                                 skippedAt: nil, mutationID: nil, isScheduled: scheduled)
+    }
+
+    let block = routine("Exercise", on: day, at: 10 * 60, duration: 30)
+    let startOnly = routine("Call home", on: day, at: 10 * 60 + 30, duration: nil)
+    let paused = routine("Paused study", on: day, at: 9 * 60 + 45, duration: 15, scheduled: false)
+    let routines = [block, startOnly, paused]
+    let found = RoutineAvailability.earlierStart(for: task, among: [task, outsideFilter], routines: routines,
+                                                 calendar: calendar, now: now)
+    precondition(found?.minutes == 9 * 60 + 45,
+                 "An unrelated active task, occupied routine, and unknown-duration routine start all block a suggestion.")
+    precondition(RoutineAvailability.earlierStart(for: task, among: [task], routines: routines,
+                                                  calendar: calendar, now: now)?.minutes == 10 * 60 + 45,
+                 "An unknown duration protects its saved start without inventing an occupied span.")
+    precondition(RoutineAvailability.isEarlierStartAvailable(9 * 60 + 45, for: task, among: [task], routines: routines,
+                                                              calendar: calendar, now: now),
+                 "A displayed suggestion can still be accepted when a nearer candidate opens up.")
+    precondition(!RoutineAvailability.isEarlierStartAvailable(10 * 60 + 45, for: task, among: [task, outsideFilter],
+                                                               routines: routines, calendar: calendar, now: now),
+                 "Revalidate against a new collision before saving a suggested start.")
+
+    let leaving = routine("Morning practice", on: day, at: 10 * 60 + 30, duration: 15)
+    precondition(RoutineAvailability.earlierStart(for: task, among: [task], routines: [leaving],
+                                                  calendar: calendar, now: now)?.minutes == 10 * 60 + 45,
+                 "A routine's end leaves its boundary minute open.")
+    let afterLastCandidate = day.instant(at: 10 * 60 + 45, in: calendar)!
+    precondition(RoutineAvailability.earlierStart(for: task, among: [task], routines: [], calendar: calendar,
+                                                  now: afterLastCandidate) == nil,
+                 "A start at the current instant or in the past is unavailable.")
+
+    let midnightTask = Entry("Morning delivery", day: date, minutes: 45)
+    let overnight = routine("Night shift", on: yesterday, at: 23 * 60 + 45, duration: 60)
+    let nightNow = yesterday.instant(at: 23 * 60 + 30, in: calendar)!
+    precondition(RoutineAvailability.earlierStart(for: midnightTask, among: [], routines: [overnight],
+                                                  calendar: calendar, now: nightNow) == nil,
+                 "A known routine interval from the preceding date can occupy the entire earlier range.")
+
+    task.repeatRule = TaskRepeatRule.weekly.rawValue
+    precondition(!RoutineAvailability.canSuggestEarlierStart(for: task))
+    task.repeatRule = nil
+    task.seriesKey = UUID()
+    precondition(!RoutineAvailability.canSuggestEarlierStart(for: task))
+    task.seriesKey = nil
+    task.completed = true
+    precondition(!RoutineAvailability.canSuggestEarlierStart(for: task))
+    task.completed = false
+    task.kindName = "Appointment"
+    precondition(!RoutineAvailability.canSuggestEarlierStart(for: task), "An unrecognized entry type never becomes an eligible task.")
+
+    calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+    let spring = RoutineDay(rawValue: 20270314)
+    let gapTask = Entry("Morning call", day: spring.date(in: calendar), minutes: 3 * 60 + 15)
+    let afterGap = routine("Routine", on: spring, at: 3 * 60, duration: 15)
+    let beforeGap = spring.instant(at: 60, in: calendar)!
+    precondition(RoutineAvailability.earlierStart(for: gapTask, among: [], routines: [afterGap],
+                                                  calendar: calendar, now: beforeGap)?.minutes == 1 * 60 + 45,
+                 "Skip nonexistent clock labels during a DST gap without offering a busy shifted minute.")
+}
+
 try await verifyPlanningPreferences()
 verifyRoutineAvailability()
-print("Explicit planning preferences, persistence, removal, and known-duration availability examples passed.")
+verifyEarlierStarts()
+print("Explicit planning preferences, persistence, removal, known-duration availability and earlier-start examples passed.")

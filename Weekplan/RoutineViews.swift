@@ -265,7 +265,7 @@ struct RoutineFocusView: View {
                                   startExpanded: initialOccurrence != nil, today: today, canRecord: day <= today,
                                   initialGroup: routineDayparts.first { part in
                                       visible.contains { $0.slot.daypart == part && $0.completedAt == nil && $0.skippedAt == nil }
-                                  })
+                                  }, showsNextStep: initialOccurrence == nil && day == today)
         }
     }
 }
@@ -321,6 +321,12 @@ private struct RoutineOccurrenceList: View {
         var id: String { occurrence.id }
     }
 
+    private struct ChangeFeedback {
+        let receipt: RoutineUndo
+        let message: String
+        let occurrenceID: String?
+    }
+
     let store: RoutineStore
     let calendar: Calendar
     let occurrences: [RoutineOccurrence]
@@ -329,6 +335,7 @@ private struct RoutineOccurrenceList: View {
     let today: RoutineDay
     let canRecord: Bool
     var initialGroup: RoutineDaypart? = nil
+    var showsNextStep = false
 
     @AppStorage("routinePlannerDisplay") private var display = RoutinePlannerDisplay.automatic.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -336,8 +343,7 @@ private struct RoutineOccurrenceList: View {
     @State private var closedSteps: Set<String> = []
     @State private var expandedSteps: Set<String> = []
     @State private var moveSelection: MoveSelection?
-    @State private var undo: RoutineUndo?
-    @State private var updateMessage = ""
+    @State private var lastChange: ChangeFeedback?
     @State private var issue: String?
     @State private var feedback = 0
 
@@ -353,8 +359,12 @@ private struct RoutineOccurrenceList: View {
             } else {
                 routineRows(occurrences)
             }
-            if let undo {
-                RoutineFeedbackLine(message: updateMessage) { undoChange(undo) } hide: { self.undo = nil }
+            if let lastChange, visibleUndoOccurrenceID == nil {
+                RoutineFeedbackLine(message: lastChange.message) {
+                    undoChange(lastChange.receipt)
+                } hide: {
+                    self.lastChange = nil
+                }
             }
         }
         .task { resetDisclosure() }
@@ -417,29 +427,29 @@ private struct RoutineOccurrenceList: View {
         }
     }
 
+    private func stepsAreExpanded(_ id: String) -> Bool {
+        expandedSteps.contains(id) || (startExpanded && !grouped && !closedSteps.contains(id))
+    }
+
+    private var visibleUndoOccurrenceID: String? {
+        guard canRecord, let id = lastChange?.occurrenceID,
+              let occurrence = occurrences.first(where: { $0.id == id }),
+              occurrence.skippedAt == nil, stepsAreExpanded(id),
+              !grouped || expandedGroups.contains(occurrence.slot.daypart) else { return nil }
+        return id
+    }
+
     private func occurrenceRow(_ occurrence: RoutineOccurrence) -> some View {
         let hasSteps = !occurrence.spec.steps.isEmpty
-        let isExpanded = expandedSteps.contains(occurrence.id) ||
-            (startExpanded && !grouped && !closedSteps.contains(occurrence.id))
-        let skipped = occurrence.skippedAt != nil
-        let done = occurrence.completedAt != nil
+        let isExpanded = stepsAreExpanded(occurrence.id)
         let status = occurrence.status(asOf: today)
+        let done = status == .completed
+        let skipped = status == .skipped
         let timing = timeText(occurrence.slot, calendar: calendar)
-        let details = hasSteps && !done && !skipped
-            ? "\(timing) · \(occurrence.completedStepCount) of \(occurrence.spec.steps.count) steps"
-            : status == .pending ? timing : "\(timing) · \(status.rawValue)"
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 0) {
                 if hasSteps {
-                    Button {
-                        toggleSteps(occurrence.id, isExpanded: isExpanded)
-                    } label: {
-                        Image(systemName: occurrence.spec.symbol)
-                            .foregroundStyle(done || occurrence.spec.color != nil ? RoutineAppearance.accent(occurrence.spec.color) : Theme.muted)
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(isExpanded ? "Hide \(occurrence.spec.title) steps" : "Show \(occurrence.spec.title) steps")
+                    checklistDisclosure(occurrence, timing: timing, status: status, isExpanded: isExpanded)
                 } else {
                     Button {
                         perform(done ? "Routine reopened" : "Routine completed") { try store.toggle(occurrence) }
@@ -448,34 +458,15 @@ private struct RoutineOccurrenceList: View {
                             .font(.body)
                             .foregroundStyle(done ? RoutineAppearance.accent(occurrence.spec.color) : Theme.muted)
                             .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(!canRecord || skipped)
                     .accessibilityLabel(done ? "Reopen \(occurrence.spec.title)" : "Complete \(occurrence.spec.title)")
                     .accessibilityValue("\(timing). \(status.rawValue)")
+                    routineTitle(occurrence, details: status == .pending ? timing : "\(timing) · \(status.rawValue)")
+                        .accessibilityElement(children: .combine)
                 }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(occurrence.spec.title)
-                        .font(Theme.rowTitle)
-                        .foregroundStyle(skipped ? Theme.muted : .white)
-                    Text(details)
-                        .font(Theme.rowMetadata.monospacedDigit())
-                        .foregroundStyle(Theme.muted)
-                    if startExpanded, let time = occurrence.completedAt {
-                        Text("Recorded \(time.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
-                            .font(Theme.rowMetadata)
-                            .foregroundStyle(Theme.muted)
-                    }
-                    if startExpanded, occurrence.originalDay != occurrence.scheduledDay,
-                       let original = occurrence.originalDay.date(in: calendar) {
-                        Text("Moved from \(original.formatted(.dateTime.month(.abbreviated).day()))")
-                            .font(Theme.rowMetadata)
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .accessibilityElement(children: .combine)
                 occurrenceMenu(occurrence, hasSteps: hasSteps, isExpanded: isExpanded)
             }
             if hasSteps && isExpanded {
@@ -484,6 +475,59 @@ private struct RoutineOccurrenceList: View {
                     .padding(.bottom, 6)
             }
         }
+    }
+
+    private func checklistDisclosure(_ occurrence: RoutineOccurrence, timing: String,
+                                     status: RoutineOccurrenceStatus, isExpanded: Bool) -> some View {
+        let count = "\(occurrence.completedStepCount) of \(occurrence.spec.steps.count) steps"
+        let done = status == .completed
+        let details = status == .skipped ? "\(timing) · \(count) · Skipped" : "\(timing) · \(count)"
+        return Button {
+            toggleSteps(occurrence.id, isExpanded: isExpanded)
+        } label: {
+            HStack(spacing: 0) {
+                Image(systemName: done ? "checkmark.circle.fill" : occurrence.spec.symbol)
+                    .font(.body)
+                    .foregroundStyle(done || occurrence.spec.color != nil ? RoutineAppearance.accent(occurrence.spec.color) : Theme.muted)
+                    .frame(width: 44, height: 44)
+                    .accessibilityHidden(true)
+                routineTitle(occurrence, details: details)
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+                    .padding(.leading, 8)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isExpanded ? "Hide \(occurrence.spec.title) steps" : "Show \(occurrence.spec.title) steps")
+        .accessibilityValue("\(timing). \(count). \(status.rawValue). \(isExpanded ? "Expanded" : "Collapsed")")
+    }
+
+    private func routineTitle(_ occurrence: RoutineOccurrence, details: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(occurrence.spec.title)
+                .font(Theme.rowTitle)
+                .foregroundStyle(occurrence.skippedAt == nil ? .white : Theme.muted)
+            Text(details)
+                .font(Theme.rowMetadata.monospacedDigit())
+                .foregroundStyle(Theme.muted)
+            if startExpanded, let time = occurrence.completedAt {
+                Text("Recorded \(time.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
+                    .font(Theme.rowMetadata)
+                    .foregroundStyle(Theme.muted)
+            }
+            if startExpanded, occurrence.originalDay != occurrence.scheduledDay,
+               let original = occurrence.originalDay.date(in: calendar) {
+                Text("Moved from \(original.formatted(.dateTime.month(.abbreviated).day()))")
+                    .font(Theme.rowMetadata)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func occurrenceMenu(_ occurrence: RoutineOccurrence, hasSteps: Bool, isExpanded: Bool) -> some View {
@@ -498,7 +542,7 @@ private struct RoutineOccurrenceList: View {
                     }
                 } else {
                     Button(hasSteps ? "Mark all done" : "Mark done", systemImage: "checkmark") {
-                        perform("Routine completed") { try store.markAllDone(occurrence) }
+                        perform("Routine completed", inlineFor: hasSteps ? occurrence.id : nil) { try store.markAllDone(occurrence) }
                     }
                 }
             }
@@ -521,40 +565,79 @@ private struct RoutineOccurrenceList: View {
     }
 
     private func steps(for occurrence: RoutineOccurrence) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let reservesNextCue = showsNextStep && canRecord && occurrence.skippedAt == nil
+        let nextID = reservesNextCue && occurrence.completedAt == nil
+            ? occurrence.spec.steps.first { occurrence.completedSteps[$0.id] == nil }?.id : nil
+        return VStack(alignment: .leading, spacing: 0) {
             ForEach(occurrence.spec.steps, id: \.id) { step in
-                let checked = occurrence.completedSteps[step.id] != nil
-                Button {
-                    perform(checked ? "Step reopened" : "Step completed") {
-                        try store.toggle(occurrence, stepID: step.id)
+                stepRow(step, in: occurrence, isNext: step.id == nextID, reservesNextCue: reservesNextCue)
+            }
+            if canRecord && occurrence.skippedAt == nil {
+                checklistActions(for: occurrence)
+            }
+        }
+    }
+
+    private func stepRow(_ step: RoutineStep, in occurrence: RoutineOccurrence,
+                         isNext: Bool, reservesNextCue: Bool) -> some View {
+        let checked = occurrence.completedSteps[step.id] != nil
+        return Button {
+            perform(checked ? "Step reopened" : "Step completed", inlineFor: occurrence.id) {
+                try store.toggle(occurrence, stepID: step.id)
+            }
+        } label: {
+            HStack(spacing: 0) {
+                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(checked ? Theme.time : Theme.muted)
+                    .frame(width: 44, height: 44)
+                    .accessibilityHidden(true)
+                Text(step.title)
+                    .foregroundStyle(checked ? Theme.muted : .white)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if reservesNextCue {
+                    Text("Next")
+                        .font(Theme.rowMetadata)
+                        .foregroundStyle(Theme.muted)
+                        .padding(.trailing, 8)
+                        .opacity(isNext ? 1 : 0)
+                        .accessibilityHidden(true)
+                }
+            }
+            .font(.subheadline)
+            .frame(minHeight: 44)
+            .background(isNext ? Theme.surface : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canRecord || occurrence.skippedAt != nil)
+        .accessibilityLabel(step.title)
+        .accessibilityValue(checked ? "Done" : isNext ? "Next. Not checked off" : "Not checked off")
+        .accessibilityHint(checked ? "Reopen step" : "Complete step")
+    }
+
+    @ViewBuilder
+    private func checklistActions(for occurrence: RoutineOccurrence) -> some View {
+        let inlineUndo = visibleUndoOccurrenceID == occurrence.id ? lastChange : nil
+        if occurrence.completedAt == nil || inlineUndo != nil {
+            HStack(spacing: 12) {
+                if occurrence.completedAt == nil {
+                    Button("Mark all done") {
+                        perform("Routine completed", inlineFor: occurrence.id) { try store.markAllDone(occurrence) }
                     }
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(checked ? Theme.time : Theme.muted)
-                            .accessibilityHidden(true)
-                        Text(step.title)
-                            .foregroundStyle(checked ? Theme.muted : .white)
-                        Spacer(minLength: 0)
-                    }
-                    .font(.subheadline)
+                    .foregroundStyle(Theme.time)
                     .frame(minHeight: 44)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .disabled(!canRecord || occurrence.skippedAt != nil)
-                .accessibilityLabel(step.title)
-                .accessibilityValue(checked ? "Done" : "Not checked off")
-                .accessibilityHint(checked ? "Reopen step" : "Complete step")
-            }
-            if canRecord && occurrence.completedAt == nil && occurrence.skippedAt == nil {
-                Button("Mark all done") {
-                    perform("Routine completed") { try store.markAllDone(occurrence) }
+                Spacer(minLength: 0)
+                if let inlineUndo {
+                    Button("Undo") { undoChange(inlineUndo.receipt) }
+                        .foregroundStyle(Theme.muted)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityHint(inlineUndo.message)
                 }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Theme.time)
-                .frame(minHeight: 44)
             }
+            .font(.footnote.weight(.semibold))
+            .buttonStyle(.plain)
         }
     }
 
@@ -570,21 +653,20 @@ private struct RoutineOccurrenceList: View {
         }
     }
 
-    private func perform(_ message: String, change: () throws -> RoutineUndo) {
-        do { register(try change(), message: message) }
+    private func perform(_ message: String, inlineFor occurrenceID: String? = nil, change: () throws -> RoutineUndo) {
+        do { register(try change(), message: message, occurrenceID: occurrenceID) }
         catch { issue = error.localizedDescription }
     }
 
-    private func register(_ receipt: RoutineUndo, message: String) {
-        undo = receipt
-        updateMessage = message
+    private func register(_ receipt: RoutineUndo, message: String, occurrenceID: String? = nil) {
+        lastChange = ChangeFeedback(receipt: receipt, message: message, occurrenceID: occurrenceID)
         feedback += 1
     }
 
     private func undoChange(_ receipt: RoutineUndo) {
         do {
             try store.undo(receipt)
-            undo = nil
+            lastChange = nil
         } catch {
             issue = error.localizedDescription
         }

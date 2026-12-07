@@ -61,6 +61,7 @@
 		200000000000000000000020 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutineCapture.swift; sourceTree = "<group>"; };
 		200000000000000000000021 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanningPreferences.swift; sourceTree = "<group>"; };
 		200000000000000000000022 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutineAvailability.swift; sourceTree = "<group>"; };
+		200000000000000000000023 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -85,6 +86,7 @@
 				200000000000000000000020,
 				200000000000000000000021,
 				200000000000000000000022,
+				200000000000000000000023,
 				200000000000000000000010,
 			);
 			path = Weekplan;
@@ -221,11 +223,12 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Weekplan/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Weekplan;
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Weekplan uses the microphone when you add a task, idea, or routine by voice.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Weekplan transcribes your voice so you can review your tasks, ideas, and routines.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = NO;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.weekplan.ios;
@@ -242,11 +245,12 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Weekplan/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Weekplan;
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Weekplan uses the microphone when you add a task, idea, or routine by voice.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Weekplan transcribes your voice so you can review your tasks, ideas, and routines.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = NO;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.weekplan.ios;

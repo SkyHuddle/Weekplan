@@ -10,6 +10,7 @@ struct EntryEditor: View {
     let openLinked: ((Entry) -> Void)?
     let lifecycleAction: (() -> Bool)?
     let archiveIdea: (() -> Bool)?
+    let deleteTask: (() -> Bool)?
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
@@ -26,10 +27,13 @@ struct EntryEditor: View {
     @State private var hasDeadline: Bool
     @State private var deadline: Date
     @State private var saveError = false
+    @State private var confirmingDeletion = false
+    @State private var deleteError = false
 
     init(entry: Entry, plans: [Entry], calendar: Calendar, planIdea: (() -> Void)?,
          links: [Entry] = [], openLinked: ((Entry) -> Void)? = nil,
-         lifecycleAction: (() -> Bool)? = nil, archiveIdea: (() -> Bool)? = nil) {
+         lifecycleAction: (() -> Bool)? = nil, archiveIdea: (() -> Bool)? = nil,
+         deleteTask: (() -> Bool)? = nil) {
         self.entry = entry
         self.plans = plans
         self.calendar = calendar
@@ -38,6 +42,7 @@ struct EntryEditor: View {
         self.openLinked = openLinked
         self.lifecycleAction = lifecycleAction
         self.archiveIdea = archiveIdea
+        self.deleteTask = deleteTask
         let initialDay = entry.plannedDay ?? .now
         _title = State(initialValue: entry.title)
         _note = State(initialValue: entry.note)
@@ -164,6 +169,13 @@ struct EntryEditor: View {
                         }
                     }
                 }
+                if entry.kind == .plan, deleteTask != nil {
+                    Section {
+                        Button("Delete task", role: .destructive) {
+                            confirmingDeletion = true
+                        }
+                    }
+                }
             }
             .scrollContentBackground(.hidden)
             .background(Theme.background)
@@ -179,6 +191,16 @@ struct EntryEditor: View {
             .onAppear { tagNames = TagIndex(tags: tags).direct(entry).map(\.name) }
             .sheet(isPresented: $showTags) { TagPicker(names: $tagNames, tags: tags) }
             .alert("Couldn’t save the change", isPresented: $saveError) {
+                Button("OK", role: .cancel) {}
+            }
+            .confirmationDialog("Delete this task?", isPresented: $confirmingDeletion, titleVisibility: .visible) {
+                Button("Delete task", role: .destructive) {
+                    if deleteTask?() == true { dismiss() }
+                    else { deleteError = true }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+            .alert("Couldn’t delete the task", isPresented: $deleteError) {
                 Button("OK", role: .cancel) {}
             }
         }
