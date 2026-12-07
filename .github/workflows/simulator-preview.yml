@@ -1,0 +1,72 @@
+name: iPhone simulator preview
+
+on:
+  push:
+    branches: [simulator-preview]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select and boot an iPhone
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          device="$(xcrun simctl list devices booted available -j | python3 -c 'import sys,json; print(next((d["udid"] for group in json.load(sys.stdin)["devices"].values() for d in group if d["name"].startswith("iPhone")), ""))')"
+          if [[ -z "$device" ]]; then
+            device="$(xcrun simctl list devices available -j | python3 -c 'import sys,json; groups=json.load(sys.stdin)["devices"]; phones=[d for runtime in sorted(groups,reverse=True) if ".iOS-" in runtime for d in groups[runtime] if d["name"].startswith("iPhone")]; print(next((d["udid"] for d in phones if d["name"] in ("iPhone 17", "iPhone 16")), phones[0]["udid"] if phones else ""))')"
+            test -n "$device"
+            xcrun simctl boot "$device"
+          fi
+          echo "WEEKPLAN_SIMULATOR=$device" >> "$GITHUB_ENV"
+
+      - name: Build Weekplan
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project Weekplan.xcodeproj -scheme Weekplan -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
+            CODE_SIGNING_ALLOWED=NO build -quiet
+
+      - name: Capture Plan, Ideas, and Review
+        shell: bash
+        run: |
+          set -euo pipefail
+          simulator="$WEEKPLAN_SIMULATOR"
+          app=app.weekplan.ios
+          xcrun simctl bootstatus "$simulator" -b
+          xcrun simctl status_bar "$simulator" override --time '9:41' --dataNetwork wifi \
+            --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
+            --batteryState unplugged --batteryLevel 100
+          xcrun simctl install "$simulator" "$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app"
+          mkdir -p screenshots
+
+          xcrun simctl launch "$simulator" "$app" --demo
+          sleep 3
+          xcrun simctl io "$simulator" screenshot screenshots/01-plan.png
+          xcrun simctl terminate "$simulator" "$app"
+
+          xcrun simctl launch "$simulator" "$app" --demo --preview-ideas
+          sleep 2
+          xcrun simctl io "$simulator" screenshot screenshots/02-ideas.png
+          xcrun simctl terminate "$simulator" "$app"
+
+          xcrun simctl launch "$simulator" "$app" --demo --preview-review
+          sleep 6
+          xcrun simctl io "$simulator" screenshot screenshots/03-review.png
+
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekplan-iphone-preview
+          path: screenshots/
+          if-no-files-found: error
+          retention-days: 14

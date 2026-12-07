@@ -121,7 +121,16 @@ struct WeekplanScreen: View {
         .alert("Couldn’t save the change", isPresented: $saveError) {
             Button("OK", role: .cancel) {}
         }
-        .task { seedDemo() }
+        .task {
+            seedDemo()
+            #if DEBUG
+            if demo, ProcessInfo.processInfo.arguments.contains("--preview-ideas") {
+                tab = .ideas
+            } else if demo, ProcessInfo.processInfo.arguments.contains("--preview-review"), capture == nil {
+                capture = launch(voice: true)
+            }
+            #endif
+        }
     }
 
     private var header: some View {
