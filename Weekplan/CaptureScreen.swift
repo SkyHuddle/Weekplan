@@ -97,17 +97,19 @@ struct CaptureScreen: View {
     }
 
     private var header: some View {
-        HStack {
-            if stage != .review || saved.isEmpty {
-                headerButton("Cancel", alignment: .leading, action: exit)
-            }
-            Spacer()
-            if stage == .listening {
-                headerButton("Type", alignment: .trailing) { showTyping(nil) }
-            }
-            if stage == .review && !saved.isEmpty {
-                headerButton("Done", alignment: .trailing, action: exit)
-                    .font(.body.weight(.semibold))
+        WeekplanGlassGroup(spacing: 10) {
+            HStack {
+                if stage != .review || saved.isEmpty {
+                    headerButton("Cancel", alignment: .leading, action: exit)
+                }
+                Spacer()
+                if stage == .listening {
+                    headerButton("Type", alignment: .trailing) { showTyping(nil) }
+                }
+                if stage == .review && !saved.isEmpty {
+                    headerButton("Done", alignment: .trailing, action: exit)
+                        .font(.body.weight(.semibold))
+                }
             }
         }
         .foregroundStyle(Theme.blue)
@@ -125,8 +127,11 @@ struct CaptureScreen: View {
     private func headerButton(_ title: String, alignment: Alignment, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14)
                 .frame(minWidth: 44, minHeight: 44, alignment: alignment)
-                .contentShape(Rectangle())
+                .contentShape(Capsule())
+                .weekplanGlass(in: Capsule(), fallback: Theme.surface)
         }
     }
 
@@ -192,9 +197,14 @@ struct CaptureScreen: View {
         let stillWave = [0.4, 0.65, 1, 0.65, 0.4]
 
         return VStack(spacing: 16) {
-            Pebble(width: 132, gaze: gaze, openness: 1 - blink * 0.86)
-                .scaleEffect(x: 1 + 0.075 * squash, y: 1 - 0.085 * squash, anchor: .bottom)
-                .rotationEffect(.degrees(-8 + 3 * drift))
+            Pebble(
+                width: 132,
+                gaze: gaze,
+                openness: 1 - blink * 0.86,
+                tension: 0.74 + 0.18 * drift - 0.88 * squash,
+                lean: 0.65 + 0.25 * drift
+            )
+                .rotationEffect(.degrees(-7 + 3 * drift))
                 .offset(y: drop - 5 * drift)
                 .frame(height: 154)
             HStack(spacing: 7) {
@@ -428,9 +438,11 @@ private struct CapturePebbleReaction: View {
 
     var body: some View {
         let resting = !animate || settled
-        Pebble(width: width, expression: resting ? expression : .resting)
-            .rotationEffect(.degrees(resting ? (expression == .reading ? 4 : -7) : -11))
-            .scaleEffect(resting ? 1 : 0.92)
+        let reading = expression == .reading
+        let tension: CGFloat = reading ? (resting ? -0.92 : 0.74) : (resting ? 0 : -0.92)
+        let lean: CGFloat = resting ? (reading ? -0.34 : 0) : (reading ? 0.65 : -0.34)
+        return Pebble(width: width, expression: resting ? expression : .resting, tension: tension, lean: lean)
+            .rotationEffect(.degrees(resting ? (reading ? 4 : -7) : -7))
             .offset(y: resting ? 0 : 4)
             .onAppear {
                 guard animate else { return }

@@ -13,6 +13,7 @@
 		100000000000000000000005 /* CaptureScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000005; };
 		100000000000000000000006 /* SpeechCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000006; };
 		100000000000000000000008 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000008; };
+		100000000000000000000009 /* PebbleMorph.metal in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000009; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -24,6 +25,7 @@
 		200000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechCapture.swift; sourceTree = "<group>"; };
 		200000000000000000000007 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Weekplan.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		200000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		200000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = PebbleMorph.metal; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -37,7 +39,7 @@
 			children = (
 				200000000000000000000001, 200000000000000000000002, 200000000000000000000003,
 				200000000000000000000004, 200000000000000000000005, 200000000000000000000006,
-				200000000000000000000008,
+				200000000000000000000008, 200000000000000000000009,
 			);
 			path = Weekplan;
 			sourceTree = "<group>";
@@ -88,6 +90,7 @@
 			files = (
 				100000000000000000000001, 100000000000000000000002, 100000000000000000000003,
 				100000000000000000000004, 100000000000000000000005, 100000000000000000000006,
+				100000000000000000000009,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
