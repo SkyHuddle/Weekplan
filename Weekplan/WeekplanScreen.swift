@@ -105,8 +105,13 @@ struct WeekplanScreen: View {
                 HistoryScreen(entries: entries, tags: tags, calendar: calendar, initialTag: activeTag?.key,
                               backTitle: tab == .plan ? "Plan" : "Ideas", back: { showingHistory = false },
                               open: { sheet = .edit($0) }, restore: { _ = reopen($0) },
-                              routineHistory: {
-                                  try routineStore.occurrences(from: $0.lowerBound, through: $0.upperBound)
+                              routineHistory: { source in
+                                  switch source {
+                                  case .recorded(let window):
+                                      try routineStore.recordedOccurrences(from: window?.lowerBound, through: window?.upperBound)
+                                  case .projected(let window):
+                                      try routineStore.occurrences(from: window.lowerBound, through: window.upperBound)
+                                  }
                               }, routineRefresh: historyRoutineRefresh,
                               openRoutineOccurrence: { sheet = .routineOccurrence($0) })
             }

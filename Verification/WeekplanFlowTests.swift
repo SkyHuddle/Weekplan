@@ -24,7 +24,7 @@ final class WeekplanFlowTests: XCTestCase {
         let draft = app.buttons["Fix signup"]
         XCTAssertTrue(draft.waitForExistence(timeout: 5))
         draft.tap()
-        let flag = app.buttons["Needs changes"]
+        let flag = app.buttons["Mark Fix signup as needing changes"]
         XCTAssertTrue(flag.waitForExistence(timeout: 5))
         flag.tap()
 
@@ -167,7 +167,7 @@ final class WeekplanFlowTests: XCTestCase {
         if !review.isHittable { app.swipeUp() }
         review.tap()
 
-        let approve = app.buttons["Add routine"]
+        let approve = app.buttons["Add routine Skincare"]
         XCTAssertTrue(approve.waitForExistence(timeout: 8))
         approve.tap()
         app.buttons["Close"].tap()
@@ -200,7 +200,7 @@ final class WeekplanFlowTests: XCTestCase {
         if !review.isHittable { app.swipeUp() }
         review.tap()
 
-        let approve = app.buttons["Add routine"]
+        let approve = app.buttons["Add routine Evening routine"]
         XCTAssertTrue(approve.waitForExistence(timeout: 8))
         approve.tap()
         app.buttons["Close"].tap()

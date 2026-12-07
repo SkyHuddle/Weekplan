@@ -563,6 +563,8 @@ struct CaptureScreen: View {
                                 Button("Undo add") { undoItem(draft.id) }
                                     .foregroundStyle(.white)
                                     .frame(minHeight: 44)
+                                    .accessibilityLabel("Undo adding \(draft.reviewKind.lowercased()) \(draft.title)")
+                                    .accessibilityHint("Removes the saved item and returns its draft to Review.")
                             }
                         }
                     }
@@ -702,7 +704,7 @@ struct CaptureScreen: View {
                     Text(receiptIssue).font(.footnote).foregroundStyle(Theme.muted)
                 }
                 if !failed.isEmpty {
-                    Text("\(saved.count) added · \(failed.count) couldn’t be saved. Retry the affected drafts.")
+                    Text("\(saved.count) added · \(failed.count) couldn’t be saved. Review the affected drafts to try again.")
                         .font(.footnote.weight(.semibold)).foregroundStyle(.white)
                 }
             }
@@ -1404,6 +1406,13 @@ private enum DraftDuplicate {
     case stored, earlierDraft
 }
 
+private extension CaptureDraft {
+    var reviewKind: String {
+        if routine != nil { return "Routine" }
+        return kind == .idea ? "Idea" : "Task"
+    }
+}
+
 private struct DraftReviewRow: View {
     @Binding var draft: CaptureDraft
     let calendar: Calendar
@@ -1436,7 +1445,7 @@ private struct DraftReviewRow: View {
     }
 
     private var title: String { draft.title.isEmpty ? "Untitled draft" : draft.title }
-    private var kind: String { draft.routine != nil ? "Routine" : draft.kind == .idea ? "Idea" : "Task" }
+    private var kind: String { draft.reviewKind }
     private var symbol: String { draft.routine != nil ? "repeat" : draft.kind == .idea ? "lightbulb" : "circle" }
 
     private var summary: Text {
@@ -1464,8 +1473,10 @@ private struct DraftReviewRow: View {
 
     private var accessibilitySummary: Text {
         let tags = draft.tagNames.joined(separator: ", ")
-        if tags.isEmpty { return Text("Draft \(position), \(kind), \(detail)") }
-        return Text("Draft \(position), \(kind), \(detail), tags \(tags)")
+        let context = [tags.isEmpty ? nil : "tags \(tags)", flagged ? "needs changes" : nil,
+                       failed ? "previous save failed" : nil].compactMap { $0 }
+        if context.isEmpty { return Text("Draft \(position), \(kind), \(detail)") }
+        return Text("Draft \(position), \(kind), \(detail), \(context.joined(separator: ", "))")
     }
 
     var body: some View {
@@ -1529,9 +1540,11 @@ private struct DraftReviewRow: View {
         .accessibilityLabel(title)
         .accessibilityValue(accessibilitySummary)
         .accessibilityHint("Edit title, type, timing, or tags")
-        .accessibilityAction(named: Text("Edit tags")) { editTags() }
-        .accessibilityAction(named: Text("Needs changes")) { flag() }
-        .accessibilityAction(named: Text("Discard draft")) { discard() }
+        .accessibilityActions {
+            Button("Edit tags", action: editTags)
+            if !flagged { Button("Needs changes", action: flag) }
+            Button("Discard draft", action: discard)
+        }
         .contextMenu {
             Button("Edit draft") { editing = true }
             Button("Edit tags", action: editTags)
@@ -1545,6 +1558,7 @@ private struct DraftReviewRow: View {
             Button("Fix") { editing = true }
                 .buttonStyle(ReviewSaveButtonStyle(appearance: .quiet))
                 .accessibilityLabel("Fix now \(title)")
+                .accessibilityHint("Opens this draft for editing.")
         } else {
             approveButton
         }
@@ -1611,9 +1625,13 @@ private struct DraftReviewRow: View {
             if flagged {
                 Label("Needs changes", systemImage: "pencil.circle")
                     .font(.footnote.weight(.semibold))
+                    .accessibilityHidden(!editing)
             }
             if failed {
-                Label("Couldn’t save this draft. You can retry.", systemImage: "exclamationmark.circle")
+                Label(draft.canApprove && !flagged
+                      ? "Couldn’t save this draft. You can retry."
+                      : "Couldn’t save this draft. Review it before retrying.", systemImage: "exclamationmark.circle")
+                    .accessibilityHidden(!editing)
             }
             if !changes.isEmpty {
                 Text("Updated: \(changes.joined(separator: ", "))")
@@ -1724,7 +1742,7 @@ private struct DraftReviewRow: View {
         }
         .buttonStyle(ReviewSaveButtonStyle(appearance: prominentApproval ? .filled : .quiet))
         .accessibilityLabel(actionTitle)
-        .accessibilityHint(duplicate == nil ? title : "Adds a separate copy of \(title).")
+        .accessibilityHint(approvalHint)
         .disabled(!draft.canApprove || (flagged && !editing))
     }
 
@@ -1741,6 +1759,8 @@ private struct DraftReviewRow: View {
             }
             .font(.footnote.weight(.semibold))
             .foregroundStyle(Theme.muted)
+            .accessibilityLabel("Mark \(title) as needing changes")
+            .accessibilityHint("Keeps this draft out of batch approval.")
         }
         Menu {
             draftMenuItems
@@ -1772,11 +1792,17 @@ private struct DraftReviewRow: View {
     }
 
     private var actionTitle: String {
-        if failed { return "Retry Add" }
-        if draft.routine != nil { return duplicate == nil ? "Add routine" : "Add another routine" }
-        if draft.kind == .idea { return duplicate == nil ? "Save idea" : "Save another idea" }
-        if let day = plannedWeekday { return duplicate == nil ? "Add task to \(day)" : "Add another task to \(day)" }
-        return duplicate == nil ? "Add task" : "Add another task to Inbox"
+        let verb = draft.kind == .idea ? (failed ? "Retry saving" : "Save") : (failed ? "Retry adding" : "Add")
+        let copy = duplicate == nil ? "" : " another"
+        let label = "\(verb)\(copy) \(kind.lowercased()) \(title)"
+        if draft.routine == nil && draft.kind == .plan { return "\(label) to \(plannedWeekday ?? "Inbox")" }
+        return label
+    }
+
+    private var approvalHint: String {
+        if duplicate != nil { return "Adds a separate copy." }
+        if flagged { return "Adds this draft and clears its Needs changes status." }
+        return ""
     }
 
     private var compactActionTitle: String {

@@ -114,8 +114,18 @@ private func verifyRoutineExamples() throws {
     let destination = try store.occurrences(on: thursday)
     try requireRoutine(destination.count == 3 && destination.contains { $0.id == moving.id && $0.originalDay == wednesday },
                        "A confirmed move preserves the source identity and other destination slots.")
+    try requireRoutine(try store.recordedOccurrences().map(\.id) == [first.id],
+                       "History excludes a move without recorded progress and never projects untouched slots.")
     try store.undo(moved)
     try requireRoutine(try store.occurrences(on: wednesday).count == 2, "Undo Move must restore the source only.")
+
+    let wednesdayAfterUndo = try store.occurrences(on: wednesday)
+    let rescheduled = wednesdayAfterUndo.first { $0.id == moving.id }!
+    let skippedSlot = wednesdayAfterUndo.first { $0.id != moving.id }!
+    _ = try store.skip(skippedSlot, now: wednesday.date(in: calendar)!)
+    _ = try store.move(rescheduled, to: thursday, allowCollision: true, now: wednesday.date(in: calendar)!)
+    let movedSlot = try store.occurrences(on: thursday).first { $0.id == moving.id }!
+    _ = try store.toggle(movedSlot, stepID: edited.steps[0].id, now: thursday.date(in: calendar)!)
 
     _ = try store.pause(routineID, on: friday, resumeOn: sunday, now: thursday.date(in: calendar)!)
     try requireRoutine(try store.occurrences(on: friday).isEmpty && store.occurrences(on: saturday).isEmpty,
@@ -130,6 +140,17 @@ private func verifyRoutineExamples() throws {
     let reloaded = RoutineStore(context: reopenedModel.mainContext, calendar: calendar)
     let old = try reloaded.occurrences(on: monday).first { $0.id == first.id }!
     try requireRoutine(old.completedAt == tuesdayAtNoon && old.spec.title == "Skincare", "Progress and revisions must survive opening a new model container.")
+
+    let outcomes = try reloaded.recordedOccurrences()
+    try requireRoutine(outcomes.count == 3 && Set(outcomes.map(\.id)) == [first.id, skippedSlot.id, movedSlot.id],
+                       "Unbounded History returns exactly the recorded completed, skipped, and partial outcomes after archive and reload.")
+    try requireRoutine(outcomes.first { $0.id == first.id } == old && tags.matches(old.spec.tagKeys, filter: work.key),
+                       "The History result shares its planner identity, historical revision, and inherited tag membership.")
+    let wednesdayHistory = try reloaded.recordedOccurrences(from: wednesday, through: wednesday)
+    let thursdayHistory = try reloaded.recordedOccurrences(from: thursday, through: thursday)
+    try requireRoutine(wednesdayHistory.map(\.id) == [skippedSlot.id] && wednesdayHistory.first?.status(asOf: sunday) == .skipped &&
+                       thursdayHistory.map(\.id) == [movedSlot.id] && thursdayHistory.first?.status(asOf: sunday) == .partial,
+                       "History date bounds use the moved occurrence's scheduled day, and preserve its partial progress.")
 
     let futureStart = monday.adding(days: 9)!
     let futureID = UUID()
@@ -152,7 +173,8 @@ private func verifyRoutineExamples() throws {
     try store.delete(routineID)
     try requireRoutine(try store.definition(routineID) == nil && store.occurrences(on: monday).allSatisfy { $0.routineID != routineID },
                        "Explicit deletion removes the routine, its history, and its exceptions.")
-    print("Routine recurrence, DST, independent slots, versioning, persistence, skip, move, pause, archive and undo examples passed.")
+    try requireRoutine(try store.recordedOccurrences().isEmpty, "Deleted routines no longer appear in unbounded History.")
+    print("Routine recurrence, DST, independent slots, versioning, persistence, skip, move, pause, archive, History, and undo examples passed.")
 }
 
 try await verifyRoutineExamples()
