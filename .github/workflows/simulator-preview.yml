@@ -14,6 +14,7 @@ jobs:
     timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || 25 }}
     env:
       PLAN_ONLY: ${{ contains(github.event.head_commit.message, '[plan only]') }}
+      PLAN_DIAGNOSTIC: ${{ contains(github.event.head_commit.message, '[plan diagnostic]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,7 +81,7 @@ jobs:
           echo "WEEKPLAN_SIMULATOR=$device" >> "$GITHUB_ENV"
 
       - name: Build Weekplan and its simulator tests
-        if: ${{ env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ env.PLAN_DIAGNOSTIC == 'true' || (env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]')) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -90,6 +91,64 @@ jobs:
             OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" build-for-testing -quiet
           plist="$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :UILaunchScreen:UIColorName' "$plist")" = WeekplanBackground
+
+      - name: Diagnose a direct Plan launch on the booted iPhone
+        if: ${{ env.PLAN_DIAGNOSTIC == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          simulator="$WEEKPLAN_SIMULATOR"
+          directory=plan-launch-diagnostic
+          mkdir -p "$directory"
+          xcrun simctl bootstatus "$simulator" -b
+          xcrun simctl install "$simulator" "$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app"
+          xcrun simctl status_bar "$simulator" override --time '9:41' --dataNetwork wifi \
+            --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
+            --batteryState discharging --batteryLevel 100 || true
+          xcrun simctl spawn "$simulator" log stream --style compact --level info \
+            --predicate 'process == "Weekplan" OR eventMessage CONTAINS[c] "app.weekplan.ios"' \
+            > "$directory/ios.log" 2>&1 &
+          log_pid=$!
+          trap 'kill "$log_pid" 2>/dev/null || true' EXIT
+          launch_start=$(date +%s)
+          python3 - "$simulator" <<'PY' | tee "$directory/launch.log"
+          import subprocess
+          import sys
+
+          command = ["xcrun", "simctl", "launch", "--terminate-running-process", sys.argv[1], "app.weekplan.ios", "--demo"]
+          try:
+              result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=25, text=True)
+              print(result.stdout, end="")
+              print(f"simctl launch exit status: {result.returncode}")
+          except subprocess.TimeoutExpired as error:
+              print((error.stdout or b"").decode(errors="replace"), end="")
+              print("simctl launch exceeded 25 seconds")
+          PY
+          app_pid=$(awk '/^app[.]weekplan[.]ios: [0-9]+$/ {print $2; exit}' "$directory/launch.log")
+          for seconds in 2 10 25 55 90; do
+            remaining=$((launch_start + seconds - $(date +%s)))
+            if (( remaining > 0 )); then sleep "$remaining"; fi
+            xcrun simctl io "$simulator" screenshot "$directory/plan-at-${seconds}s.png" || true
+            if [[ "$seconds" == 10 || "$seconds" == 55 ]]; then
+              if [[ -z "$app_pid" ]]; then
+                app_pid=$(pgrep -n -x Weekplan || true)
+              fi
+              if [[ -n "$app_pid" ]]; then
+                ps -p "$app_pid" -o pid,stat,etime,%cpu,comm > "$directory/process-at-${seconds}s.txt" || true
+                /usr/bin/sample "$app_pid" 5 1 -file "$directory/stack-at-${seconds}s.txt" \
+                  > "$directory/sample-at-${seconds}s.log" 2>&1 || true
+              fi
+            fi
+          done
+
+      - name: Upload Plan launch diagnostics
+        if: ${{ always() && env.PLAN_DIAGNOSTIC == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekplan-plan-launch-diagnostic
+          path: plan-launch-diagnostic/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Capture the redesigned screens
         if: ${{ env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
@@ -182,7 +241,7 @@ jobs:
 
       - name: Run iPhone interaction checks
         env:
-          TEST_ACTION: ${{ (env.PLAN_ONLY == 'true' || contains(github.event.head_commit.message, '[test only]')) && 'test' || 'test-without-building' }}
+          TEST_ACTION: ${{ env.PLAN_DIAGNOSTIC == 'true' && 'test-without-building' || ((env.PLAN_ONLY == 'true' || contains(github.event.head_commit.message, '[test only]')) && 'test' || 'test-without-building') }}
         shell: bash
         run: |
           set -euo pipefail
