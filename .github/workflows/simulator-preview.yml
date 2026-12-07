@@ -220,3 +220,13 @@ jobs:
           path: screenshots/
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Verify review and History on the iPhone simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl terminate "$WEEKPLAN_SIMULATOR" app.weekplan.ios || true
+          xcodebuild -project Weekplan.xcodeproj -scheme Weekplan -configuration Debug \
+            -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
+            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES \
+            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" test -quiet
