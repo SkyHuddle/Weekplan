@@ -208,7 +208,8 @@ struct WeekplanScreen: View {
                     filter = try? store.index().resolve("Huddle")?.key
                 }
             } else if arguments.contains("--preview-history"), sheet == nil {
-                if let item = entries.first(where: { $0.title == "Pick up groceries" }) {
+                if let saved = try? context.fetch(FetchDescriptor<Entry>()),
+                   let item = saved.first(where: { $0.title == "Pick up groceries" }) {
                     _ = markDone(item)
                 }
                 sheet = .history
@@ -934,20 +935,9 @@ struct WeekplanScreen: View {
     }
 
     private func insertNextOccurrence(after entry: Entry) {
-        guard entry.kind == .plan, entry.nextOccurrenceKey == nil,
-              let rawRule = entry.repeatRule, let rule = TaskRepeatRule(rawValue: rawRule),
-              let day = entry.plannedDay, let nextDay = rule.nextDay(after: day, calendar: calendar)
-        else { return }
-
-        let series = entry.seriesKey ?? UUID()
-        let next = Entry(entry.title, day: nextDay, minutes: entry.minutes, note: entry.note,
-                         category: entry.category, sourceIdea: entry.sourceIdea)
-        next.repeatRule = rule.rawValue
-        next.seriesKey = series
-        next.updateTags(entry.tagKeys)
-        entry.seriesKey = series
-        entry.nextOccurrenceKey = next.key
-        context.insert(next)
+        if let next = TaskRepeatRule.successor(after: entry, calendar: calendar) {
+            context.insert(next)
+        }
     }
 
     private func undoLastAction() {

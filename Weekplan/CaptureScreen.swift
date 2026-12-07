@@ -544,7 +544,7 @@ struct CaptureScreen: View {
             DraftReviewRow(
                 draft: $drafts[index], calendar: launch.parser.calendar,
                 saved: false, duplicate: duplicate(for: draft), timedEntries: savedEntries,
-                flagged: flagged, failed: failed.contains(draft.id),
+                position: index + 1, flagged: flagged, failed: failed.contains(draft.id),
                 changes: changedFields[draft.id] ?? [], initialEdit: draft.id == startEditingID,
                 editTags: { openTagEditor(.draft(index), names: drafts[index].tagNames) },
                 flag: { flagDraft(draft.id) }, clearFlag: { clearFlag(draft.id) },
@@ -605,6 +605,8 @@ struct CaptureScreen: View {
             }
             if launch.mode == .demo && purpose == .initial {
                 showReview(results)
+            } else if purpose == .initial, OrganizationCommand.parse(transcript) != nil {
+                showTyping("Check the instruction, then tap Apply.")
             } else {
                 submit()
             }
@@ -1069,6 +1071,7 @@ private struct DraftReviewRow: View {
     let saved: Bool
     let duplicate: Bool
     let timedEntries: [Entry]
+    let position: Int
     let flagged: Bool
     let failed: Bool
     let changes: [String]
@@ -1097,7 +1100,7 @@ private struct DraftReviewRow: View {
                 Button {
                     editing = true
                 } label: {
-                    Text(draft.kind == .plan ? "TASK" : "IDEA")
+                    Text("\(position) · \(draft.kind == .plan ? "TASK" : "IDEA")")
                         .font(.caption2.weight(.bold))
                         .tracking(1.4)
                         .foregroundStyle(Theme.time)

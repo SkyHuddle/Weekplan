@@ -127,3 +127,10 @@ precondition(roundTrip.id == deadlineDraft.id && roundTrip.day == deadlineDraft.
 let previous = try JSONDecoder().decode(CaptureDraft.self, from: Data(#"{"kind":"Plan","title":"A task"}"#.utf8))
 precondition(previous.tagNames.isEmpty && previous.category == .projects && previous.deadline == nil && !previous.ambiguousTime)
 print("Natural-language tagging and draft correction examples passed.")
+
+let large = (1...20).map { index in
+    index.isMultiple(of: 2) ? "An idea for Bruut: Program \(index)" : "For Huddle, review page \(index)"
+}.joined(separator: ". ")
+let longDrafts = parser.drafts(from: large)
+precondition(longDrafts.count == 20 && longDrafts.filter { $0.kind == .idea }.count == 10)
+print("Twenty mixed items retain their individual kinds and scope.")

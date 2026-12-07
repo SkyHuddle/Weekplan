@@ -18,6 +18,7 @@
 		100000000000000000000011 /* TagViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000011; };
 		100000000000000000000012 /* ReviewSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000012; };
 		100000000000000000000013 /* HistoryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000013; };
+		100000000000000000000014 /* Recurrence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000014; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -34,6 +35,7 @@
 		200000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagViews.swift; sourceTree = "<group>"; };
 		200000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewSession.swift; sourceTree = "<group>"; };
 		200000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryScreen.swift; sourceTree = "<group>"; };
+		200000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Recurrence.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -48,6 +50,7 @@
 				200000000000000000000001, 200000000000000000000002, 200000000000000000000003,
 				200000000000000000000004, 200000000000000000000005, 200000000000000000000006,
 				200000000000000000000008, 200000000000000000000009,
+				200000000000000000000014,
 				200000000000000000000013,
 				200000000000000000000012,
 				200000000000000000000011,
@@ -103,6 +106,7 @@
 				100000000000000000000001, 100000000000000000000002, 100000000000000000000003,
 				100000000000000000000004, 100000000000000000000005, 100000000000000000000006,
 				100000000000000000000009,
+				100000000000000000000014,
 				100000000000000000000013,
 				100000000000000000000012,
 				100000000000000000000011,

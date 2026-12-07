@@ -73,7 +73,9 @@ jobs:
             echo 'import SwiftData'
             cat Weekplan/Planning.swift
             sed -n '/^@Model/,/^@main/{ /^@main/!p; }' Weekplan/WeekplanApp.swift
-            cat Weekplan/TagStore.swift Weekplan/ReviewSession.swift Verification/ReviewSessionExamples.swift
+            cat Weekplan/TagStore.swift Weekplan/ReviewSession.swift Weekplan/Recurrence.swift
+            sed '/^enum EntryFeedback/,$d' Weekplan/HistoryScreen.swift | sed '1d'
+            cat Verification/ReviewSessionExamples.swift
           } > "$RUNNER_TEMP/verify-review.swift"
           swift "$RUNNER_TEMP/verify-review.swift"
 

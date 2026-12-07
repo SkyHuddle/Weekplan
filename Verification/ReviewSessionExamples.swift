@@ -50,6 +50,30 @@ func verifyReview() throws {
     let finalTags = try store.index().tags
     precondition(Set(final.map(\.key)) == [first.id, third.id])
     precondition(finalTags.map(\.name) == ["Huddle"])
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+    let planned = calendar.date(from: DateComponents(year: 2027, month: 3, day: 13))!
+    let recurrence = Entry("Submit report", day: planned, minutes: 540)
+    recurrence.repeatRule = TaskRepeatRule.weekly.rawValue
+    recurrence.deadline = planned
+    recurrence.tagKeys = finalTags.map(\.key)
+    context.insert(recurrence)
+    let original = EntryLifecycle(recurrence)
+    EntryLifecycle(completed: true, completedAt: .now).apply(to: recurrence)
+    let successor = TaskRepeatRule.successor(after: recurrence, calendar: calendar)!
+    context.insert(successor)
+    try context.save()
+    precondition(successor.plannedDay == calendar.date(byAdding: .day, value: 7, to: planned))
+    precondition(successor.minutes == 540 && successor.deadline == nil)
+    precondition(successor.tagKeys == recurrence.tagKeys && successor.seriesKey == recurrence.seriesKey)
+    original.apply(to: recurrence)
+    try context.save()
+    precondition(EntryLifecycle(recurrence).isActive && EntryLifecycle(successor).isActive)
+    precondition(TaskRepeatRule.successor(after: recurrence, calendar: calendar) == nil)
+    let archived = Entry("Keep the idea", kind: .idea)
+    EntryLifecycle(archivedAt: .now).apply(to: archived)
+    precondition(!EntryLifecycle(archived).isActive && !EntryLifecycle(archived).isComplete)
+    print("Recurring successor, reopen, and archive state examples passed.")
     print("Persisted review, provisional tags, partial and batch approval, safe retry, and Undo Add passed.")
 }
 
