@@ -42,7 +42,6 @@ struct WeekplanScreen: View {
     @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 32
     @ScaledMetric(relativeTo: .body) private var dateNumberSize: CGFloat = 18
     @ScaledMetric(relativeTo: .body) private var taskTitleSize: CGFloat = 17
-    @Namespace private var dockSelection
     @Query(sort: \Entry.created) private var entries: [Entry]
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
     @Query(sort: \ReviewSession.changedAt, order: .reverse) private var sessions: [ReviewSession]
@@ -1254,7 +1253,7 @@ struct WeekplanScreen: View {
 
     private var dockControls: some View {
         HStack(spacing: dynamicTypeSize.isAccessibilitySize ? 4 : 8) {
-            tabButton(.plan, title: "Plan", icon: "calendar")
+            tabButton(.plan, title: "Plan", icon: "calendar", selectedIcon: "calendar.circle.fill")
             Button {
                 earlierTimeProposal = nil
                 capture = launch(voice: true)
@@ -1274,13 +1273,13 @@ struct WeekplanScreen: View {
             }
             .accessibilityLabel("Start voice capture")
             .accessibilityHint("You can switch to typing in capture")
-            tabButton(.ideas, title: "Ideas", icon: "lightbulb")
+            tabButton(.ideas, title: "Ideas", icon: "lightbulb", selectedIcon: "lightbulb.fill")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
     }
 
-    private func tabButton(_ target: Tab, title: String, icon: String) -> some View {
+    private func tabButton(_ target: Tab, title: String, icon: String, selectedIcon: String) -> some View {
         let isSelected = tab == target && !showingHistory
         return Button {
             let returningFromHistory = showingHistory
@@ -1291,23 +1290,12 @@ struct WeekplanScreen: View {
             if !returningFromHistory || switchingTab { scrollReset += 1 }
         } label: {
             VStack(spacing: 3) {
-                Image(systemName: icon)
+                Image(systemName: isSelected ? selectedIcon : icon)
                     .font(.body.weight(.medium))
-                Text(title).font(.caption.weight(isSelected ? .semibold : .medium))
+                Text(title).font(.caption.weight(isSelected ? .bold : .medium))
             }
             .foregroundStyle(isSelected ? .white : Theme.muted)
-            .padding(.bottom, 5)
             .frame(minWidth: 44, maxWidth: .infinity, minHeight: 54)
-            .overlay(alignment: .bottom) {
-                if isSelected {
-                    Capsule()
-                        .fill(contrast == .increased ? .white : dayPanelAccent)
-                        .frame(width: 16, height: 2)
-                        .matchedGeometryEffect(id: "dock-selection", in: dockSelection)
-                        .padding(.bottom, 4)
-                        .accessibilityHidden(true)
-                }
-            }
             .contentShape(Rectangle())
         }
         .accessibilityLabel(title)
