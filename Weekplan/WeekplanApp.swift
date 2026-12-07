@@ -247,6 +247,17 @@ struct WeekplanGlassGroup<Content: View>: View {
 }
 
 extension View {
+    func weekplanSuccessEdge(at date: Date?, radius: CGFloat) -> some View {
+        overlay {
+            if let date {
+                WeekplanSuccessEdge(start: date, radius: radius)
+                    .id(date)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
     func weekplanGlass<S: Shape>(
         in shape: S,
         interactive: Bool = true,
@@ -254,6 +265,47 @@ extension View {
         tint: Color? = nil
     ) -> some View {
         modifier(WeekplanGlassEffect(shape: shape, interactive: interactive, fallback: fallback, tint: tint))
+    }
+}
+
+private struct WeekplanSuccessEdge: View {
+    let start: Date
+    let radius: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private let duration = 0.64
+    private var quiet: Bool { reduceMotion || reduceTransparency || contrast == .increased }
+
+    var body: some View {
+        // Absolute dates prevent a pulse from replaying when Review scrolls back into view.
+        let frames = quiet ? 1 : 20
+        let dates = (0...frames).map { start.addingTimeInterval(duration * Double($0) / Double(frames)) }
+        TimelineView(.explicit(dates)) { frame in
+            let progress = max(0, frame.date.timeIntervalSince(start) / duration)
+            if progress < 0.999 {
+                let edge = RoundedRectangle(cornerRadius: radius, style: .continuous)
+                if quiet {
+                    edge.strokeBorder(Color(white: 0.67), lineWidth: 1)
+                } else {
+                    let light = LinearGradient(colors: [Color(red: 0.26, green: 0.50, blue: 0.96),
+                                                        Color(red: 0.57, green: 0.56, blue: 1),
+                                                        Color(red: 0.19, green: 0.35, blue: 0.68)],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                    let bloom = sin(.pi * min(1, progress / 0.65))
+                    let rim = min(1, progress / 0.28) * min(1, (1 - progress) / 0.58)
+                    ZStack {
+                        // The light first gathers at the lower edge, then resolves into a thin rim.
+                        edge.fill(.linearGradient(colors: [.clear, .blue.opacity(0.23 * bloom)],
+                                                  startPoint: UnitPoint(x: 0.5, y: 0.78), endPoint: .bottom))
+                        edge.strokeBorder(light, lineWidth: 5).blur(radius: 2.5).opacity(0.34 * rim)
+                        edge.strokeBorder(light, lineWidth: 1).opacity(0.86 * rim)
+                    }
+                    .clipShape(edge)
+                }
+            }
+        }
     }
 }
 

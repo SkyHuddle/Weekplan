@@ -17,6 +17,7 @@ final class WeekplanFlowTests: XCTestCase {
         let dock = app.buttons["Start voice capture"]
         let header = app.descendants(matching: .any)["plan.openDay.header"].firstMatch
         let weekRange = app.buttons["plan.weekRange"]
+        let returnToday = app.buttons["plan.returnToday"]
         let dateRail = app.descendants(matching: .any)["plan.dateRail"].firstMatch
         let title = app.descendants(matching: .any)["plan.openDay.title"].firstMatch
         let progress = app.descendants(matching: .any)["plan.openDay.progress"].firstMatch
@@ -28,6 +29,7 @@ final class WeekplanFlowTests: XCTestCase {
             XCTAssertTrue(app.buttons["plan.date.\(weekday)"].isHittable)
         }
         XCTAssertTrue(sunday.isSelected)
+        XCTAssertFalse(returnToday.exists)
         XCTAssertEqual(title.label.lowercased(), "sunday")
         XCTAssertEqual(progress.label, "Task progress")
         XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
@@ -44,6 +46,7 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertNotEqual(weekRange.label, currentWeek)
         XCTAssertTrue(sunday.isSelected)
         XCTAssertFalse(sunday.label.hasPrefix("Today,"))
+        XCTAssertTrue(returnToday.isHittable)
         left.press(forDuration: 0.1, thenDragTo: right)
         XCTAssertTrue(groceries.waitForExistence(timeout: 8))
         XCTAssertEqual(weekRange.label, currentWeek)
@@ -72,9 +75,11 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertFalse(progress.exists)
         XCTAssertEqual(emptyDay.label, "No tasks scheduled.")
 
-        sunday.tap()
+        XCTAssertTrue(returnToday.isHittable)
+        returnToday.tap()
         XCTAssertTrue(groceries.waitForExistence(timeout: 8))
         XCTAssertTrue(sunday.isSelected)
+        XCTAssertFalse(returnToday.exists)
         XCTAssertEqual(title.label.lowercased(), "sunday")
 
         app.buttons["Pick up groceries"].tap()
@@ -296,12 +301,26 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertEqual(progress.value as? String, "0 of 10 tasks completed")
         XCTAssertEqual(routine.value as? String, "2 of 4 steps")
         attachPlan(app, named: "Blue Hour - Busy day")
+        let morningGroup = app.buttons["plan.agenda.group.morning"]
+        let morningTask = app.buttons["Mark Review the homepage done"]
+        XCTAssertEqual(app.buttons.matching(identifier: "plan.agenda.group.morning").count, 1)
+        morningGroup.tap()
+        XCTAssertFalse(morningTask.exists)
+        XCTAssertTrue((morningGroup.value as? String)?.contains("3") == true)
+        XCTAssertTrue(app.buttons["Mark School pickup done"].exists)
+        XCTAssertEqual(progress.value as? String, "0 of 10 tasks completed")
+        morningGroup.tap()
+        XCTAssertTrue(morningTask.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "Mark Review the homepage done").count, 1)
+        morningGroup.tap()
+
 
         app.buttons["plan.date.3"].tap()
         XCTAssertTrue(app.buttons["Mark Review the new logo done"].waitForExistence(timeout: 5))
         XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
         XCTAssertEqual(routine.value as? String, "0 of 4 steps")
         attachPlan(app, named: "Blue Hour - Light day")
+        XCTAssertFalse(app.buttons["plan.agenda.group.scheduled"].exists)
 
         app.buttons["plan.date.2"].tap()
         XCTAssertTrue(app.buttons["Mark Review the homepage done"].waitForExistence(timeout: 5))

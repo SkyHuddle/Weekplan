@@ -64,7 +64,7 @@ struct CaptureScreen: View {
     @State private var changedFields: [UUID: [String]] = [:]
     @State private var approvalUndo: [UUID: EntrySnapshot] = [:]
     @State private var routineApprovalUndo: [UUID: UUID] = [:]
-    @State private var approvalPulse = 0
+    @State private var approvedAt: Date?
     @State private var fixesOnly = false
     @State private var addedExpanded = false
     @State private var transcriptExpanded = false
@@ -199,7 +199,7 @@ struct CaptureScreen: View {
         .preferredColorScheme(.dark)
         .buttonStyle(.plain)
         .tint(.white)
-        .sensoryFeedback(.selection, trigger: approvalPulse)
+        .sensoryFeedback(.selection, trigger: approvedAt)
         .task(id: stage) { await runStage() }
         .task(id: finalizingSpeech) {
             guard finalizingSpeech,
@@ -556,7 +556,7 @@ struct CaptureScreen: View {
                 .frame(minHeight: 44)
             }
             if !saved.isEmpty {
-                DisclosureGroup("Added · \(saved.count)", isExpanded: $addedExpanded) {
+                DisclosureGroup(isExpanded: $addedExpanded) {
                     ForEach(drafts.filter { saved.contains($0.id) }) { draft in
                         HStack(spacing: 12) {
                             if draft.routine != nil {
@@ -582,6 +582,11 @@ struct CaptureScreen: View {
                             }
                         }
                     }
+                } label: {
+                    Text("Added · \(saved.count)")
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .weekplanSuccessEdge(at: approvedAt, radius: 10)
                 }
                 .font(.subheadline)
                 .tint(.white)
@@ -1073,8 +1078,10 @@ struct CaptureScreen: View {
                                         calendar: parser.calendar,
                                         routineNow: ProcessInfo.processInfo.arguments.contains("--demo") ? parser.today : .now)
             receipt = result
-            approvalPulse += 1
             if let result = result.committedReview {
+                if eligible.contains(where: { result.approved.contains($0.id) && !saved.contains($0.id) }) {
+                    approvedAt = .now
+                }
                 saved = result.approved
                 failed = result.failed
                 flagged = result.flagged

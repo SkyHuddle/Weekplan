@@ -48,6 +48,12 @@ struct EntryFeedbackBar: View {
     let undo: () -> Void
     let dismiss: () -> Void
 
+    private var completedAt: Date? {
+        guard case let .lifecycle(_, before, after, _) = feedback,
+              !before.isComplete, after.isComplete else { return nil }
+        return after.completedAt
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             Text(feedback.message)
@@ -74,6 +80,7 @@ struct EntryFeedbackBar: View {
         .padding(.leading, 20)
         .background(Theme.surface)
         .buttonStyle(.plain)
+        .weekplanSuccessEdge(at: completedAt, radius: 14)
     }
 }
 

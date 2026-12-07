@@ -9,7 +9,7 @@ Weekplan opens one day at a time. The weekly date rail selects one daily agenda.
 | Page | Neutral charcoal `#101010` from the system launch screen through Plan, Review, and History. Keep contained reading surfaces graphite. |
 | Contained content | Graphite surface `#1C1C1C` for a transcript, an expanded checklist, an inline proposal, or a selected control. |
 | Reading | White titles, neutral white supporting text, and light dividers. Times stay distinct through placement, weight, and tabular figures. Keep conflict explanations and recovery text legible at reading size. |
-| Accent | Reserve blue for the open day’s cap, the selected date, navigation accents, and Pebble. Give the selected date a filled surface and mark the actual current day separately. Pair state cues with a recognizable shape, a label, or both. |
+| Accent | Reserve blue for the open day’s cap, the selected date, navigation accents, and Pebble. Give the selected date a filled surface, today a short line, and unselected days with scheduled tasks a dot. Offer a Today shortcut while browsing another date. Pair state cues with a recognizable shape, a label, or both. |
 | Approval | One solid light action per decision. A batch approval can lead while the draft row actions remain available. If a row is the only way to approve, give its action visible emphasis. |
 | Recording and destruction | Use a red indicator with an explicit recording label, and give destructive actions recognizable red icon or platform treatment. Stop ends a recording. Delete removes a task. |
 | Liquid Glass | Use native glass for navigation, grouped utility controls, and key selections on supported systems. Keep reading rows and their content panels opaque. Use solid charcoal for navigation and deep blue for the day header on older iOS and with Reduce Transparency or Increase Contrast. |
@@ -18,7 +18,7 @@ Weekplan opens one day at a time. The weekly date rail selects one daily agenda.
 
 Use system type, a shared title and metadata scale, and tabular numbers for clocks and counts. Give task rows, disclosures, and buttons at least 44 points of touch space. At accessibility text sizes, let a secondary control stack below the title if needed. A narrow date rail can scroll horizontally to keep its seven controls usable.
 
-- **Plan.** Set the prominent weekday and date together in the blue cap. Keep the surrounding agenda matte, with one title column, trailing tabular times and subdued tag dots. Tap the rail to select a day, swipe the rail to change weeks, or swipe the day header to move one day. The range menu supplies tap alternatives. Keep row-level swipes independent.
+- **Plan.** Set the prominent weekday and date together in the blue cap. Keep the surrounding agenda matte, with one title column, trailing tabular times and subdued tag dots. Tap the rail to select a day, swipe the rail to change weeks, or swipe the day header to move one day. The range menu supplies tap alternatives. Keep row-level swipes independent. On busy days, allow time groups to fold within the same continuous agenda. Keep light days open.
 - **Priorities.** Mark up to three explicitly chosen tasks with a small inline star. Retain each task’s position and show it once. Progress in the day cap counts the tasks matching the current date and filter. Routine progress has its own label.
 - **Adding.** Add a task opens the manual editor with the chosen date and filter. Saving there is explicit approval. The separate dock Pebble opens voice or typed capture and its draft review.
 - **Inbox.** Unscheduled active tasks share Plan’s row actions and tag filters. Plan, Ideas and Inbox are peer destinations inside one floating glass capsule. Use a filled tab selection, visible labels and a separate bare Pebble.
@@ -30,8 +30,16 @@ Use system type, a shared title and metadata scale, and tabular numbers for cloc
 
 ## Capture states
 
-Use one Pebble per visible screen where it has a role. Plan, Ideas, and History use a text-only Weekplan header and place Pebble in the dock. Voice Capture uses the large, animated Pebble. Keep the transcript and footer in predictable positions from Listening through Ready. The eyes and status text communicate state without the motion. Give the resting dock Pebble a slow breathing movement and pause it while obscured or inactive. Stop ends listening and leads to a text-focused Review. Respect Reduce Motion throughout.
+Use one Pebble per visible screen where it has a role. Plan, Ideas, and History use a text-only Weekplan header and place Pebble in the dock. Voice Capture uses the large, animated Pebble. Keep the transcript and footer in predictable positions from Listening through Ready. The eyes and status text communicate state without the motion. Give the resting dock Pebble a slow breathing movement and pause it while obscured or inactive. Stop ends listening and leads to a text-focused Review. After a successful approval or completion, a brief cobalt and violet light gathers at the lower edge of its feedback and settles into the rim. Keep the text clear and use a static edge for Reduce Motion, Reduce Transparency, and increased contrast.
 
 ## Verification
 
 Compare the normal sample, a day with 24 routines, a mixed Review, and a duplicate-only Review. Record cold launch and capture. Check the inline proposal through Keep, Move, and Undo. Check two steps of one routine and undo the last. Repeat critical interactions at accessibility text sizes, with VoiceOver and Reduce Motion, and on a device using the graphite fallback before treating those cases as verified.
+
+
+## Blue Hour references
+
+- [Jaimin’s app boards](https://x.com/jaimintf/status/2128853457595683170) and [Adi’s composition studies](https://x.com/0xaditin/status/2128522934180512219) informed the date rail and the continuous boundary between the blue header and graphite agenda.
+- [Yousr’s Mobile Calendar, shared by Collect UI](https://x.com/collectui/status/2128791431863279731), informed the separate date tiles and contextual Today control.
+- [Jibon’s transfer animation](https://x.com/jibonuix07/status/2129916750653530606) informed the brief edge light on successful changes.
+- [Karthik’s DailyLoop study](https://x.com/karthik_designs/status/2004934042701930651) informed the shared checkbox column and quiet, collapsible time groups on busy days.

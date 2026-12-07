@@ -50,6 +50,7 @@ struct WeekplanScreen: View {
     @AppStorage("weekStartsOn") private var firstWeekday = 2
     @State private var tab: Tab = .plan
     @Namespace private var dockSelection
+    @Namespace private var railSelection
     @State private var showingHistory = false
     @State private var historyRoutineRefresh = 0
     @State private var filter: UUID?
@@ -509,8 +510,38 @@ struct WeekplanScreen: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
 
-            if tab == .plan { weekRange }
+            if tab == .plan {
+                if calendar.isDate(openDay, inSameDayAs: today) {
+                    weekRange
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            weekRange.fixedSize(horizontal: true, vertical: false)
+                            todayShortcut.fixedSize(horizontal: true, vertical: false)
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            weekRange
+                            todayShortcut
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    private var todayShortcut: some View {
+        Button { select(today) } label: {
+            Text("Today")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .background(Color(white: 0.17), in: Capsule())
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Return to today")
+        .accessibilityIdentifier("plan.returnToday")
     }
 
     private var headerActions: some View {
@@ -522,14 +553,14 @@ struct WeekplanScreen: View {
 
     private var dateStrip: some View {
         ViewThatFits(in: .horizontal) {
-            railSurface { dateCells.simultaneousGesture(weekPagingGesture) }
+            railSurface { dateCells(selectionID: "inset").simultaneousGesture(weekPagingGesture) }
                 .padding(.horizontal, planStackInset)
-            railSurface { dateCells.simultaneousGesture(weekPagingGesture) }
+            railSurface { dateCells(selectionID: "compact").simultaneousGesture(weekPagingGesture) }
                 .padding(.horizontal, 3)
             railSurface {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal) {
-                        dateCells.fixedSize(horizontal: true, vertical: false)
+                        dateCells(selectionID: "scrolling").fixedSize(horizontal: true, vertical: false)
                     }
                     .scrollIndicators(.hidden)
                     .onChange(of: openDay, initial: true) {
@@ -678,7 +709,7 @@ struct WeekplanScreen: View {
         }
     }
 
-    private var dateCells: some View {
+    private func dateCells(selectionID: String) -> some View {
         let schedule = weekSchedule
         return HStack(spacing: 0) {
             ForEach(week.days, id: \.self) { day in
@@ -687,7 +718,8 @@ struct WeekplanScreen: View {
                 let taskCount = schedule[day]?.visible.count ?? 0
                 let spokenDate = day.formatted(date: .complete, time: .omitted)
                 Button { select(day) } label: {
-                    dateLabel(day, selected: isSelected, isToday: isToday, hasTasks: taskCount > 0)
+                    dateLabel(day, selected: isSelected, isToday: isToday, hasTasks: taskCount > 0,
+                              selectionID: selectionID)
                 }
                 .accessibilityLabel(isToday ? "Today, \(spokenDate)" : spokenDate)
                 .accessibilityValue(taskCount == 1 ? "1 scheduled task" : "\(taskCount) scheduled tasks")
@@ -698,7 +730,8 @@ struct WeekplanScreen: View {
         }
     }
 
-    private func dateLabel(_ day: Date, selected: Bool, isToday: Bool, hasTasks: Bool) -> some View {
+    private func dateLabel(_ day: Date, selected: Bool, isToday: Bool, hasTasks: Bool,
+                           selectionID: String) -> some View {
         VStack(spacing: 1) {
             Text(day.formatted(.dateTime.weekday(.abbreviated)).uppercased())
                 .font(.caption2.weight(.semibold))
@@ -714,21 +747,24 @@ struct WeekplanScreen: View {
         .padding(.bottom, 6)
         .frame(minWidth: 44, maxWidth: .infinity, minHeight: 48)
         .background {
-            if selected {
-                let shape = RoundedRectangle(cornerRadius: 14)
-                shape.fill(selectedDateSurface)
-                    .overlay {
-                        shape.strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.10))
-                    }
-                    .accessibilityHidden(true)
+            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            ZStack {
+                shape.fill(.white.opacity(0.04))
+                if selected {
+                    shape.fill(selectedDateSurface)
+                        .overlay { shape.strokeBorder(.white.opacity(contrast == .increased ? 0.6 : 0.16)) }
+                        .matchedGeometryEffect(id: selectionID, in: railSelection)
+                }
             }
+            .padding(.horizontal, 2)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .overlay(alignment: .bottom) {
-            HStack(spacing: 4) {
+            Group {
                 if isToday {
-                    Circle().fill(.white).frame(width: 3, height: 3)
-                }
-                if hasTasks, !selected {
+                    Capsule().fill(.white).frame(width: 12, height: 2)
+                } else if hasTasks, !selected {
                     Circle().fill(.white.opacity(0.48)).frame(width: 3, height: 3)
                 }
             }
@@ -756,6 +792,7 @@ struct WeekplanScreen: View {
 
     private struct AgendaDay {
         var visible: [Entry] = []
+        var totalCount = 0
         var timedCount = 0
     }
 
@@ -774,6 +811,7 @@ struct WeekplanScreen: View {
             guard let date = entry.plannedDay else { continue }
             let day = calendar.startOfDay(for: date)
             guard days.contains(day) else { continue }
+            schedule[day, default: AgendaDay()].totalCount += 1
             if entry.minutes != nil { schedule[day, default: AgendaDay()].timedCount += 1 }
             if tagIndex.matches(entry.tagKeys, filter: tag) {
                 schedule[day, default: AgendaDay()].visible.append(entry)
@@ -791,7 +829,7 @@ struct WeekplanScreen: View {
                 openDayHeader(for: date, completed: completed, total: planned.count)
             } agenda: { date in
                 let day = schedule[date, default: AgendaDay()]
-                openDayBody(for: date, planned: day.visible, detailedGroups: day.timedCount >= 5)
+                openDayBody(for: date, day: day)
             }
             .padding(.horizontal, planStackInset)
             .padding(.top, 8)
@@ -800,12 +838,13 @@ struct WeekplanScreen: View {
         }
     }
 
-    private func openDayBody(for date: Date, planned: [Entry], detailedGroups: Bool) -> some View {
-        let tasks = planned.filter { EntryLifecycle($0).isActive }
+    private func openDayBody(for date: Date, day: AgendaDay) -> some View {
+        let busy = day.totalCount >= 8
+        let tasks = day.visible.filter { EntryLifecycle($0).isActive }
             .sorted { ($0.minutes ?? 1440, $0.created) < ($1.minutes ?? 1440, $1.created) }
         let grouped = Dictionary(grouping: tasks) { entry in
             guard let minutes = entry.minutes else { return "Anytime" }
-            if !detailedGroups { return "Scheduled" }
+            if day.timedCount < 5 { return "Scheduled" }
             if minutes < 12 * 60 { return "Morning" }
             if minutes < 17 * 60 { return "Afternoon" }
             return "Evening"
@@ -818,34 +857,28 @@ struct WeekplanScreen: View {
             }
             .padding(.horizontal, dayPanelInset)
 
-            ForEach(["Scheduled", "Morning", "Afternoon", "Evening", "Anytime"], id: \.self) { label in
-                if let items = grouped[label] {
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(alignment: .firstTextBaseline, spacing: 7) {
-                            Text(label).font(.footnote.weight(.semibold))
-                            Text(items.count, format: .number)
-                                .font(.caption.monospacedDigit())
-                        }
-                        .foregroundStyle(.white.opacity(0.77))
-                        .padding(.leading, dayPanelInset)
-                        .padding(.top, 10)
-                        .padding(.bottom, 3)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(.isHeader)
-                        ForEach(items, id: \.key) { entry in
-                            if entry.key != items.first?.key {
-                                Line().padding(.leading, leadingColumnWidth)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(["Scheduled", "Morning", "Afternoon", "Evening", "Anytime"], id: \.self) { label in
+                    if let items = grouped[label] {
+                        AgendaSection(label: label, itemIDs: items.map(\.key), collapsible: busy,
+                                      showsHeading: busy || grouped.count > 1 || tasks.count > 3,
+                                      titleInset: leadingColumnWidth, panelInset: dayPanelInset) {
+                            ForEach(items, id: \.key) { entry in
+                                if entry.key != items.first?.key {
+                                    Line().padding(.leading, leadingColumnWidth)
+                                }
+                                taskRow(entry)
+                                    .transition(.opacity)
                             }
-                            taskRow(entry)
-                                .transition(.opacity)
                         }
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: completionPulse)
+                        .padding(.trailing, dayPanelInset)
                     }
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: completionPulse)
-                    .padding(.trailing, dayPanelInset)
                 }
             }
+            .id(AgendaScope(day: date, tag: activeTag?.key))
             if tasks.isEmpty {
-                Text(emptyScheduleMessage(hasPlannedTasks: !planned.isEmpty))
+                Text(emptyScheduleMessage(hasPlannedTasks: !day.visible.isEmpty))
                     .font(Theme.rowMetadata)
                     .foregroundStyle(Theme.muted)
                     .padding(.horizontal, dayPanelInset)
@@ -1633,7 +1666,8 @@ struct WeekplanScreen: View {
 
     private func select(_ day: Date) {
         earlierTimeProposal = nil
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.17)) { selected = day }
+        let staysInWeek = week.days.contains(calendar.startOfDay(for: day))
+        withAnimation(staysInWeek && !reduceMotion ? .smooth(duration: 0.20) : nil) { selected = day }
         scrollReset += 1
     }
 
@@ -2124,6 +2158,70 @@ struct SwipeRow<Content: View>: View {
 
     private func horizontal(_ translation: CGSize) -> CGFloat? {
         abs(translation.width) > abs(translation.height) * 1.4 ? translation.width : nil
+    }
+}
+
+/// Changing the day or tag gives the agenda its own disclosure state.
+private struct AgendaScope: Hashable {
+    let day: Date
+    let tag: UUID?
+}
+
+private struct AgendaSection<Rows: View>: View {
+    let label: String
+    let itemIDs: [UUID]
+    let collapsible: Bool
+    let showsHeading: Bool
+    let titleInset: CGFloat
+    let panelInset: CGFloat
+    @ViewBuilder var rows: () -> Rows
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var folded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if collapsible {
+                Button {
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) { folded.toggle() }
+                } label: {
+                    HStack(spacing: 0) {
+                        Image(systemName: folded ? "chevron.forward" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .frame(width: titleInset - panelInset, alignment: .leading)
+                        Text(LocalizedStringKey(label)).font(.footnote.weight(.semibold))
+                        Spacer(minLength: 8)
+                        if folded {
+                            Text(itemIDs.count, format: .number)
+                                .font(.caption.monospacedDigit())
+                                .accessibilityIdentifier("plan.agenda.count.\(label.lowercased())")
+                        }
+                    }
+                    .foregroundStyle(.white.opacity(0.76))
+                    .padding(.leading, panelInset)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text(LocalizedStringKey(label)))
+                .accessibilityValue(folded
+                    ? (itemIDs.count == 1 ? Text("Collapsed, 1 task") : Text("Collapsed, \(itemIDs.count) tasks"))
+                    : Text("Expanded"))
+                .accessibilityHint(folded ? Text("Shows the tasks in this group") : Text("Hides the tasks in this group"))
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("plan.agenda.group.\(label.lowercased())")
+            } else if showsHeading {
+                Text(LocalizedStringKey(label))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.76))
+                    .padding(.leading, titleInset)
+                    .padding(.top, 10)
+                    .padding(.bottom, 3)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            if !collapsible || !folded { rows() }
+        }
+        .onChange(of: itemIDs) { folded = false }
+        .onChange(of: collapsible) { folded = false }
     }
 }
 
