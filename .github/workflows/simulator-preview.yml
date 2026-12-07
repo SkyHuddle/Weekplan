@@ -84,10 +84,14 @@ jobs:
             sed -n '/^@Model/,/^@main/{ /^@main/!p; }' Weekplan/WeekplanApp.swift | sed '/    var tagKeys:/,/    var kind:/ { /    var kind:/!d; }'
             cat <<'SWIFT'
 
-          let url = URL(fileURLWithPath: CommandLine.arguments[1])
-          let model = try ModelContainer(for: Entry.self, configurations: ModelConfiguration(url: url))
-          model.mainContext.insert(Entry("Legacy task"))
-          try model.mainContext.save()
+          @MainActor
+          func createLegacyStore() throws {
+              let url = URL(fileURLWithPath: CommandLine.arguments[1])
+              let model = try ModelContainer(for: Entry.self, configurations: ModelConfiguration(url: url))
+              model.mainContext.insert(Entry("Legacy task"))
+              try model.mainContext.save()
+          }
+          try await createLegacyStore()
           SWIFT
           } > "$legacy"
           swift "$legacy" "$store"
@@ -98,20 +102,24 @@ jobs:
             cat Weekplan/TagStore.swift
             cat <<'SWIFT'
 
-          let url = URL(fileURLWithPath: CommandLine.arguments[1])
-          let model = try ModelContainer(for: Entry.self, WeekTag.self, CaptureBatch.self, configurations: ModelConfiguration(url: url))
-          let context = model.mainContext
-          let entries = try context.fetch(FetchDescriptor<Entry>())
-          precondition(entries.count == 1 && entries[0].title == "Legacy task")
-          let store = TagStore(context: context)
-          if CommandLine.arguments.count == 3 {
-              precondition(entries[0].tagKeys.isEmpty)
-              _ = try store.assign(["Huddle"], change: .add, to: [entries[0].key])
-          } else {
-              let tag = try store.index().resolve("Huddle")!
-              precondition(entries[0].tagKeys == [tag.key])
-              print("Existing task survived migration; tags survived reopening the store.")
+          @MainActor
+          func readUpgradedStore() throws {
+              let url = URL(fileURLWithPath: CommandLine.arguments[1])
+              let model = try ModelContainer(for: Entry.self, WeekTag.self, CaptureBatch.self, configurations: ModelConfiguration(url: url))
+              let context = model.mainContext
+              let entries = try context.fetch(FetchDescriptor<Entry>())
+              precondition(entries.count == 1 && entries[0].title == "Legacy task")
+              let store = TagStore(context: context)
+              if CommandLine.arguments.count == 3 {
+                  precondition(entries[0].tagKeys.isEmpty)
+                  _ = try store.assign(["Huddle"], change: .add, to: [entries[0].key])
+              } else {
+                  let tag = try store.index().resolve("Huddle")!
+                  precondition(entries[0].tagKeys == [tag.key])
+                  print("Existing task survived migration; tags survived reopening the store.")
+              }
           }
+          try await readUpgradedStore()
           SWIFT
           } > "$upgraded"
           swift "$upgraded" "$store" apply
