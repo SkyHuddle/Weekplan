@@ -85,13 +85,13 @@ struct CaptureScreen: View {
             }
         }
         .onDisappear { speech.stop() }
-        .alert("Discard unsaved drafts?", isPresented: \$discardPrompt) {
+        .alert("Discard unsaved drafts?", isPresented: $discardPrompt) {
             Button("Keep reviewing", role: .cancel) {}
             Button("Discard drafts", role: .destructive) { close() }
         } message: {
             if !saved.isEmpty { Text("Items you already saved will stay in Weekplan.") }
         }
-        .alert("Couldn’t save this item", isPresented: \$showSaveError) {
+        .alert("Couldn’t save this item", isPresented: $showSaveError) {
             Button("OK", role: .cancel) {}
         }
     }
@@ -174,10 +174,10 @@ struct CaptureScreen: View {
     private var typing: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let message { Text(message).font(.footnote).foregroundStyle(Theme.muted) }
-            TextField("Thursday at 11, or an idea", text: \$transcript, axis: .vertical)
+            TextField("Thursday at 11, or an idea", text: $transcript, axis: .vertical)
                 .font(.title2).tracking(-0.3)
                 .lineLimit(3...8)
-                .focused(\$fieldFocused)
+                .focused($fieldFocused)
                 .accessibilityLabel("What would you like to add?")
                 .padding(.vertical, 10)
             Line()
@@ -228,7 +228,7 @@ struct CaptureScreen: View {
             ForEach(drafts.indices, id: \.self) { index in
                 if index < visible {
                     DraftReviewRow(
-                        draft: \$drafts[index], calendar: launch.parser.calendar,
+                        draft: $drafts[index], calendar: launch.parser.calendar,
                         saved: saved.contains(drafts[index].id),
                         duplicate: duplicate(for: drafts[index]),
                         timedEntries: entries,
@@ -444,14 +444,14 @@ private struct DraftReviewRow: View {
 
     private var fields: some View {
         VStack(alignment: .leading, spacing: 14) {
-            TextField("Title", text: \$draft.title, axis: .vertical)
+            TextField("Title", text: $draft.title, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
-            Picker("Kind", selection: \$draft.kind) {
+            Picker("Kind", selection: $draft.kind) {
                 ForEach(EntryKind.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             if draft.kind == .idea {
-                Picker("Category", selection: \$draft.category) {
+                Picker("Category", selection: $draft.category) {
                     ForEach(Category.allCases) { Text($0.rawValue).tag($0) }
                 }
             } else {
