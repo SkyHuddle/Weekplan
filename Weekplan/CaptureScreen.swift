@@ -16,7 +16,7 @@ struct CaptureLaunch: Identifiable {
 
 @MainActor
 struct CaptureScreen: View {
-    private enum Stage { case listening, typing, reading, review, receipt }
+    private enum Stage { case listening, typing, reading, ready, review, receipt }
     private enum InputPurpose { case initial, append, correct }
 
     let launch: CaptureLaunch
@@ -140,12 +140,16 @@ struct CaptureScreen: View {
         return parser.drafts(from: transcript, ignoring: ignored)
     }
 
+    private var showsVoiceCapture: Bool {
+        stage == .listening || stage == .reading || stage == .ready
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    if (stage == .listening || stage == .typing),
+                    if (showsVoiceCapture || stage == .typing),
                        !launch.parser.defaultTags.isEmpty || !activeTagNames.isEmpty {
                         Button { openTagEditor(.context, names: activeTagNames) } label: {
                             HStack(spacing: 7) {
@@ -162,7 +166,7 @@ struct CaptureScreen: View {
                         .accessibilityHint("Change the default tags for this capture")
                     }
                     switch stage {
-                    case .listening, .reading: listening
+                    case .listening, .reading, .ready: voiceCapture
                     case .typing: typing
                     case .review: review
                     case .receipt: receiptView
@@ -175,6 +179,7 @@ struct CaptureScreen: View {
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if stage == .review { reviewFooter }
+                if showsVoiceCapture { voiceFooter }
             }
         }
         .background(Theme.background.ignoresSafeArea())
@@ -225,7 +230,7 @@ struct CaptureScreen: View {
                     headerButton(purpose == .initial ? "Cancel" : "Back", alignment: .leading, action: exit)
                 }
                 Spacer()
-                if stage == .listening {
+                if showsVoiceCapture {
                     headerButton("Type", alignment: .trailing) { showTyping(nil) }
                 }
                 if stage == .review { reviewMenu }
@@ -282,15 +287,9 @@ struct CaptureScreen: View {
         .accessibilityLabel("Review options")
     }
 
-    private var listening: some View {
-        VStack(spacing: 16) {
-            if preparingMicrophone {
-                Pebble(width: 132).frame(height: 154)
-                Text("Preparing microphone…")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.muted)
-                Color.clear.frame(height: 18).accessibilityHidden(true)
-            } else if stage == .listening && !finalizingSpeech {
+    private var voiceCapture: some View {
+        VStack(spacing: 18) {
+            if canStopListening {
                 if !reduceMotion && scenePhase == .active {
                     TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
                         listeningIndicator(elapsed: timeline.date.timeIntervalSince(motionStart))
@@ -299,41 +298,81 @@ struct CaptureScreen: View {
                     listeningIndicator(elapsed: nil)
                 }
             } else {
-                CapturePebbleReaction(width: 132, expression: .reading, animate: !reduceMotion && scenePhase == .active)
-                    .frame(height: 154)
-                Label {
-                    Text(finalizingSpeech ? "Finishing transcription…" : "Reading…")
-                } icon: {
-                    Circle().fill(Theme.time).frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Theme.muted)
-                Color.clear.frame(height: 18)
-                    .accessibilityHidden(true)
+                let expression: Pebble.Expression = preparingMicrophone ? .resting : stage == .ready ? .ready : .reading
+                voiceIndicator(
+                    CapturePebbleReaction(width: 132, expression: expression,
+                                          animate: !preparingMicrophone && !reduceMotion && scenePhase == .active)
+                        .id(voiceStatus),
+                    status: voiceStatus, active: false
+                ) { Color.clear }
             }
-            Text(transcript.isEmpty ? " " : transcript)
-                .font(.title3).tracking(-0.2)
-                .frame(maxWidth: .infinity, minHeight: 62, alignment: .topLeading)
+            Text(transcript.isEmpty ? "Your words will appear here." : transcript)
+                .font(.title3)
+                .tracking(-0.2)
+                .foregroundStyle(transcript.isEmpty ? Theme.muted : .white)
+                .frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading)
                 .padding(16)
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
-                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line) }
-                .accessibilityLabel("Transcript: \(transcript)")
-                .accessibilityHidden(transcript.isEmpty)
-            if stage == .listening && !finalizingSpeech && !preparingMicrophone {
-                Button {
-                    if speech.finish() { finalizingSpeech = true }
-                    else { speech.stop(); finishTranscript() }
-                } label: {
-                    Text("Stop")
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .foregroundStyle(Theme.blue)
-            }
+                .accessibilityLabel(transcript.isEmpty ? "Your words will appear here." : "Transcript: \(transcript)")
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 22)
+    }
+
+    private var voiceStatus: String {
+        if preparingMicrophone { return "Preparing microphone…" }
+        if finalizingSpeech { return "Finishing transcription…" }
+        if stage == .ready { return "Ready to review" }
+        return "Reading…"
+    }
+
+    private var canStopListening: Bool {
+        stage == .listening && !finalizingSpeech && !preparingMicrophone
+    }
+
+    private var voiceFooter: some View {
+        Button {
+            if speech.finish() { finalizingSpeech = true }
+            else { speech.stop(); finishTranscript() }
+        } label: {
+            Label("Stop", systemImage: "stop.fill")
+                .frame(minWidth: 134)
+        }
+        .buttonStyle(ReviewSaveButtonStyle(size: .primary))
+        .disabled(!canStopListening)
+        .accessibilityHidden(!canStopListening)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .background(Theme.background)
+    }
+
+    private func voiceIndicator<Mascot: View, Wave: View>(
+        _ mascot: Mascot, status: String, active: Bool, @ViewBuilder wave: () -> Wave
+    ) -> some View {
+        VStack(spacing: 12) {
+            mascot.frame(height: 154).accessibilityHidden(true)
+            ZStack {
+                // Reserve the longest label so only its content changes between stages.
+                Text("Finishing transcription…")
+                    .padding(.horizontal, 14)
+                    .hidden()
+                    .accessibilityHidden(true)
+                HStack(spacing: 7) {
+                    if active {
+                        Circle().fill(Color(red: 1, green: 90 / 255, blue: 82 / 255))
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                    }
+                    Text(status)
+                        .foregroundStyle(active ? Color(red: 1, green: 141 / 255, blue: 136 / 255) : Theme.muted)
+                }
+                .accessibilityAddTraits(.updatesFrequently)
+            }
+            .font(.footnote.weight(.semibold))
+            .multilineTextAlignment(.center)
+            wave().frame(height: 18).accessibilityHidden(true)
+        }
     }
 
     private var preparingMicrophone: Bool {
@@ -353,21 +392,11 @@ struct CaptureScreen: View {
         let gaze = elapsed == nil ? 0 : 3.8 * sin(cycle + 0.65)
         let bob = CGFloat(drop - 5 * drift)
         let rotation = Angle.degrees(-7 + 3 * drift)
-        let pebble = Pebble(width: 132, gaze: CGFloat(gaze), openness: CGFloat(1 - blink * 0.86),
+        let pebble = Pebble(width: 132, expression: .listening, gaze: CGFloat(gaze), openness: CGFloat(1 - blink * 0.86),
                             tension: CGFloat(0.74 + 0.18 * drift - 0.88 * squash),
-                            lean: CGFloat(0.65 + 0.25 * drift))
+                            lean: CGFloat(0.65 + 0.25 * drift), surfacePhase: CGFloat(time * 2 * Double.pi / 5))
 
-        return VStack(spacing: 16) {
-            pebble.rotationEffect(rotation)
-                .offset(y: bob)
-                .frame(height: 154)
-            HStack(spacing: 7) {
-                Circle().fill(Color(red: 1, green: 90 / 255, blue: 82 / 255))
-                    .frame(width: 7, height: 7)
-                    .accessibilityHidden(true)
-                Text("Listening").font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color(red: 1, green: 141 / 255, blue: 136 / 255))
-            }
+        return voiceIndicator(pebble.rotationEffect(rotation).offset(y: bob), status: "Listening", active: true) {
             listeningWave(elapsed: elapsed)
         }
     }
@@ -448,24 +477,40 @@ struct CaptureScreen: View {
                 fieldFocused = false
                 submit()
             }
-            .buttonStyle(ActionButtonStyle())
+            .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true))
             .disabled(transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            HStack(spacing: 16) {
-                Button {
-                    startListening()
-                } label: {
-                    Label(purpose == .correct ? "Speak changes" : "Use voice", systemImage: "waveform")
-                        .frame(minHeight: 44)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    typingActions
                 }
-                if purpose == .initial {
-                    Button("Enter details manually") { startManualEntry() }
-                        .frame(minHeight: 44)
-                    Button("Add routine") { startRoutineEntry() }
-                        .frame(minHeight: 44)
+                .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 0) {
+                    typingActions
                 }
             }
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Theme.time)
+            .foregroundStyle(.white.opacity(0.86))
+        }
+    }
+
+    @ViewBuilder
+    private var typingActions: some View {
+        Button(action: startListening) {
+            Label(purpose == .correct ? "Speak changes" : "Use voice", systemImage: "waveform")
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        if purpose == .initial {
+            Button {
+                startManualEntry()
+            } label: {
+                Text("Enter details manually").frame(minHeight: 44).contentShape(Rectangle())
+            }
+            Button {
+                startRoutineEntry()
+            } label: {
+                Text("Add routine").frame(minHeight: 44).contentShape(Rectangle())
+            }
         }
     }
 
@@ -518,11 +563,12 @@ struct CaptureScreen: View {
 
     private var reviewRows: some View {
         let rows = reviewState.pending.filter { !fixesOnly || flagged.contains($0.id) }
+        let prominentApproval = batchApprovalDrafts.isEmpty
         return LazyVStack(alignment: .leading, spacing: 0) {
             if !rows.isEmpty { Line() }
             ForEach(rows) { draft in
                 if let index = drafts.firstIndex(where: { $0.id == draft.id }) {
-                    reviewRow(at: index)
+                    reviewRow(at: index, prominentApproval: prominentApproval)
                     Line()
                 }
             }
@@ -672,18 +718,17 @@ struct CaptureScreen: View {
     }
 
     private var reviewFooter: some View {
-        let hasBatchAction = !eligibleForBatch.isEmpty
-            && reviewState.pending.count + saved.count + discarded.count > 1
+        let eligible = batchApprovalDrafts
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                footerActions(hasBatchAction: hasBatchAction)
+                footerActions(eligible: eligible)
             }
             VStack(alignment: .leading, spacing: 5) {
-                footerActions(hasBatchAction: hasBatchAction)
+                footerActions(eligible: eligible)
             }
         }
         .padding(7)
-        .frame(maxWidth: hasBatchAction ? .infinity : nil)
+        .frame(maxWidth: eligible.isEmpty ? nil : .infinity)
         .weekplanGlass(in: RoundedRectangle(cornerRadius: 23), interactive: false, fallback: Theme.surface)
         .padding(.horizontal, 18)
         .padding(.top, 8)
@@ -692,7 +737,7 @@ struct CaptureScreen: View {
     }
 
     @ViewBuilder
-    private func footerActions(hasBatchAction: Bool) -> some View {
+    private func footerActions(eligible: [CaptureDraft]) -> some View {
         Button { beginInput(.append) } label: {
             Label("Add more", systemImage: "plus")
                 .font(.footnote.weight(.semibold))
@@ -700,29 +745,29 @@ struct CaptureScreen: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
-        if hasBatchAction {
-            let eligible = eligibleForBatch
+        if !eligible.isEmpty {
             let prefix = saved.isEmpty && flaggedPending.isEmpty && discarded.isEmpty && eligible.count == drafts.count
                 ? "Add all" : "Add remaining"
             Button("\(prefix) \(eligible.count)") { approve(eligible) }
-                .buttonStyle(ReviewSaveButtonStyle(fillsWidth: true))
+                .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true))
         }
     }
 
-    private var eligibleForBatch: [CaptureDraft] {
-        reviewState.eligible.filter { !duplicate(for: $0) }
+    private var batchApprovalDrafts: [CaptureDraft] {
+        guard !fixesOnly, drafts.count > 1 else { return [] }
+        return reviewState.eligible.filter { duplicate(for: $0) == nil }
     }
 
-    private func reviewRow(at index: Int) -> some View {
+    private func reviewRow(at index: Int, prominentApproval: Bool) -> some View {
         let draft = drafts[index]
         let flagged = flagged.contains(draft.id)
-        let hasDuplicate = duplicate(for: draft)
-        let swipeApproval: (() -> Void)? = flagged || hasDuplicate || !draft.canApprove ? nil : { approve([draft]) }
+        let duplicate = duplicate(for: draft)
+        let swipeApproval: (() -> Void)? = flagged || duplicate != nil || !draft.canApprove ? nil : { approve([draft]) }
         return SwipeRow(leading: "Add", toggle: swipeApproval,
                         delete: { flagDraft(draft.id) }, trailing: "Needs changes", trailingColor: Theme.time) {
             DraftReviewRow(
                 draft: $drafts[index], calendar: launch.parser.calendar,
-                duplicate: hasDuplicate, timedEntries: savedEntries,
+                duplicate: duplicate, prominentApproval: prominentApproval, timedEntries: savedEntries,
                 position: index + 1, flagged: flagged, failed: failed.contains(draft.id),
                 changes: changedFields[draft.id] ?? [], initialEdit: draft.id == startEditingID,
                 editTags: { openTagEditor(.draft(index), names: drafts[index].tagNames) },
@@ -761,8 +806,19 @@ struct CaptureScreen: View {
             if launch.mode == .demo && purpose == .initial && !reduceMotion {
                 guard (try? await Task.sleep(for: .milliseconds(650))) != nil else { return }
             }
-            var results = preview
+            if purpose == .initial, OrganizationCommand.parse(transcript) != nil {
+                showTyping("Check the instruction, then tap Apply.")
+            } else if purpose != .correct, !preview.isEmpty {
+                stage = .ready
+            } else {
+                submit()
+            }
+        case .ready:
+            if !reduceMotion {
+                guard (try? await Task.sleep(for: .milliseconds(220))) != nil else { return }
+            }
             if launch.mode == .demo && purpose == .initial {
+                var results = preview
                 for index in results.indices {
                     results[index].ambiguousTime = false
                     if results[index].kind == .idea {
@@ -770,11 +826,7 @@ struct CaptureScreen: View {
                         results[index].title = title.prefix(1).uppercased() + String(title.dropFirst())
                     }
                 }
-            }
-            if launch.mode == .demo && purpose == .initial {
                 showReview(results)
-            } else if purpose == .initial, OrganizationCommand.parse(transcript) != nil {
-                showTyping("Check the instruction, then tap Apply.")
             } else {
                 submit()
             }
@@ -967,7 +1019,7 @@ struct CaptureScreen: View {
         let eligible = candidates.filter {
             !saved.contains($0.id) && !discarded.contains($0.id)
                 && (includingFlagged || !flagged.contains($0.id))
-                && (includingDuplicates || !duplicate(for: $0)) && $0.canApprove
+                && (includingDuplicates || duplicate(for: $0) == nil) && $0.canApprove
         }
         guard !eligible.isEmpty else { return }
         do {
@@ -1217,20 +1269,23 @@ struct CaptureScreen: View {
         }
     }
 
-    private func duplicate(for draft: CaptureDraft) -> Bool {
+    private func duplicate(for draft: CaptureDraft) -> DraftDuplicate? {
         if let routine = draft.routine {
             let day = RoutineDay(parser.today, calendar: parser.calendar)
             let existing = try? RoutineStore(context: modelContext, calendar: parser.calendar).summaries(asOf: day)
-            if existing?.contains(where: { $0.id != draft.id && matchesRoutine($0.spec, routine, title: draft.title) }) == true {
-                return true
+            if existing?.contains(where: {
+                $0.id != draft.id && $0.state != .archived && matchesRoutine($0.spec, routine, title: draft.title)
+            }) == true {
+                return .stored
             }
-            return reviewState.pending.prefix { $0.id != draft.id }.contains { earlier in
+            let repeatsDraft = reviewState.pending.prefix { $0.id != draft.id }.contains { earlier in
                 guard var spec = earlier.routine else { return false }
                 spec.title = earlier.title
                 return matchesRoutine(spec, routine, title: draft.title)
             }
+            return repeatsDraft ? .earlierDraft : nil
         }
-        return (entries + savedEntries).contains { entry in
+        let matches = (entries + savedEntries).contains { entry in
             guard entry.kind == draft.kind,
                   entry.key != draft.id, EntryLifecycle(entry).isActive,
                   entry.title.compare(draft.title.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1242,6 +1297,7 @@ struct CaptureScreen: View {
             }
             return launch.parser.calendar.isDate(date, inSameDayAs: day) && entry.minutes == draft.minutes
         }
+        return matches ? .stored : nil
     }
 
     private func matchesRoutine(_ existing: RoutineSpec, _ proposed: RoutineSpec, title: String) -> Bool {
@@ -1262,8 +1318,9 @@ struct CaptureScreen: View {
     }
 
     private func exit() {
-        if purpose != .initial && (stage == .typing || stage == .listening) {
+        if purpose != .initial && (stage == .typing || showsVoiceCapture) {
             speech.stop()
+            finalizingSpeech = false
             purpose = .initial
             stage = .review
         } else {
@@ -1312,10 +1369,15 @@ private struct CapturePebbleReaction: View {
     }
 }
 
+private enum DraftDuplicate {
+    case stored, earlierDraft
+}
+
 private struct DraftReviewRow: View {
     @Binding var draft: CaptureDraft
     let calendar: Calendar
-    let duplicate: Bool
+    let duplicate: DraftDuplicate?
+    let prominentApproval: Bool
     let timedEntries: [Entry]
     let position: Int
     let flagged: Bool
@@ -1328,6 +1390,7 @@ private struct DraftReviewRow: View {
     let discard: () -> Void
     let split: () -> Void
     let save: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var editing = false
 
     private var detail: Text {
@@ -1379,14 +1442,15 @@ private struct DraftReviewRow: View {
             if editing {
                 editor
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        draftSummary
-                        compactAction
-                    }
-                    VStack(alignment: .leading, spacing: 0) {
-                        draftSummary
-                        compactAction.padding(.leading, 28)
+                if dynamicTypeSize.isAccessibilitySize {
+                    stackedRow
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            draftSummary
+                            compactAction.fixedSize(horizontal: true, vertical: false)
+                        }
+                        stackedRow
                     }
                 }
                 if showsFieldNotes {
@@ -1400,6 +1464,13 @@ private struct DraftReviewRow: View {
             }
         }
         .onAppear { if initialEdit { editing = true } }
+    }
+
+    private var stackedRow: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            draftSummary
+            compactAction.padding(.leading, 28)
+        }
     }
 
     private var draftSummary: some View {
@@ -1439,9 +1510,9 @@ private struct DraftReviewRow: View {
 
     @ViewBuilder
     private var compactAction: some View {
-        if flagged {
+        if flagged || !draft.canApprove {
             Button("Fix") { editing = true }
-                .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+                .buttonStyle(ReviewSaveButtonStyle(appearance: .quiet))
                 .accessibilityLabel("Fix now \(title)")
         } else {
             approveButton
@@ -1481,12 +1552,12 @@ private struct DraftReviewRow: View {
             routineChoices
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
-                    approveButton
+                    if draft.canApprove { approveButton }
                     Spacer(minLength: 0)
                     editorActions
                 }
                 VStack(alignment: .leading, spacing: 0) {
-                    approveButton
+                    if draft.canApprove { approveButton }
                     editorActions
                 }
             }
@@ -1495,7 +1566,7 @@ private struct DraftReviewRow: View {
     }
 
     private var showsFieldNotes: Bool {
-        flagged || failed || !changes.isEmpty || duplicate ||
+        flagged || failed || !changes.isEmpty || duplicate != nil || !draft.canApprove ||
             draft.requiresTaskRepeatChoice || !draft.routineIssues.isEmpty || draft.routine?.steps.isEmpty == false ||
             (draft.kind == .plan && ((draft.deadline != nil && !editing) || (draft.day == nil && draft.minutes != nil)))
     }
@@ -1511,7 +1582,7 @@ private struct DraftReviewRow: View {
                     .font(.footnote.weight(.semibold))
             }
             if failed {
-                Label("Couldn’t save · retry available", systemImage: "exclamationmark.circle")
+                Label("Couldn’t save this draft. You can retry.", systemImage: "exclamationmark.circle")
             }
             if !changes.isEmpty {
                 Text("Updated: \(changes.joined(separator: ", "))")
@@ -1523,28 +1594,41 @@ private struct DraftReviewRow: View {
                         draft.minutes = nil
                         draft.ambiguousTime = false
                     }
-                    .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+                    .buttonStyle(ReviewSaveButtonStyle(appearance: .secondary))
                 }
             }
             if draft.kind == .plan && draft.requiresTaskRepeatChoice {
-                Text("For a repeating responsibility, set Repeat in the task editor after adding it.")
+                Text("Choose a one-time task or set Repeat in the task editor after adding it.")
                 if editing {
                     Button("Use one-time task") { draft.requiresTaskRepeatChoice = false }
-                        .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+                        .buttonStyle(ReviewSaveButtonStyle(appearance: .secondary))
                 }
             }
             if let routine = draft.routine, !editing, !routine.steps.isEmpty {
                 Text("\(routine.steps.count) \(routine.steps.count == 1 ? "step" : "steps")")
             }
-            if !draft.routineIssues.isEmpty && !editing {
-                Label("Confirm schedule details", systemImage: "exclamationmark.circle")
+            if !editing, let reason = pendingDetail {
+                Label(reason, systemImage: "exclamationmark.circle")
             }
-            if duplicate {
-                Text(duplicateMessage)
+            if let duplicateMessage {
+                Label(duplicateMessage, systemImage: "square.on.square")
             }
         }
         .font(.footnote)
         .foregroundStyle(Theme.muted)
+    }
+
+    private var pendingDetail: String? {
+        if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a title to add this draft." }
+        if let issue = draft.routineIssues.first {
+            switch issue {
+            case .schedule(let message): return message
+            case .clock: return "Choose AM or PM, or use a flexible time."
+            case .reminder: return "Review the requested reminder."
+            }
+        }
+        if draft.routine != nil && !draft.canApprove { return "Complete the routine details to add it." }
+        return nil
     }
 
     @ViewBuilder
@@ -1564,7 +1648,7 @@ private struct DraftReviewRow: View {
                 case .schedule(let message):
                     Text(message).font(.footnote).foregroundStyle(Theme.muted)
                     Button("Use edited schedule") { clearIssue(issue) }
-                        .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+                        .buttonStyle(ReviewSaveButtonStyle(appearance: .secondary))
                 case .clock(let slot, let minutes):
                     Text("Choose AM or PM, or use a flexible time.")
                         .font(.footnote).foregroundStyle(Theme.muted)
@@ -1575,7 +1659,7 @@ private struct DraftReviewRow: View {
                 case .reminder:
                     Text("Reminders for routines are unavailable.").font(.footnote).foregroundStyle(Theme.muted)
                     Button("Continue without reminder") { clearIssue(issue) }
-                        .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+                        .buttonStyle(ReviewSaveButtonStyle(appearance: .secondary))
                 }
             }
         }
@@ -1585,10 +1669,10 @@ private struct DraftReviewRow: View {
     private func routineTimeOptions(slot: UUID, minutes: Int, issue: RoutineCaptureIssue) -> some View {
         ForEach([minutes % 720, minutes % 720 + 720], id: \.self) { option in
             Button(clockLabel(option, calendar: calendar)) { resolveRoutineTime(slot, minutes: option, issue: issue) }
-                .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+                .buttonStyle(ReviewSaveButtonStyle(appearance: .secondary))
         }
         Button("Flexible") { resolveRoutineTime(slot, minutes: nil, issue: issue) }
-            .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+            .buttonStyle(ReviewSaveButtonStyle(appearance: .secondary))
     }
 
     private func resolveRoutineTime(_ slot: UUID, minutes: Int?, issue: RoutineCaptureIssue) {
@@ -1607,9 +1691,9 @@ private struct DraftReviewRow: View {
             Text(compactActionTitle)
                 .multilineTextAlignment(.center)
         }
-        .buttonStyle(ReviewSaveButtonStyle())
+        .buttonStyle(ReviewSaveButtonStyle(appearance: prominentApproval ? .filled : .quiet))
         .accessibilityLabel(actionTitle)
-        .accessibilityHint(title)
+        .accessibilityHint(duplicate == nil ? title : "Adds a separate copy of \(title).")
         .disabled(!draft.canApprove || (flagged && !editing))
     }
 
@@ -1658,21 +1742,23 @@ private struct DraftReviewRow: View {
 
     private var actionTitle: String {
         if failed { return "Retry Add" }
-        if draft.routine != nil { return duplicate ? "Add another routine" : "Add routine" }
-        if draft.kind == .idea { return duplicate ? "Save another idea" : "Save idea" }
-        if let day = plannedWeekday { return duplicate ? "Add another task to \(day)" : "Add task to \(day)" }
-        return duplicate ? "Add another task to Inbox" : "Add task"
+        if draft.routine != nil { return duplicate == nil ? "Add routine" : "Add another routine" }
+        if draft.kind == .idea { return duplicate == nil ? "Save idea" : "Save another idea" }
+        if let day = plannedWeekday { return duplicate == nil ? "Add task to \(day)" : "Add another task to \(day)" }
+        return duplicate == nil ? "Add task" : "Add another task to Inbox"
     }
 
     private var compactActionTitle: String {
         if failed { return "Retry" }
-        if draft.routine != nil { return editing ? actionTitle : duplicate ? "Add another" : "Add" }
-        if draft.kind == .idea { return duplicate ? "Save another" : "Save" }
-        return duplicate ? "Add another" : "Add"
+        if duplicate != nil { return draft.kind == .idea ? "Save another" : "Add another" }
+        if draft.routine != nil { return "Add routine" }
+        return draft.kind == .idea ? "Save idea" : "Add task"
     }
 
-    private var duplicateMessage: String {
-        if draft.routine != nil { return "A routine with this name and schedule already exists or is earlier in Review." }
+    private var duplicateMessage: String? {
+        guard let duplicate else { return nil }
+        if duplicate == .earlierDraft { return "A matching routine is earlier in this review." }
+        if draft.routine != nil { return "A routine with this name and schedule is already in Routines." }
         if draft.kind == .idea { return "A matching idea is already in Ideas." }
         if let day = plannedWeekday { return "A matching task is already on \(day)." }
         return "A matching task is already in Inbox."
@@ -1684,7 +1770,7 @@ private struct DraftReviewRow: View {
                 draft.minutes = option
                 draft.ambiguousTime = false
             }
-            .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+            .buttonStyle(ReviewSaveButtonStyle(appearance: .secondary))
         }
     }
 
@@ -1778,23 +1864,35 @@ private struct DraftReviewRow: View {
 }
 
 private struct ReviewSaveButtonStyle: ButtonStyle {
+    enum Size { case compact, primary }
+    enum Appearance { case filled, secondary, quiet }
+
+    var size: Size = .compact
     var fillsWidth = false
-    var prominent = true
+    var appearance: Appearance = .filled
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
-        let foreground = enabled ? (prominent ? Theme.ink : .white) : Theme.muted
-        let background = enabled && prominent
-            ? Color(white: configuration.isPressed ? 0.83 : 0.95)
-            : Theme.surface
+        let fill: Color
+        if !enabled {
+            fill = Theme.surface
+        } else {
+            switch appearance {
+            case .filled: fill = Color(white: configuration.isPressed ? 0.83 : 0.96)
+            case .secondary: fill = Theme.surface.opacity(configuration.isPressed ? 0.65 : 1)
+            case .quiet: fill = configuration.isPressed ? .white.opacity(0.09) : .clear
+            }
+        }
+        let foreground = enabled ? (appearance == .filled ? Theme.ink : .white.opacity(0.9)) : Theme.muted
         configuration.label
-            .font(.system(fillsWidth ? .subheadline : .footnote, weight: .semibold))
+            .font(.system(size == .primary ? .subheadline : .footnote, weight: .semibold))
             .foregroundStyle(foreground)
-            .padding(.horizontal, fillsWidth ? 14 : 11)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, size == .primary ? 17 : 10)
             .padding(.vertical, 7)
-            .frame(minWidth: 44, minHeight: fillsWidth ? 46 : 30)
+            .frame(minWidth: 44, minHeight: size == .primary ? 48 : 32)
             .frame(maxWidth: fillsWidth ? .infinity : nil)
-            .background(background, in: Capsule())
+            .background(fill, in: Capsule())
             .frame(minHeight: 44)
             .contentShape(Rectangle())
     }

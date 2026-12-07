@@ -84,6 +84,73 @@ final class WeekplanFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testInlineEarlierTimeCanBeKeptAppliedAndUndone() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+
+        let time = app.buttons.matching(NSPredicate(format: "label == %@",
+                                                    "Suggest earlier time for Pick up groceries")).firstMatch
+        XCTAssertTrue(time.waitForExistence(timeout: 12))
+        let original = time.value as? String
+        XCTAssertNotNil(original)
+
+        time.tap()
+        let keep = app.buttons["plan.earlier.keep"]
+        XCTAssertTrue(keep.waitForExistence(timeout: 5))
+        let save = app.buttons["plan.earlier.accept"]
+        XCTAssertTrue(save.exists)
+        XCTAssertEqual(time.value as? String, original)
+
+        let preview = XCTAttachment(screenshot: app.screenshot())
+        preview.name = "Inline earlier time"
+        preview.lifetime = .keepAlways
+        add(preview)
+
+        keep.tap()
+        XCTAssertFalse(save.exists)
+        XCTAssertEqual(time.value as? String, original)
+
+        time.tap()
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        save.tap()
+        let undo = app.buttons["Undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertNotNil(time.value)
+        XCTAssertNotEqual(time.value as? String, original)
+
+        undo.tap()
+        XCTAssertEqual(time.value as? String, original)
+    }
+
+    @MainActor
+    func testTaskDetailsOffersDeleteWithConfirmationAndUndo() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+
+        let task = app.buttons["Call the dentist"]
+        XCTAssertTrue(task.waitForExistence(timeout: 12))
+        task.tap()
+
+        let editor = app.navigationBars["Edit task"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        let delete = app.buttons["Delete task"]
+        for _ in 0..<3 where !delete.isHittable { app.swipeUp() }
+        XCTAssertTrue(delete.isHittable)
+        delete.tap()
+
+        let confirmation = app.sheets.firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Delete task"].tap()
+        let undo = app.buttons["Undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertFalse(task.exists)
+        undo.tap()
+        XCTAssertTrue(task.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testRoutineCaptureApprovalAndIndependentNextWeek() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo"]
@@ -113,5 +180,58 @@ final class WeekplanFlowTests: XCTestCase {
         app.buttons["Next week"].tap()
         XCTAssertTrue(complete.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Reopen Skincare"].exists)
+    }
+
+    @MainActor
+    func testRoutineChecklistKeepsStepsVisibleAndUndoesOneChange() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+
+        let capture = app.buttons["Add a task"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 12))
+        capture.tap()
+        let words = app.descendants(matching: .any)["What would you like to add?"].firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: 5))
+        words.tap()
+        words.typeText("Every evening, I want to cleanse my face, apply my serum, and moisturize.")
+        let review = app.buttons["Review"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        if !review.isHittable { app.swipeUp() }
+        review.tap()
+
+        let approve = app.buttons["Add routine"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 8))
+        approve.tap()
+        app.buttons["Close"].tap()
+
+        let routines = app.buttons["View all routines"]
+        XCTAssertTrue(routines.waitForExistence(timeout: 6))
+        if !routines.isHittable { app.swipeUp() }
+        routines.tap()
+        let showSteps = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@",
+                                                        "Show ", " steps")).firstMatch
+        XCTAssertTrue(showSteps.waitForExistence(timeout: 5))
+        showSteps.tap()
+
+        let first = app.buttons["Cleanse my face"]
+        let second = app.buttons["Apply my serum"]
+        let third = app.buttons["Moisturize"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        first.tap()
+        XCTAssertTrue((first.value as? String)?.contains("Done") ?? false)
+        second.tap()
+        XCTAssertTrue((second.value as? String)?.contains("Done") ?? false)
+        XCTAssertTrue(third.exists)
+
+        let preview = XCTAttachment(screenshot: app.screenshot())
+        preview.name = "Routine checklist"
+        preview.lifetime = .keepAlways
+        add(preview)
+
+        app.buttons["Undo"].tap()
+        XCTAssertTrue((first.value as? String)?.contains("Done") ?? false)
+        XCTAssertFalse((second.value as? String)?.contains("Done") ?? false)
+        XCTAssertTrue(third.exists)
     }
 }

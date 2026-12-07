@@ -31,12 +31,14 @@ enum EntryFeedback {
     case deleted(Entry)
     case lifecycle(key: UUID, before: EntryLifecycle, after: EntryLifecycle, message: String)
     case rescheduled(from: [UUID: Date], into: Date)
+    case retimed(key: UUID, day: Date, prior: Int, updated: Int, message: String)
 
     var message: String {
         switch self {
         case .deleted: return "Deleted"
         case .lifecycle(_, _, _, let message): return message
         case .rescheduled(let from, _): return from.count == 1 ? "Moved 1 task" : "Moved \(from.count) tasks"
+        case .retimed(_, _, _, _, let message): return message
         }
     }
 }
@@ -136,7 +138,6 @@ struct HistoryScreen: View {
         case completed = "Completed", archived = "Archived", partial = "Partial"
         case skipped = "Skipped", notCheckedOff = "Not checked off"
         var id: Self { self }
-        var action: String { self == .completed ? "Reopen" : "Restore" }
     }
 
     private enum Kind: String, CaseIterable, Identifiable {
@@ -272,13 +273,16 @@ struct HistoryScreen: View {
     }
 
     private var heading: some View {
-        HStack(alignment: .center, spacing: 8) {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        return layout {
             Text("History")
                 .font(.system(size: titleSize, weight: .bold))
                 .tracking(-1)
                 .accessibilityAddTraits(.isHeader)
                 .layoutPriority(1)
-            Spacer(minLength: 0)
+            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
             HStack(spacing: 0) {
                 panelButton(.search, icon: "magnifyingglass", label: "Search history")
                 panelButton(.filters, icon: "slider.horizontal.3", label: "History filters")
@@ -298,9 +302,12 @@ struct HistoryScreen: View {
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(panel == target ? Theme.time : Theme.muted)
+                .foregroundStyle(panel == target ? Color.white : Theme.muted)
                 .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+                .background {
+                    if panel == target { Circle().fill(Theme.surface).padding(4) }
+                }
+                .contentShape(Circle())
         }
         .accessibilityLabel(label)
         .accessibilityAddTraits(panel == target ? .isSelected : [])
@@ -352,28 +359,33 @@ struct HistoryScreen: View {
             .scrollIndicators(.hidden)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, 6)
         .background(alignment: .bottom) { Line() }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("History status")
     }
 
     private var statusButtons: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 6) {
             ForEach(statusOptions) { option in
                 let selected = status == option
                 Button { status = option } label: {
-                    Text(option.rawValue)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(selected ? Color.white : Theme.muted)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                        .overlay(alignment: .bottom) {
-                            if selected {
-                                Capsule().fill(Theme.time)
-                                    .frame(height: 2)
-                                    .accessibilityHidden(true)
-                            }
-                        }
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark")
+                            .font(.caption.weight(.semibold))
+                            .opacity(selected ? 1 : 0)
+                            .accessibilityHidden(true)
+                        Text(option.rawValue)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(selected ? Color.white : Theme.muted)
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background {
+                        if selected { Capsule().fill(Theme.surface).padding(.vertical, 4) }
+                    }
+                    .contentShape(Capsule())
                 }
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
@@ -645,15 +657,16 @@ struct HistoryScreen: View {
     }
 
     private func rowActions(_ entry: Entry, related: [Entry]) -> some View {
-        HStack(spacing: 0) {
+        let action = status == .completed && entry.kind == .plan ? "Reopen" : "Restore"
+        return HStack(spacing: 0) {
             Button { restore(entry) } label: {
-                Text(status.action)
+                Text(action)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Theme.time)
                     .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("\(status.action) \(entry.title)")
+            .accessibilityLabel("\(action) \(entry.title)")
             if !related.isEmpty {
                 Menu {
                     ForEach(related, id: \.key) { item in
