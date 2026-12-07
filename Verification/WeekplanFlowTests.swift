@@ -58,7 +58,7 @@ final class WeekplanFlowTests: XCTestCase {
         let reopen = app.buttons["Reopen Pick up groceries"]
         XCTAssertTrue(reopen.waitForExistence(timeout: 5))
         reopen.tap()
-        XCTAssertTrue(app.staticTexts["No completed items match these filters."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["history.empty"].waitForExistence(timeout: 5))
         app.buttons["Back to Plan"].tap()
         XCTAssertTrue(complete.waitForExistence(timeout: 5))
     }
@@ -81,5 +81,37 @@ final class WeekplanFlowTests: XCTestCase {
 
         app.buttons["Start voice capture"].tap()
         XCTAssertTrue(app.staticTexts["Review 2 items"].waitForExistence(timeout: 12))
+    }
+
+    @MainActor
+    func testRoutineCaptureApprovalAndIndependentNextWeek() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+
+        let capture = app.buttons["Add a task"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 12))
+        capture.tap()
+        let words = app.descendants(matching: .any)["What would you like to add?"].firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: 5))
+        words.tap()
+        words.typeText("Add skincare every evening.")
+        let review = app.buttons["Review"]
+        if !review.isHittable { app.swipeUp() }
+        review.tap()
+
+        let approve = app.buttons["Add routine"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 8))
+        approve.tap()
+        app.buttons["Close"].tap()
+
+        let complete = app.buttons["Complete Skincare"]
+        XCTAssertTrue(complete.waitForExistence(timeout: 6))
+        complete.tap()
+        XCTAssertTrue(app.buttons["Reopen Skincare"].waitForExistence(timeout: 5))
+
+        app.buttons["Next week"].tap()
+        XCTAssertTrue(complete.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Reopen Skincare"].exists)
     }
 }

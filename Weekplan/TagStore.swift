@@ -124,7 +124,7 @@ struct OrganizationUndo {
     }
 
     enum Change {
-        case saved(batch: UUID, snapshots: [UUID: EntrySnapshot])
+        case saved(batch: UUID, snapshots: [UUID: EntrySnapshot], routines: [UUID: UUID] = [:])
         case assigned([Assignment])
         case parent(tag: UUID, before: UUID?, after: UUID, beforeVersion: UUID?, version: UUID)
         case alias(tag: UUID, name: String)
@@ -140,6 +140,7 @@ struct OrganizationReceipt {
     let undo: OrganizationUndo?
     var filter: UUID? = nil
     var note: String? = nil
+    var committedReview: ReviewState? = nil
 }
 
 @MainActor
@@ -189,23 +190,44 @@ struct TagStore {
         return result
     }
 
-    func save(_ drafts: [CaptureDraft], batch: UUID, source: Entry?, demo: Bool, linkedNote: String? = nil, sourceKey: UUID? = nil) throws -> OrganizationReceipt {
+    func save(_ drafts: [CaptureDraft], batch: UUID, source: Entry?, demo: Bool,
+              linkedNote: String? = nil, sourceKey: UUID? = nil, review: ReviewState? = nil,
+              calendar: Calendar = .current, routineNow: Date = .now) throws -> OrganizationReceipt {
         try transaction {
             let stored = try entries()
             let record = try batches().first { $0.key == batch }
             var keys = record?.itemKeys ?? []
             var made: [Entry] = []
+            var committedReview = review
+            var routineRevisions = review?.routineApprovalRevisions ?? [:]
+            let routineStore = RoutineStore(context: context, calendar: calendar)
             for draft in drafts {
-                if keys.contains(draft.id) { continue }
+                if keys.contains(draft.id) {
+                    if draft.routine != nil, routineRevisions[draft.id] == nil,
+                       let existing = try routineStore.definition(draft.id) {
+                        routineRevisions[draft.id] = existing.revisionMarker
+                    }
+                    continue
+                }
                 let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !title.isEmpty else { throw OrganizationError.note("Add a title before saving this capture.") }
+                guard draft.canApprove else { throw OrganizationError.note("Resolve the title or timing before saving this draft.") }
+                let tags = try resolve(draft.tagNames)
+                if var spec = draft.routine {
+                    spec.title = title
+                    spec.tagKeys = tags.map(\.key)
+                    spec.tagLabels = Dictionary(uniqueKeysWithValues: tags.map { ($0.key, $0.name) })
+                    let definition = try routineStore.stageCreation(spec, key: draft.id, now: routineNow)
+                    routineRevisions[definition.key] = definition.revisionMarker
+                    keys.append(definition.key)
+                    continue
+                }
                 let day = draft.kind == .plan ? draft.day : nil
                 let note = source?.note ?? linkedNote ?? (demo && draft.kind == .idea ? "From what you just said." : "")
                 let entry = Entry(title, kind: draft.kind, day: day, minutes: day == nil ? nil : draft.minutes,
                                   note: note, category: draft.category, sourceIdea: source?.key ?? sourceKey)
                 entry.key = draft.id
                 entry.deadline = draft.kind == .plan ? draft.deadline : nil
-                entry.tagKeys = try resolve(draft.tagNames).map(\.key)
+                entry.tagKeys = tags.map(\.key)
                 context.insert(entry)
                 keys.append(entry.key)
                 made.append(entry)
@@ -213,15 +235,33 @@ struct TagStore {
             if let record { record.itemKeys = keys } else { context.insert(CaptureBatch(key: batch, itemKeys: keys)) }
             let list = keys.compactMap { key in (stored + made).first { $0.key == key } }
             let snapshots = Dictionary(uniqueKeysWithValues: list.map { ($0.key, EntrySnapshot($0)) })
-            return try receipt(for: list, undo: OrganizationUndo(title: "Undo capture", change: .saved(batch: batch, snapshots: snapshots)))
+            let routineKeys = keys.filter { routineRevisions[$0] != nil }
+            let committedKeys = Set(list.map(\.key) + routineKeys)
+            if var state = committedReview {
+                state.approved.formUnion(committedKeys)
+                state.flagged.subtract(committedKeys)
+                state.failed.subtract(committedKeys)
+                for entry in made { state.approvalSnapshots[entry.key] = EntrySnapshot(entry) }
+                state.routineApprovalRevisions = routineRevisions
+                try stageReview(state, key: batch)
+                committedReview = state
+            }
+            let undo = OrganizationUndo(title: "Undo capture", change: .saved(batch: batch, snapshots: snapshots,
+                                                                            routines: routineRevisions))
+            var result = try receipt(for: list, undo: undo, routineKeys: routineKeys, order: keys)
+            result.committedReview = committedReview
+            return result
         }
     }
 
-    func receipt(for entries: [Entry], undo: OrganizationUndo?) throws -> OrganizationReceipt {
+    func receipt(for entries: [Entry], undo: OrganizationUndo?, routineKeys: [UUID] = [],
+                 order: [UUID]? = nil) throws -> OrganizationReceipt {
         let tasks = entries.filter { $0.kind == .plan }.count
         let ideas = entries.count - tasks
+        let routines = routineKeys.count
         let kinds = [tasks == 0 ? nil : "\(tasks) \(tasks == 1 ? "task" : "tasks")",
-                     ideas == 0 ? nil : "\(ideas) \(ideas == 1 ? "idea" : "ideas")"].compactMap { $0 }
+                     ideas == 0 ? nil : "\(ideas) \(ideas == 1 ? "idea" : "ideas")",
+                     routines == 0 ? nil : "\(routines) \(routines == 1 ? "routine" : "routines")"].compactMap { $0 }
         let all = try index()
         let totals = all.tags.map { tag in (tag.name, entries.filter { $0.tagKeys.contains(tag.key) }.count) }
         let ranked = totals.filter { $0.1 > 0 }.sorted { first, second in
@@ -230,8 +270,10 @@ struct TagStore {
         let counts = ranked.map { name, count in
             count == entries.count ? name : "\(count) \(name)"
         }
+        let keys = entries.map(\.key) + routineKeys
+        let allKeys = Set(keys)
         return OrganizationReceipt(title: (["Added " + kinds.joined(separator: " and ")] + counts).joined(separator: " · "),
-                                   keys: entries.map(\.key), undo: undo)
+                                   keys: order?.filter(allKeys.contains) ?? keys, undo: undo)
     }
 
     func apply(_ command: OrganizationCommand) throws -> OrganizationReceipt {
@@ -365,7 +407,7 @@ struct TagStore {
     func undo(_ action: OrganizationUndo) throws -> String {
         try transaction {
             switch action.change {
-            case .saved(let batch, let snapshots):
+            case .saved(let batch, let snapshots, let routines):
                 var deleted = 0
                 var kept = 0
                 for entry in try entries() {
@@ -374,6 +416,12 @@ struct TagStore {
                         context.delete(entry)
                         deleted += 1
                     } else { kept += 1 }
+                }
+                for (key, revision) in routines {
+                    do {
+                        try RoutineStore(context: context).stageUndoCreation(key, expectedRevision: revision)
+                        deleted += 1
+                    } catch RoutineError.changed { kept += 1 }
                 }
                 if let record = try batches().first(where: { $0.key == batch }), kept == 0 { context.delete(record) }
                 return kept == 0 ? "Undid \(deleted) captured items" : "Undid \(deleted) items · kept \(kept) edited items"
