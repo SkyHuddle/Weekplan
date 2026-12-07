@@ -20,6 +20,9 @@ struct WeekplanScreen: View {
     let demo: Bool
     @Environment(\.modelContext) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 32
+    @ScaledMetric(relativeTo: .body) private var dateNumberSize: CGFloat = 18
     @Query(sort: \Entry.created) private var entries: [Entry]
     @AppStorage("weekStartsOn") private var firstWeekday = 2
     @State private var tab: Tab = .plan
@@ -57,7 +60,7 @@ struct WeekplanScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if tab == .plan { dateStrip } else { categoryStrip }
+            if tab == .plan { dateStrip }
             ScrollViewReader { proxy in
                 ScrollView {
                     Color.clear.frame(height: 0).id("top")
@@ -128,7 +131,10 @@ struct WeekplanScreen: View {
         ZStack {
             HStack(spacing: 6) {
                 Pebble()
-                Text("weekplan").font(.system(.body, weight: .bold)).tracking(-0.3)
+                Text("weekplan")
+                    .font(.system(.body, weight: .bold))
+                    .tracking(-0.3)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
@@ -149,28 +155,51 @@ struct WeekplanScreen: View {
     }
 
     private var dateStrip: some View {
-        VStack(spacing: 1) {
-            HStack {
-                Text(weekLabel).foregroundStyle(Theme.muted).lineLimit(1)
-                Spacer(minLength: 6)
-                if !calendar.isDate(openDay, inSameDayAs: today) {
-                    Button("Today") { select(today) }
-                        .foregroundStyle(Theme.blue)
-                        .frame(minHeight: 44)
-                }
-                Button {
-                    sheet = .inbox
-                } label: {
-                    Text(inbox.isEmpty ? "Inbox" : "Inbox · \(inbox.count)")
-                        .foregroundStyle(Theme.muted)
-                        .frame(minHeight: 44)
-                }
+        let metadata = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(spacing: 0) {
+            metadata {
+                Text(weekLabel)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.white.opacity(0.84))
+                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                weekActions
             }
-            .font(.footnote.weight(.medium))
+            .font(.footnote)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20)
             ViewThatFits(in: .horizontal) {
                 dateCells
-                ScrollView(.horizontal) { dateCells }.scrollIndicators(.hidden)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) { dateCells }
+                        .scrollIndicators(.hidden)
+                        .onChange(of: openDay, initial: true) {
+                            let date = calendar.startOfDay(for: openDay)
+                            proxy.scrollTo(date, anchor: .center)
+                        }
+                }
+            }
+        }
+    }
+
+    private var weekActions: some View {
+        HStack(spacing: 14) {
+            if !calendar.isDate(openDay, inSameDayAs: today) {
+                Button { select(today) } label: {
+                    Text("Today")
+                        .foregroundStyle(Theme.time)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+            }
+            Button {
+                sheet = .inbox
+            } label: {
+                Text(inbox.isEmpty ? "Inbox" : "Inbox · \(inbox.count)")
+                    .foregroundStyle(Theme.muted)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
         }
     }
@@ -182,12 +211,17 @@ struct WeekplanScreen: View {
                 Button { select(day) } label: {
                     VStack(spacing: 3) {
                         Text(day, format: .dateTime.day())
-                            .font(.system(size: 18)).tracking(-0.3)
-                            .foregroundStyle(current ? Theme.blue : .white)
+                            .font(.system(size: dateNumberSize, weight: current ? .semibold : .regular))
+                            .monospacedDigit()
+                            .foregroundStyle(current ? Theme.time : .white)
                         Text(day.formatted(.dateTime.weekday(.abbreviated)).uppercased())
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(current ? Theme.blue : Theme.quiet)
+                            .font(.caption2.weight(.semibold))
+                            .tracking(0.45)
+                            .foregroundStyle(current ? Theme.time : Theme.muted)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 3)
+                    .padding(.bottom, 5)
                     .frame(minWidth: 44, maxWidth: .infinity, minHeight: 48)
                     .overlay(alignment: .bottom) {
                         if current { Capsule().fill(Theme.blue).frame(width: 22, height: 2) }
@@ -196,9 +230,10 @@ struct WeekplanScreen: View {
                 }
                 .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
                 .accessibilityAddTraits(current ? .isSelected : [])
+                .id(day)
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 12)
     }
 
     private var weekLabel: String {
@@ -213,26 +248,25 @@ struct WeekplanScreen: View {
 
     private var weekStack: some View {
         let tasks = self.tasks(on: openDay)
+        let done = tasks.filter(\.completed).count
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .bottom) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(openDay.formatted(.dateTime.weekday(.wide)).uppercased())
-                        .font(.footnote.weight(.semibold)).tracking(1.2)
-                        .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 4) {
+                pageTitle(openDay.formatted(.dateTime.weekday(.wide)))
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(openDay, format: .dateTime.month(.abbreviated).day())
-                        .font(.footnote).foregroundStyle(Theme.muted)
+                    Spacer(minLength: 0)
+                    Text("\(done) of \(tasks.count)")
+                        .monospacedDigit()
+                        .accessibilityLabel("\(done) of \(tasks.count) tasks completed")
                 }
-                Spacer()
-                let done = tasks.filter(\.completed).count
-                Text("\(done)/\(tasks.count)")
-                    .font(.footnote.monospacedDigit()).foregroundStyle(Theme.quiet)
-                    .accessibilityLabel("\(done) of \(tasks.count) tasks completed")
+                .font(.footnote)
+                .foregroundStyle(Theme.muted)
             }
-            .padding(.top, 20)
+            .padding(.top, 18)
             .padding(.bottom, 10)
 
             ForEach(tasks, id: \.key) { entry in taskRow(entry) }
-            addLine("Add a task…") { capture = launch(voice: false, day: openDay) }
+            addLine("Add a task") { capture = launch(voice: false, day: openDay) }
             if !demo, calendar.isDate(openDay, inSameDayAs: today), tasks.contains(where: { !$0.completed }) {
                 Button("Move unfinished tasks to tomorrow") {
                     guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) else { return }
@@ -242,27 +276,45 @@ struct WeekplanScreen: View {
                 .font(.footnote).foregroundStyle(Theme.muted)
                 .frame(minHeight: 44)
             }
-            ForEach(week.days.filter { !calendar.isDate($0, inSameDayAs: openDay) }, id: \.self) { day in
-                Line()
+            closedDays
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private var closedDays: some View {
+        let days = week.days.filter { !calendar.isDate($0, inSameDayAs: openDay) }
+        return VStack(spacing: 0) {
+            Rectangle()
+                .fill(.white.opacity(0.20))
+                .frame(height: 1)
+                .accessibilityHidden(true)
+            ForEach(days, id: \.self) { day in
+                if day != days.first { Line() }
                 let count = self.tasks(on: day).count
                 Button { select(day) } label: {
-                    HStack {
-                        Text(day.formatted(.dateTime.weekday(.wide)).uppercased())
-                            .font(.subheadline.weight(.semibold)).tracking(0.8)
+                    HStack(spacing: 12) {
+                        Text(day.formatted(.dateTime.weekday(.wide)))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.88))
-                        Spacer()
-                        Circle().strokeBorder(.white.opacity(0.28), lineWidth: 1.5)
-                            .overlay { if count > 0 { Circle().fill(Theme.muted).frame(width: 5, height: 5) } }
-                            .frame(width: 18, height: 18)
+                        Spacer(minLength: 0)
+                        if count > 0 {
+                            HStack(spacing: 7) {
+                                Circle().fill(Theme.muted).frame(width: 4, height: 4)
+                                Text(count, format: .number)
+                                    .font(.footnote.weight(.semibold).monospacedDigit())
+                            }
+                            .foregroundStyle(Theme.muted)
+                            .fixedSize()
+                        }
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
-                .accessibilityValue("\(count) tasks")
+                .accessibilityValue(count == 1 ? "1 task" : "\(count) tasks")
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.top, 6)
     }
 
     private func taskRow(_ entry: Entry) -> some View {
@@ -286,22 +338,7 @@ struct WeekplanScreen: View {
                 }
                 .accessibilityLabel(entry.completed ? "Mark \(entry.title) incomplete" : "Complete \(entry.title)")
                 Button { sheet = .edit(entry) } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(entry.title)
-                            .font(.body).tracking(-0.2)
-                            .foregroundStyle(entry.completed ? Theme.quiet : .white)
-                            .strikethrough(entry.completed)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                        if let minutes = entry.minutes {
-                            Text(clockLabel(minutes, calendar: calendar))
-                                .font(.footnote.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(Theme.time)
-                                .fixedSize()
-                        }
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                    taskDetails(entry)
                 }
                 .accessibilityHint("Edit task")
                 .accessibilityAction(named: Text("Delete")) { remove(entry) }
@@ -309,9 +346,33 @@ struct WeekplanScreen: View {
         }
     }
 
+    private func taskDetails(_ entry: Entry) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        return layout {
+            Text(entry.title)
+                .font(.body)
+                .tracking(-0.2)
+                .foregroundStyle(entry.completed ? Theme.muted : .white)
+                .strikethrough(entry.completed)
+                .fixedSize(horizontal: false, vertical: true)
+            if let minutes = entry.minutes {
+                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                Text(clockLabel(minutes, calendar: calendar))
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Theme.time)
+                    .fixedSize()
+            }
+        }
+        .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 6 : 0)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
     private var categoryStrip: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 20) {
+            HStack(spacing: 12) {
                 categoryButton(nil)
                 ForEach(Category.allCases) { categoryButton($0) }
             }
@@ -325,55 +386,86 @@ struct WeekplanScreen: View {
             category = value
             scrollReset += 1
         } label: {
-            Text((value?.rawValue ?? "All").uppercased())
-                .font(.caption2.weight(.bold)).tracking(0.6)
-                .foregroundStyle(value == category ? Theme.blue : Theme.quiet)
-                .frame(minWidth: 44, minHeight: 48)
+            Text(value?.rawValue ?? "All")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(value == category ? Theme.time : Theme.muted)
+                .padding(.vertical, 11)
                 .overlay(alignment: .bottom) {
                     if value == category { Capsule().fill(Theme.blue).frame(height: 2) }
                 }
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .accessibilityAddTraits(value == category ? .isSelected : [])
     }
 
     private var ideaList: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .bottom) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("IDEAS").font(.footnote.weight(.semibold)).tracking(1.2)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("\(ideas.count) · no reminders").font(.footnote).foregroundStyle(Theme.muted)
-                }
-                Spacer()
-                Text(ideas.count, format: .number).font(.footnote.monospacedDigit())
-                    .foregroundStyle(Theme.quiet).accessibilityHidden(true)
+        let ideas = self.ideas
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                pageTitle("Ideas")
+                Text(ideas.count == 1 ? "1 idea · No reminders" : "\(ideas.count) ideas · No reminders")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
             }
-            .padding(.top, 20)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 20)
+            .padding(.top, 17)
+            .padding(.bottom, 10)
 
-            ForEach(ideas, id: \.key) { entry in
-                SwipeRow(leading: nil, toggle: nil, delete: { remove(entry) }) {
-                    Button { sheet = .edit(entry) } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(entry.title).font(.body)
-                            if !entry.note.isEmpty {
-                                Text(entry.note).font(.footnote).foregroundStyle(.white.opacity(0.5))
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 10)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityHint("Edit idea")
-                    .accessibilityAction(named: Text("Delete")) { remove(entry) }
+            categoryStrip
+                .padding(.bottom, 5)
+
+            VStack(spacing: 0) {
+                ForEach(ideas, id: \.key) { entry in
+                    ideaRow(entry)
+                    Line()
                 }
-                Line()
+                addLine("Add an idea") { capture = launch(voice: false, kind: .idea) }
             }
-            addLine("Add an idea…") { capture = launch(voice: false, kind: .idea) }
+            .padding(.horizontal, 20)
         }
-        .padding(.horizontal, 20)
+    }
+
+    private func ideaRow(_ entry: Entry) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        return SwipeRow(leading: nil, toggle: nil, delete: { remove(entry) }) {
+            Button { sheet = .edit(entry) } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    layout {
+                        Text(entry.title).font(.body.weight(.semibold))
+                        if category == nil {
+                            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                            Text(entry.category.rawValue)
+                                .font(.caption)
+                                .foregroundStyle(Theme.muted)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    if !entry.note.isEmpty {
+                        Text(entry.note)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 13)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .accessibilityHint("Edit idea")
+            .accessibilityAction(named: Text("Delete")) { remove(entry) }
+        }
+    }
+
+    private func pageTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: pageTitleSize, weight: .bold))
+            .tracking(-1)
+            .foregroundStyle(.white)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var bottomBar: some View {
@@ -425,7 +517,7 @@ struct WeekplanScreen: View {
                 Image(systemName: icon).font(.system(size: 19, weight: .medium))
                 Text(title).font(.caption2.weight(.semibold))
             }
-            .foregroundStyle(tab == target ? .white : Theme.quiet)
+            .foregroundStyle(tab == target ? .white : Theme.muted)
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -445,9 +537,17 @@ struct WeekplanScreen: View {
 
     private func addLine(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.callout).foregroundStyle(Theme.quiet)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+            HStack(spacing: 8) {
+                Image(systemName: "plus")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.time)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
     }
 

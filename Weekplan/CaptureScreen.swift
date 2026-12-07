@@ -98,58 +98,50 @@ struct CaptureScreen: View {
 
     private var header: some View {
         HStack {
-            Button(stage == .review && !saved.isEmpty ? "Done" : "Cancel") { exit() }
-                .frame(minHeight: 44)
+            if stage != .review || saved.isEmpty {
+                headerButton("Cancel", alignment: .leading, action: exit)
+            }
             Spacer()
             if stage == .listening {
-                Button("Type") { showTyping(nil) }.frame(minHeight: 44)
+                headerButton("Type", alignment: .trailing) { showTyping(nil) }
+            }
+            if stage == .review && !saved.isEmpty {
+                headerButton("Done", alignment: .trailing, action: exit)
+                    .font(.body.weight(.semibold))
             }
         }
         .foregroundStyle(Theme.blue)
         .padding(.horizontal, 20)
         .frame(minHeight: 44)
         .overlay {
-            Text(stage == .review ? "Review" : "Add").font(.headline)
-                .accessibilityAddTraits(.isHeader)
-                .allowsHitTesting(false)
+            if stage != .review {
+                Text("Add").font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func headerButton(_ title: String, alignment: Alignment, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .frame(minWidth: 44, minHeight: 44, alignment: alignment)
+                .contentShape(Rectangle())
         }
     }
 
     private var listening: some View {
         VStack(spacing: 16) {
-            if stage == .listening && !reduceMotion {
-                TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
-                    let elapsed = timeline.date.timeIntervalSince(motionStart)
-                    let amount = (1 - cos(elapsed * 2 * .pi)) / 2
-                    Pebble(width: 72)
-                        .scaleEffect(x: 1 + 0.03 * amount, y: 1 - 0.04 * amount)
-                        .offset(y: 2 * amount)
+            if stage == .listening {
+                if !reduceMotion && scenePhase == .active {
+                    TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
+                        listeningIndicator(elapsed: timeline.date.timeIntervalSince(motionStart))
+                    }
+                } else {
+                    listeningIndicator(elapsed: nil)
                 }
             } else {
                 Pebble(width: 72)
-            }
-            if stage == .listening {
-                HStack(spacing: 7) {
-                    Circle().fill(Color(red: 1, green: 90 / 255, blue: 82 / 255))
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                    Text("Listening").font(.footnote.weight(.semibold))
-                        .foregroundStyle(Color(red: 1, green: 141 / 255, blue: 136 / 255))
-                }
-                if !reduceMotion {
-                    TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
-                        let progress = timeline.date.timeIntervalSince(motionStart) / 0.8
-                        HStack(spacing: 4) {
-                            ForEach(0..<5) { index in
-                                let height = 0.675 + 0.325 * cos((progress + Double(index) * 0.13) * 2 * .pi)
-                                Capsule().fill(.white.opacity(0.8)).frame(width: 3, height: 18)
-                                    .scaleEffect(x: 1, y: height)
-                            }
-                        }
-                    }
-                    .accessibilityHidden(true)
-                }
-            } else {
                 Text("Reading…").font(.subheadline).foregroundStyle(Theme.muted)
             }
             Text(transcript)
@@ -158,17 +150,45 @@ struct CaptureScreen: View {
                 .padding(.top, 20)
                 .accessibilityLabel("Transcript: \(transcript)")
             if launch.mode == .voice && stage == .listening {
-                Button("Stop") {
+                Button {
                     speech.stop()
                     if preview.isEmpty { showTyping("No complete item was heard. You can still type.") }
                     else { stage = .reading }
+                } label: {
+                    Text("Stop")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .frame(minHeight: 44)
                 .foregroundStyle(Theme.blue)
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 44)
+    }
+
+    private func listeningIndicator(elapsed: TimeInterval?) -> some View {
+        let bob = elapsed.map { (1 - cos($0 * 2 * .pi)) / 2 } ?? 0
+        let stillWave = [0.4, 0.65, 1, 0.65, 0.4]
+        return VStack(spacing: 16) {
+            Pebble(width: 72)
+                .scaleEffect(x: 1 + 0.03 * bob, y: 1 - 0.04 * bob)
+                .offset(y: 2 * bob)
+            HStack(spacing: 7) {
+                Circle().fill(Color(red: 1, green: 90 / 255, blue: 82 / 255))
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+                Text("Listening").font(.footnote.weight(.semibold))
+                    .foregroundStyle(Color(red: 1, green: 141 / 255, blue: 136 / 255))
+            }
+            HStack(spacing: 4) {
+                ForEach(stillWave.indices, id: \.self) { index in
+                    let wave = elapsed.map { 0.675 + 0.325 * cos(($0 / 0.8 + Double(index) * 0.13) * 2 * .pi) }
+                    Capsule().fill(.white.opacity(0.8)).frame(width: 3, height: 18)
+                        .scaleEffect(x: 1, y: wave ?? stillWave[index])
+                }
+            }
+            .accessibilityHidden(true)
+        }
     }
 
     private var typing: some View {
@@ -199,7 +219,9 @@ struct CaptureScreen: View {
                                     .frame(minHeight: 44)
                                     .foregroundStyle(removed ? Theme.muted : Theme.time)
                                     .background(removed ? .white.opacity(0.07) : Theme.blue.opacity(0.18), in: Capsule())
+                                    .contentShape(Capsule())
                             }
+                            .accessibilityValue(removed ? "Kept in title" : "Used for scheduling")
                             .accessibilityHint(removed ? "Treat as a schedule field" : "Keep these words in the title")
                         }
                     }
@@ -222,27 +244,32 @@ struct CaptureScreen: View {
     }
 
     private var review: some View {
-        VStack(alignment: .leading, spacing: 17) {
-            Text("Each item lands on its own. Nothing is saved until you confirm it.")
-                .font(.subheadline).foregroundStyle(Theme.muted)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Review")
+                    .font(.largeTitle.weight(.bold))
+                    .tracking(-1)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Save each item you want to keep.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+            }
+            .padding(.bottom, 23)
+
             ForEach(drafts.indices, id: \.self) { index in
                 if index < visible {
-                    DraftReviewRow(
-                        draft: $drafts[index], calendar: launch.parser.calendar,
-                        saved: saved.contains(drafts[index].id),
-                        duplicate: duplicate(for: drafts[index]),
-                        timedEntries: entries,
-                        save: { confirm(drafts[index]) }
-                    )
+                    VStack(alignment: .leading, spacing: 0) {
+                        Line()
+                        DraftReviewRow(
+                            draft: $drafts[index], calendar: launch.parser.calendar,
+                            saved: saved.contains(drafts[index].id),
+                            duplicate: duplicate(for: drafts[index]),
+                            timedEntries: entries,
+                            save: { confirm(drafts[index]) }
+                        )
+                    }
                     .transition(reduceMotion ? .identity : .offset(y: 10).combined(with: .opacity))
-                    Line()
                 }
-            }
-            if visible == drafts.count {
-                Button(saved.isEmpty ? "Discard drafts" : "Done") { exit() }
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Theme.blue)
-                    .frame(maxWidth: .infinity, minHeight: 44)
             }
         }
     }
@@ -371,75 +398,130 @@ private struct DraftReviewRow: View {
     let save: () -> Void
     @State private var editing = false
 
-    private var detail: String {
-        guard draft.kind == .plan else { return "No reminders" }
-        guard let day = draft.day else { return "Inbox" }
+    private var detail: Text {
+        guard draft.kind == .plan else { return Text("\(draft.category.rawValue) · No reminders") }
+        guard let day = draft.day else { return Text("Inbox") }
         let date = day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
-        if draft.ambiguousTime { return date + " · Choose AM or PM" }
-        guard let time = draft.minutes else { return date }
-        return date + " · " + clockLabel(time, calendar: calendar)
+        if draft.ambiguousTime { return Text("\(date) · Choose AM or PM") }
+        guard let time = draft.minutes else { return Text(date) }
+        let timeLabel = Text(clockLabel(time, calendar: calendar)).foregroundColor(Theme.time)
+        return Text("\(date) · \(timeLabel)")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(draft.kind.rawValue.uppercased())
-                    .font(.caption.weight(.semibold)).tracking(1.2).foregroundStyle(Theme.blue)
+                    .font(.caption2.weight(.bold))
+                    .tracking(1.4)
+                    .foregroundStyle(Theme.time)
                 Spacer()
                 if !saved {
-                    Button(editing ? "Done editing" : "Edit") { editing.toggle() }
-                        .font(.footnote.weight(.semibold)).foregroundStyle(Theme.blue)
-                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    Button { editing.toggle() } label: {
+                        Text(editing ? "Done editing" : "Edit")
+                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+                    .accessibilityLabel(editing ? "Done editing \(draft.title)" : "Edit \(draft.title)")
                 }
             }
-            if editing && !saved {
-                fields
-            } else {
-                Text(draft.title).font(.title3.weight(.semibold))
+            .frame(minHeight: 44)
+
+            VStack(alignment: .leading, spacing: 5) {
+                if editing && !saved {
+                    fields
+                } else {
+                    Text(draft.title)
+                        .font(.title2.weight(.semibold))
+                        .tracking(-0.45)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                detail
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
             }
-            Text(detail).font(.subheadline).foregroundStyle(Theme.muted)
+
             if !saved && draft.kind == .plan && draft.ambiguousTime, let minutes = draft.minutes {
-                HStack(spacing: 12) {
-                    ForEach([minutes % 720, minutes % 720 + 720], id: \.self) { option in
-                        Button(clockLabel(option, calendar: calendar)) {
-                            draft.minutes = option
-                            draft.ambiguousTime = false
-                        }
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(Theme.time)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                        .background(Theme.blue.opacity(0.18), in: Capsule())
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 9) {
+                        timeOptions(for: minutes)
+                    }
+                    VStack(alignment: .leading, spacing: 9) {
+                        timeOptions(for: minutes)
                     }
                 }
+                .padding(.top, 10)
             }
             if saved {
-                Label(draft.kind == .plan ? "Added" : "Saved", systemImage: "checkmark")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.blue)
-                    .padding(.vertical, 8)
+                Label(savedTitle, systemImage: "checkmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.time)
+                    .padding(.top, 12)
             } else {
-                if draft.kind == .plan, draft.day == nil, draft.minutes != nil {
-                    Text("Choose a day to keep the time, or save the title to Inbox.")
-                        .font(.footnote).foregroundStyle(Theme.muted)
-                }
-                if duplicate {
-                    Text("A matching \(draft.kind == .plan ? "task" : "idea") already exists.")
-                        .font(.footnote).foregroundStyle(Theme.muted)
-                }
-                Button(actionTitle, action: save)
-                    .buttonStyle(ActionButtonStyle())
+                VStack(alignment: .leading, spacing: 10) {
+                    if draft.kind == .plan, draft.day == nil, draft.minutes != nil {
+                        Text("Choose a day to keep the time, or save the title to Inbox.")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    if duplicate {
+                        Text(duplicateMessage)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    Button(action: save) {
+                        Label {
+                            Text(actionTitle)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "plus")
+                                .imageScale(.small)
+                        }
+                    }
+                    .buttonStyle(ReviewSaveButtonStyle())
                     .disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                               (draft.kind == .plan && draft.day != nil && draft.ambiguousTime))
+                }
+                .padding(.top, 12)
             }
         }
-        .padding(.bottom, 8)
+        .padding(.top, 2)
+        .padding(.bottom, 22)
+    }
+
+    private var plannedWeekday: String? {
+        draft.day?.formatted(.dateTime.weekday(.wide))
     }
 
     private var actionTitle: String {
-        if duplicate { return "Add another" }
-        if draft.kind == .idea { return "Save idea" }
-        if let date = draft.day { return "Add to \(date.formatted(.dateTime.weekday(.wide)))" }
-        return "Save to Inbox"
+        if draft.kind == .idea { return duplicate ? "Save another idea" : "Save idea" }
+        if let day = plannedWeekday { return duplicate ? "Add another task to \(day)" : "Add to \(day)" }
+        return duplicate ? "Save another task to Inbox" : "Save to Inbox"
+    }
+
+    private var duplicateMessage: String {
+        if draft.kind == .idea { return "A matching idea is already in Ideas." }
+        if let day = plannedWeekday { return "A matching task is already on \(day)." }
+        return "A matching task is already in Inbox."
+    }
+
+    private var savedTitle: String {
+        if draft.kind == .idea { return "Saved to Ideas" }
+        if let day = plannedWeekday { return "Added to \(day)" }
+        return "Saved to Inbox"
+    }
+
+    private func timeOptions(for minutes: Int) -> some View {
+        ForEach([minutes % 720, minutes % 720 + 720], id: \.self) { option in
+            Button(clockLabel(option, calendar: calendar)) {
+                draft.minutes = option
+                draft.ambiguousTime = false
+            }
+            .buttonStyle(ReviewSaveButtonStyle())
+        }
     }
 
     private var fields: some View {
@@ -499,5 +581,24 @@ private struct DraftReviewRow: View {
                 .font(.footnote)
             }
         }
+    }
+}
+
+private struct ReviewSaveButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10)
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(enabled ? Theme.time : Theme.muted)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(enabled
+                        ? Theme.blue.opacity(configuration.isPressed ? 0.23 : 0.12)
+                        : .white.opacity(0.05), in: shape)
+            .overlay { shape.strokeBorder(Theme.blue.opacity(enabled ? 0.28 : 0.09), lineWidth: 1) }
+            .contentShape(shape)
     }
 }
