@@ -19,7 +19,18 @@
 		100000000000000000000012 /* ReviewSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000012; };
 		100000000000000000000013 /* HistoryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000013; };
 		100000000000000000000014 /* Recurrence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000014; };
+		100000000000000000000015 /* WeekplanFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000015; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		800000000000000000000001 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 400000000000000000000002;
+			proxyType = 1;
+			remoteGlobalIDString = 400000000000000000000001;
+			remoteInfo = Weekplan;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		200000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeekplanApp.swift; sourceTree = "<group>"; };
@@ -36,12 +47,14 @@
 		200000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewSession.swift; sourceTree = "<group>"; };
 		200000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryScreen.swift; sourceTree = "<group>"; };
 		200000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Recurrence.swift; sourceTree = "<group>"; };
+		200000000000000000000015 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Verification/WeekplanFlowTests.swift; sourceTree = "<group>"; };
+		200000000000000000000016 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = WeekplanFlowTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
 		300000000000000000000001 = {
 			isa = PBXGroup;
-			children = (300000000000000000000002, 300000000000000000000003);
+			children = (300000000000000000000002, 200000000000000000000015, 300000000000000000000003);
 			sourceTree = "<group>";
 		};
 		300000000000000000000002 = {
@@ -61,7 +74,7 @@
 		};
 		300000000000000000000003 = {
 			isa = PBXGroup;
-			children = (200000000000000000000007);
+			children = (200000000000000000000007, 200000000000000000000016);
 			name = Products;
 			sourceTree = "<group>";
 		};
@@ -79,12 +92,28 @@
 			productReference = 200000000000000000000007;
 			productType = "com.apple.product-type.application";
 		};
+		400000000000000000000003 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 700000000000000000000003;
+			buildPhases = (500000000000000000000003);
+			buildRules = ();
+			dependencies = (800000000000000000000002);
+			name = WeekplanFlowTests;
+			productName = WeekplanFlowTests;
+			productReference = 200000000000000000000016;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
 		400000000000000000000002 = {
 			isa = PBXProject;
-			attributes = { BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; };
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = { 400000000000000000000003 = { TestTargetID = 400000000000000000000001; }; };
+			};
 			buildConfigurationList = 700000000000000000000001;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
@@ -94,7 +123,7 @@
 			productRefGroup = 300000000000000000000003;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (400000000000000000000001);
+			targets = (400000000000000000000001, 400000000000000000000003);
 		};
 /* End PBXProject section */
 
@@ -114,6 +143,12 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		500000000000000000000003 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (100000000000000000000015);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXResourcesBuildPhase section */
@@ -124,6 +159,14 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		800000000000000000000002 = {
+			isa = PBXTargetDependency;
+			target = 400000000000000000000001;
+			targetProxy = 800000000000000000000001;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		600000000000000000000001 = {
@@ -190,6 +233,32 @@
 			};
 			name = Release;
 		};
+		600000000000000000000005 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = app.weekplan.ios.flow-tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Weekplan;
+			};
+			name = Debug;
+		};
+		600000000000000000000006 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = app.weekplan.ios.flow-tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Weekplan;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -202,6 +271,12 @@
 		700000000000000000000002 = {
 			isa = XCConfigurationList;
 			buildConfigurations = (600000000000000000000003, 600000000000000000000004);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		700000000000000000000003 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (600000000000000000000005, 600000000000000000000006);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
