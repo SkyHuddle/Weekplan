@@ -740,8 +740,8 @@ func clockDate(_ minutes: Int, on day: Date, calendar: Calendar = .current) -> D
     calendar.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: day) ?? day
 }
 
-func clockLabel(_ minutes: Int, calendar: Calendar = .current) -> String {
-    clockDate(minutes, on: Date(), calendar: calendar).formatted(date: .omitted, time: .shortened)
+func clockLabel(_ minutes: Int, on day: Date = .now, calendar: Calendar = .current) -> String {
+    clockDate(minutes, on: day, calendar: calendar).formatted(date: .omitted, time: .shortened)
 }
 
 
