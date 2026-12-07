@@ -1,0 +1,1388 @@
+import SwiftData
+import SwiftUI
+
+struct RoutineDaySection: View {
+    let store: RoutineStore
+    let date: Date
+    let calendar: Calendar
+    let filter: UUID?
+    let referenceToday: Date
+    let openFocus: () -> Void
+
+    @Query private var definitions: [RoutineDefinition]
+    @Query private var revisions: [RoutineRevision]
+    @Query private var records: [RoutineOccurrenceRecord]
+    @Query(sort: \WeekTag.name) private var tags: [WeekTag]
+    @AppStorage("routinePlannerDisplay") private var display = RoutinePlannerDisplay.automatic.rawValue
+    @State private var lastNonEmptyDay: RoutineDay?
+
+    init(store: RoutineStore, date: Date, calendar: Calendar, filter: UUID?, referenceToday: Date = .now,
+         openFocus: @escaping () -> Void) {
+        self.store = store
+        self.date = date
+        self.calendar = calendar
+        self.filter = filter
+        self.referenceToday = referenceToday
+        self.openFocus = openFocus
+        _records = routineRecords(on: RoutineDay(date, calendar: calendar))
+    }
+
+    private var day: RoutineDay { RoutineDay(date, calendar: calendar) }
+    private var today: RoutineDay { RoutineDay(referenceToday, calendar: calendar) }
+
+    private var projected: Result<[RoutineOccurrence], Error> {
+        // The query inputs invalidate this projection when another screen saves a routine.
+        _ = (definitions.count, revisions.count, records.count)
+        return Result {
+            let catalog = TagIndex(tags: tags)
+            return try store.occurrences(on: day).filter {
+                $0.isScheduled && catalog.matches($0.spec.tagKeys, filter: filter)
+            }
+        }
+    }
+
+    var body: some View {
+        switch projected {
+        case .failure:
+            Button(action: openFocus) {
+                Label("Couldn’t open routines. Try again.", systemImage: "exclamationmark.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+                    .frame(minHeight: 44, alignment: .leading)
+            }
+        case .success(let occurrences):
+            if !occurrences.isEmpty || lastNonEmptyDay == day {
+                VStack(alignment: .leading, spacing: 8) {
+                    Button(action: openFocus) {
+                        HStack(spacing: 10) {
+                            Text("Routines")
+                                .font(.title3.weight(.semibold))
+                            Spacer(minLength: 0)
+                            if !occurrences.isEmpty {
+                                Text(progressText(occurrences))
+                                    .font(Theme.rowMetadata.monospacedDigit())
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.muted)
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("View all routines")
+                    .accessibilityValue(occurrences.isEmpty ? "None scheduled" : progressText(occurrences))
+                    .accessibilityAddTraits(.isHeader)
+                    if usesGroups(occurrences), display != RoutinePlannerDisplay.expanded.rawValue,
+                       day == RoutineDay(.now, calendar: calendar), let next = nextTimed(in: occurrences) {
+                        Text("Next: \(next.spec.title) at \(timeText(next.slot, calendar: calendar))")
+                            .font(Theme.rowMetadata)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    RoutineOccurrenceList(store: store, calendar: calendar, occurrences: occurrences,
+                                          grouped: usesGroups(occurrences), startExpanded: display == RoutinePlannerDisplay.expanded.rawValue,
+                                          today: today, canRecord: day <= today)
+                        .id(day)
+                }
+                .padding(.top, 16)
+                .padding(.bottom, 10)
+                .onChange(of: occurrences.count, initial: true) { _, count in
+                    if count > 0 { lastNonEmptyDay = day }
+                }
+                .onChange(of: day) { _, selected in
+                    if !occurrences.isEmpty { lastNonEmptyDay = selected }
+                }
+            }
+        }
+    }
+
+    private func usesGroups(_ occurrences: [RoutineOccurrence]) -> Bool {
+        display != RoutinePlannerDisplay.automatic.rawValue || occurrences.count > 4
+    }
+
+    private func nextTimed(in occurrences: [RoutineOccurrence]) -> RoutineOccurrence? {
+        let now = Date.now
+        return occurrences.compactMap { occurrence -> (RoutineOccurrence, Date)? in
+            guard occurrence.completedAt == nil, occurrence.skippedAt == nil,
+                  let start = occurrence.scheduledInstant(in: calendar), start >= now else { return nil }
+            return (occurrence, start)
+        }.min { $0.1 < $1.1 }?.0
+    }
+}
+
+struct RoutineFocusView: View {
+    let store: RoutineStore
+    let date: Date
+    let calendar: Calendar
+    let filter: UUID?
+    let startInLibrary: Bool
+    let initialOccurrence: RoutineOccurrence?
+    let addRoutine: (() -> Void)?
+    let referenceToday: Date
+
+    @Environment(\.dismiss) private var dismiss
+    @Query private var definitions: [RoutineDefinition]
+    @Query private var revisions: [RoutineRevision]
+    @Query private var records: [RoutineOccurrenceRecord]
+    @Query(sort: \WeekTag.name) private var tags: [WeekTag]
+    @State private var editing: RoutineEditorSelection?
+    @State private var completedHidden = false
+
+    init(store: RoutineStore, date: Date, calendar: Calendar, filter: UUID?, startInLibrary: Bool = false,
+         initialOccurrence: RoutineOccurrence? = nil, addRoutine: (() -> Void)? = nil, referenceToday: Date = .now) {
+        self.store = store
+        self.date = date
+        self.calendar = calendar
+        self.filter = filter
+        self.startInLibrary = startInLibrary
+        self.initialOccurrence = initialOccurrence
+        self.addRoutine = addRoutine
+        self.referenceToday = referenceToday
+        _records = routineRecords(on: RoutineDay(date, calendar: calendar))
+    }
+
+    private var day: RoutineDay { RoutineDay(date, calendar: calendar) }
+    private var today: RoutineDay { RoutineDay(referenceToday, calendar: calendar) }
+
+    private var projected: Result<([RoutineOccurrence], hasOverlap: Bool), Error> {
+        _ = (definitions.count, revisions.count, records.count)
+        return Result {
+            let projected = try store.occurrences(on: day)
+            if let initialOccurrence {
+                return (projected.filter { $0.id == initialOccurrence.id }, false)
+            }
+            let rows = projected.filter(\.isScheduled)
+            let catalog = TagIndex(tags: tags)
+            let visible = rows.filter { catalog.matches($0.spec.tagKeys, filter: filter) }
+            let allTimed = rows.compactMap { RoutineAvailability.interval(for: $0, calendar: calendar) }
+            let visibleTimed = visible.compactMap { RoutineAvailability.interval(for: $0, calendar: calendar) }
+            let hasOverlap = day >= today && visibleTimed.contains {
+                !RoutineAvailability.conflicts(for: $0, among: allTimed).isEmpty
+            }
+            return (visible, hasOverlap)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if startInLibrary {
+                    RoutineLibraryView(store: store, calendar: calendar)
+                } else {
+                    dayPage
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", action: { dismiss() })
+                }
+                if !startInLibrary && initialOccurrence == nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button {
+                            if let addRoutine { addRoutine() }
+                            else { editing = .new(filter: filter) }
+                        } label: {
+                            Image(systemName: "plus")
+                                .accessibilityLabel("Add a routine")
+                        }
+                    }
+                }
+            }
+        }
+        .sheet(item: $editing) { selection in
+            RoutineEditorSheet(store: store, calendar: calendar, selection: selection)
+        }
+        .tint(Theme.time)
+    }
+
+    private var dayPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
+                    .font(.headline)
+                if initialOccurrence == nil {
+                    NavigationLink {
+                        RoutineLibraryView(store: store, calendar: calendar)
+                    } label: {
+                        Label("Manage routines", systemImage: "slider.horizontal.3")
+                            .foregroundStyle(Theme.time)
+                            .frame(minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    if let filter, let tag = TagIndex(tags: tags).tag(filter) {
+                        Text("Showing \(tag.name) routines")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                dayContents
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .navigationTitle(initialOccurrence?.spec.title ?? "Routines")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private var dayContents: some View {
+        switch projected {
+        case .failure(let error):
+            Text(error.localizedDescription)
+                .font(.subheadline)
+                .foregroundStyle(Theme.muted)
+        case .success(let projection):
+            let occurrences = projection.0
+            if occurrences.isEmpty {
+                Text(initialOccurrence == nil ? "No routines scheduled for this day." : "This occurrence is no longer scheduled for this day.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+                if initialOccurrence == nil {
+                    Button("Create a routine") { editing = .new(filter: filter) }
+                        .frame(minHeight: 44)
+                }
+            } else {
+                Text(progressText(occurrences))
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(Theme.muted)
+                if initialOccurrence == nil && occurrences.contains(where: { $0.completedAt != nil }) {
+                    Toggle("Hide completed", isOn: $completedHidden)
+                        .font(.subheadline)
+                        .frame(minHeight: 44)
+                }
+                if projection.hasOverlap {
+                    Label("Scheduled routine times overlap", systemImage: "exclamationmark.circle")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+            let visible = completedHidden ? occurrences.filter { $0.completedAt == nil } : occurrences
+            RoutineOccurrenceList(store: store, calendar: calendar, occurrences: visible,
+                                  grouped: initialOccurrence == nil && visible.count > 4,
+                                  startExpanded: initialOccurrence != nil, today: today, canRecord: day <= today,
+                                  initialGroup: routineDayparts.first { part in
+                                      visible.contains { $0.slot.daypart == part && $0.completedAt == nil && $0.skippedAt == nil }
+                                  })
+        }
+    }
+}
+
+private func routineRecords(on day: RoutineDay) -> Query<RoutineOccurrenceRecord, [RoutineOccurrenceRecord]> {
+    let dayKey = day.rawValue
+    return Query(filter: #Predicate<RoutineOccurrenceRecord> {
+        $0.scheduledDayKey == dayKey || $0.originalDayKey == dayKey
+    })
+}
+
+private enum RoutinePlannerDisplay: String, CaseIterable, Identifiable {
+    case automatic, collapsed, expanded
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .automatic: return "Automatic"
+        case .collapsed: return "Collapsed groups"
+        case .expanded: return "Expanded groups"
+        }
+    }
+}
+
+private func progressText(_ rows: [RoutineOccurrence]) -> String {
+    let relevant = rows.filter { $0.skippedAt == nil }
+    return relevant.isEmpty ? "All skipped" : "\(relevant.filter { $0.completedAt != nil }.count) of \(relevant.count) done"
+}
+
+private let routineDayparts: [RoutineDaypart] = [.morning, .afternoon, .evening, .beforeBed, .anytime]
+
+private func daypartTitle(_ value: RoutineDaypart) -> String {
+    switch value {
+    case .morning: return "Morning"
+    case .afternoon: return "Afternoon"
+    case .evening: return "Evening"
+    case .beforeBed: return "Before bed"
+    case .anytime: return "Anytime"
+    }
+}
+
+private func timeText(_ slot: RoutineSlot, calendar: Calendar) -> String {
+    if let minutes = slot.minutes {
+        return clockLabel(minutes, calendar: calendar)
+    }
+    if let context = slot.context, !context.isEmpty { return context }
+    return daypartTitle(slot.daypart)
+}
+
+private struct RoutineOccurrenceList: View {
+    private struct MoveSelection: Identifiable {
+        let occurrence: RoutineOccurrence
+        var id: String { occurrence.id }
+    }
+
+    let store: RoutineStore
+    let calendar: Calendar
+    let occurrences: [RoutineOccurrence]
+    let grouped: Bool
+    let startExpanded: Bool
+    let today: RoutineDay
+    let canRecord: Bool
+    var initialGroup: RoutineDaypart? = nil
+
+    @AppStorage("routinePlannerDisplay") private var display = RoutinePlannerDisplay.automatic.rawValue
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var expandedGroups: Set<RoutineDaypart> = []
+    @State private var closedSteps: Set<String> = []
+    @State private var expandedSteps: Set<String> = []
+    @State private var moveSelection: MoveSelection?
+    @State private var undo: RoutineUndo?
+    @State private var updateMessage = ""
+    @State private var issue: String?
+    @State private var feedback = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if grouped {
+                ForEach(routineDayparts, id: \.self) { part in
+                    let rows = occurrences.filter { $0.slot.daypart == part }
+                    if !rows.isEmpty {
+                        daypartGroup(part, rows: rows)
+                    }
+                }
+            } else {
+                routineRows(occurrences)
+            }
+            if let undo {
+                RoutineFeedbackLine(message: updateMessage) { undoChange(undo) } hide: { self.undo = nil }
+            }
+        }
+        .task { resetDisclosure() }
+        .onChange(of: display) { _, _ in resetDisclosure() }
+        .sensoryFeedback(.selection, trigger: feedback)
+        .sheet(item: $moveSelection) { selection in
+            RoutineMoveSheet(store: store, calendar: calendar, occurrence: selection.occurrence) { receipt in
+                register(receipt, message: "Routine moved")
+            }
+        }
+        .alert("Couldn’t update routine", isPresented: issuePresented) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(issue ?? "")
+        }
+    }
+
+    private var issuePresented: Binding<Bool> {
+        Binding(get: { issue != nil }, set: { if !$0 { issue = nil } })
+    }
+
+    private func resetDisclosure() {
+        expandedGroups = startExpanded ? Set(routineDayparts) : Set(initialGroup.map { [$0] } ?? [])
+    }
+
+    private func daypartGroup(_ part: RoutineDaypart, rows: [RoutineOccurrence]) -> some View {
+        let isExpanded = expandedGroups.contains(part)
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                    if isExpanded { expandedGroups.remove(part) }
+                    else { expandedGroups.insert(part) }
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Text(daypartTitle(part)).font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 0)
+                    Text(progressText(rows))
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(Theme.muted)
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            if isExpanded { routineRows(rows) }
+            Line()
+        }
+    }
+
+    private func routineRows(_ rows: [RoutineOccurrence]) -> some View {
+        ForEach(rows, id: \.id) { occurrence in
+            occurrenceRow(occurrence)
+            Line()
+        }
+    }
+
+    private func occurrenceRow(_ occurrence: RoutineOccurrence) -> some View {
+        let hasSteps = !occurrence.spec.steps.isEmpty
+        let isExpanded = expandedSteps.contains(occurrence.id) ||
+            (startExpanded && !grouped && !closedSteps.contains(occurrence.id))
+        let skipped = occurrence.skippedAt != nil
+        let done = occurrence.completedAt != nil
+        let status = occurrence.status(asOf: today)
+        let timing = timeText(occurrence.slot, calendar: calendar)
+        let details = hasSteps && !done && !skipped
+            ? "\(timing) · \(occurrence.completedStepCount) of \(occurrence.spec.steps.count) steps"
+            : status == .pending ? timing : "\(timing) · \(status.rawValue)"
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 0) {
+                if hasSteps {
+                    Button {
+                        toggleSteps(occurrence.id, isExpanded: isExpanded)
+                    } label: {
+                        Image(systemName: occurrence.spec.symbol)
+                            .foregroundStyle(done || occurrence.spec.color != nil ? RoutineAppearance.accent(occurrence.spec.color) : Theme.muted)
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isExpanded ? "Hide \(occurrence.spec.title) steps" : "Show \(occurrence.spec.title) steps")
+                } else {
+                    Button {
+                        perform(done ? "Routine reopened" : "Routine completed") { try store.toggle(occurrence) }
+                    } label: {
+                        Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                            .font(.body)
+                            .foregroundStyle(done ? RoutineAppearance.accent(occurrence.spec.color) : Theme.muted)
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canRecord || skipped)
+                    .accessibilityLabel(done ? "Reopen \(occurrence.spec.title)" : "Complete \(occurrence.spec.title)")
+                    .accessibilityValue("\(timing). \(status.rawValue)")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(occurrence.spec.title)
+                        .font(Theme.rowTitle)
+                        .foregroundStyle(skipped ? Theme.muted : .white)
+                    Text(details)
+                        .font(Theme.rowMetadata.monospacedDigit())
+                        .foregroundStyle(Theme.muted)
+                    if startExpanded, let time = occurrence.completedAt {
+                        Text("Recorded \(time.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
+                            .font(Theme.rowMetadata)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    if startExpanded, occurrence.originalDay != occurrence.scheduledDay,
+                       let original = occurrence.originalDay.date(in: calendar) {
+                        Text("Moved from \(original.formatted(.dateTime.month(.abbreviated).day()))")
+                            .font(Theme.rowMetadata)
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                occurrenceMenu(occurrence, hasSteps: hasSteps, isExpanded: isExpanded)
+            }
+            if hasSteps && isExpanded {
+                steps(for: occurrence)
+                    .padding(.leading, 16)
+                    .padding(.bottom, 6)
+            }
+        }
+    }
+
+    private func occurrenceMenu(_ occurrence: RoutineOccurrence, hasSteps: Bool, isExpanded: Bool) -> some View {
+        Menu {
+            if hasSteps {
+                Button(isExpanded ? "Hide steps" : "Show steps") { toggleSteps(occurrence.id, isExpanded: isExpanded) }
+            }
+            if canRecord {
+                if occurrence.completedAt != nil || occurrence.skippedAt != nil {
+                    Button("Reopen", systemImage: "arrow.uturn.backward") {
+                        perform("Routine reopened") { try store.reopen(occurrence) }
+                    }
+                } else {
+                    Button(hasSteps ? "Mark all done" : "Mark done", systemImage: "checkmark") {
+                        perform("Routine completed") { try store.markAllDone(occurrence) }
+                    }
+                }
+            }
+            if occurrence.completedAt == nil && occurrence.skippedAt == nil {
+                Button("Skip this occurrence", systemImage: "forward.end") {
+                    perform("Routine skipped") { try store.skip(occurrence) }
+                }
+                Button("Move to another day", systemImage: "calendar") {
+                    moveSelection = MoveSelection(occurrence: occurrence)
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Actions for \(occurrence.spec.title)")
+    }
+
+    private func steps(for occurrence: RoutineOccurrence) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(occurrence.spec.steps, id: \.id) { step in
+                let checked = occurrence.completedSteps[step.id] != nil
+                Button {
+                    perform(checked ? "Step reopened" : "Step completed") {
+                        try store.toggle(occurrence, stepID: step.id)
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(checked ? Theme.time : Theme.muted)
+                            .accessibilityHidden(true)
+                        Text(step.title)
+                            .foregroundStyle(checked ? Theme.muted : .white)
+                        Spacer(minLength: 0)
+                    }
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canRecord || occurrence.skippedAt != nil)
+                .accessibilityLabel(step.title)
+                .accessibilityValue(checked ? "Done" : "Not checked off")
+                .accessibilityHint(checked ? "Reopen step" : "Complete step")
+            }
+            if canRecord && occurrence.completedAt == nil && occurrence.skippedAt == nil {
+                Button("Mark all done") {
+                    perform("Routine completed") { try store.markAllDone(occurrence) }
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.time)
+                .frame(minHeight: 44)
+            }
+        }
+    }
+
+    private func toggleSteps(_ id: String, isExpanded: Bool) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+            if isExpanded {
+                closedSteps.insert(id)
+                expandedSteps.remove(id)
+            } else {
+                closedSteps.remove(id)
+                expandedSteps.insert(id)
+            }
+        }
+    }
+
+    private func perform(_ message: String, change: () throws -> RoutineUndo) {
+        do { register(try change(), message: message) }
+        catch { issue = error.localizedDescription }
+    }
+
+    private func register(_ receipt: RoutineUndo, message: String) {
+        undo = receipt
+        updateMessage = message
+        feedback += 1
+    }
+
+    private func undoChange(_ receipt: RoutineUndo) {
+        do {
+            try store.undo(receipt)
+            undo = nil
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+}
+
+private struct RoutineFeedbackLine: View {
+    let message: String
+    let undo: () -> Void
+    let hide: () -> Void
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(Theme.muted)
+                .accessibilityAddTraits(.updatesFrequently)
+            Spacer(minLength: 0)
+            Button("Undo", action: undo)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.time)
+                .frame(minWidth: 44, minHeight: 44)
+            Button(action: hide) {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Dismiss undo")
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct RoutineMoveSheet: View {
+    let store: RoutineStore
+    let calendar: Calendar
+    let occurrence: RoutineOccurrence
+    let finished: (RoutineUndo) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var destination: Date
+    @State private var collision = false
+    @State private var issue: String?
+
+    init(store: RoutineStore, calendar: Calendar, occurrence: RoutineOccurrence,
+         finished: @escaping (RoutineUndo) -> Void) {
+        self.store = store
+        self.calendar = calendar
+        self.occurrence = occurrence
+        self.finished = finished
+        let scheduled = occurrence.scheduledDay.date(in: calendar) ?? .now
+        _destination = State(initialValue: calendar.date(byAdding: .day, value: 1, to: scheduled) ?? scheduled)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                DatePicker("Move to", selection: $destination, displayedComponents: .date)
+                if let issue {
+                    Text(issue).font(.footnote).foregroundStyle(Theme.muted)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle("Move routine")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Move") { move(keepBoth: false) }
+                        .disabled(RoutineDay(destination, calendar: calendar) == occurrence.scheduledDay)
+                }
+            }
+            .confirmationDialog("This routine is already scheduled on that day.", isPresented: $collision,
+                                titleVisibility: .visible) {
+                Button("Move and keep both") { move(keepBoth: true) }
+                Button("Choose another day", role: .cancel) {}
+            }
+        }
+        .tint(Theme.time)
+    }
+
+    private func move(keepBoth: Bool) {
+        let day = RoutineDay(destination, calendar: calendar)
+        do {
+            let receipt = try store.move(occurrence, to: day, allowCollision: keepBoth)
+            finished(receipt)
+            dismiss()
+        } catch RoutineError.collision {
+            collision = true
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+}
+
+private struct RoutineLibraryView: View {
+    let store: RoutineStore
+    let calendar: Calendar
+
+    @Query private var definitions: [RoutineDefinition]
+    @Query private var revisions: [RoutineRevision]
+    @AppStorage("routinePlannerDisplay") private var display = RoutinePlannerDisplay.automatic.rawValue
+    @State private var editing: RoutineEditorSelection?
+    @State private var selectedState: RoutineDefinitionState = .active
+
+    private var summaries: Result<[RoutineSummary], Error> {
+        _ = (definitions.count, revisions.count)
+        return Result { try store.summaries(asOf: RoutineDay(.now, calendar: calendar)) }
+    }
+
+    var body: some View {
+        Form {
+            Section("Routine library") {
+                Picker("Status", selection: $selectedState) {
+                    ForEach(RoutineDefinitionState.allCases, id: \.self) { state in
+                        Text(state.rawValue.capitalized).tag(state)
+                    }
+                }
+                selectionRows
+                Button("Create a routine", systemImage: "plus") { editing = .new(filter: nil) }
+                Menu("Start from a template", systemImage: "sparkles") {
+                    Button("Weekly Reset", systemImage: "calendar") { editing = .weeklyReset }
+                }
+            }
+            Section {
+                Picker("Routine groups", selection: $display) {
+                    ForEach(RoutinePlannerDisplay.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+            } header: {
+                Text("Planner")
+            } footer: {
+                Text("Automatic displays up to four occurrences inline. Larger groups use daypart summaries.")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle("Manage routines")
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(Theme.time)
+        .sheet(item: $editing) { selection in
+            RoutineEditorSheet(store: store, calendar: calendar, selection: selection)
+        }
+    }
+
+    @ViewBuilder
+    private var selectionRows: some View {
+        switch summaries {
+        case .failure(let error):
+            Text(error.localizedDescription)
+                .font(.subheadline)
+                .foregroundStyle(Theme.muted)
+        case .success(let summaries):
+            let visible = summaries.filter { $0.state == selectedState }
+            if visible.isEmpty {
+                Text("No \(selectedState.rawValue) routines.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+            } else {
+                ForEach(visible) { summary in
+                    NavigationLink {
+                        RoutineOverview(store: store, calendar: calendar, id: summary.id)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: summary.spec.symbol)
+                                .foregroundStyle(Theme.time)
+                                .frame(width: 22)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(summary.spec.title).font(Theme.rowTitle)
+                                Text(summary.spec.summary)
+                                    .font(Theme.rowMetadata)
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            .frame(minHeight: 44, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct RoutineOverview: View {
+    let store: RoutineStore
+    let calendar: Calendar
+    let id: UUID
+
+    @Query private var revisions: [RoutineRevision]
+    @Query private var records: [RoutineOccurrenceRecord]
+    @Environment(\.dismiss) private var dismiss
+    @State private var edit: RoutineEditorSelection?
+    @State private var pauseUntil = false
+    @State private var resumeDate = Date.now
+    @State private var confirmDeletion = false
+    @State private var issue: String?
+    @State private var undo: RoutineUndo?
+    @State private var updateMessage = ""
+
+    init(store: RoutineStore, calendar: Calendar, id: UUID) {
+        self.store = store
+        self.calendar = calendar
+        self.id = id
+        let today = RoutineDay(.now, calendar: calendar)
+        let start = today.adding(days: -7)?.rawValue ?? today.rawValue
+        let end = today.rawValue
+        _records = Query(filter: #Predicate<RoutineOccurrenceRecord> {
+            $0.routineID == id && (($0.scheduledDayKey >= start && $0.scheduledDayKey < end) ||
+                ($0.originalDayKey >= start && $0.originalDayKey < end))
+        })
+        _resumeDate = State(initialValue: calendar.date(byAdding: .day, value: 7, to: .now) ?? .now)
+    }
+
+    private var today: RoutineDay { RoutineDay(.now, calendar: calendar) }
+    private var earliestResumeDate: Date { today.adding(days: 1)?.date(in: calendar) ?? .now }
+
+    private var summary: Result<RoutineSummary?, Error> {
+        _ = revisions.count
+        return Result { try store.summaries(asOf: today).first { $0.id == id } }
+    }
+
+    var body: some View {
+        Form {
+            switch summary {
+            case .failure(let error):
+                Text(error.localizedDescription)
+                    .foregroundStyle(Theme.muted)
+            case .success(.none):
+                Text("This routine is no longer available.")
+                    .foregroundStyle(Theme.muted)
+            case .success(.some(let summary)):
+                overviewSections(summary)
+            }
+            if let undo {
+                RoutineFeedbackLine(message: updateMessage) { undoChange(undo) } hide: { self.undo = nil }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle("Routine details")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $edit) { selection in
+            RoutineEditorSheet(store: store, calendar: calendar, selection: selection) { receipt in
+                register(receipt, "Routine updated")
+            }
+        }
+        .sheet(isPresented: $pauseUntil) { pauseSheet }
+        .confirmationDialog("Delete this routine and its history?", isPresented: $confirmDeletion, titleVisibility: .visible) {
+            Button("Delete routine and history", role: .destructive) {
+                do { try store.delete(id); dismiss() }
+                catch { issue = error.localizedDescription }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Archiving keeps scheduled activity and progress you’ve already recorded.")
+        }
+        .alert("Couldn’t update routine", isPresented: Binding(get: { issue != nil }, set: { if !$0 { issue = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(issue ?? "")
+        }
+        .tint(Theme.time)
+    }
+
+    @ViewBuilder
+    private func overviewSections(_ summary: RoutineSummary) -> some View {
+        Section {
+            Text(summary.spec.title).font(.title3.weight(.semibold))
+            LabeledContent("Repeats", value: summary.spec.summary)
+            LabeledContent("Status", value: summary.state.rawValue.capitalized)
+            if let resume = summary.resumeDay?.date(in: calendar), summary.state == .paused {
+                LabeledContent("Resumes", value: resume.formatted(.dateTime.month(.abbreviated).day()))
+            }
+            if !summary.spec.notes.isEmpty {
+                Text(summary.spec.notes)
+                    .font(Theme.rowMetadata)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        consistency
+        Section {
+            Button("Edit future occurrences") { edit = .existing(summary) }
+            switch summary.state {
+            case .active:
+                Button("Pause routine") {
+                    change("Routine paused") { try store.pause(id, on: today) }
+                }
+                Button("Pause until…") { pauseUntil = true }
+            case .paused:
+                Button("Resume routine") {
+                    change("Routine resumed") { try store.resume(id, on: today) }
+                }
+            case .archived:
+                Button("Restore routine") {
+                    change("Routine restored") { try store.resume(id, on: today) }
+                }
+            }
+            if summary.state != .archived {
+                Button("Archive routine") {
+                    change("Routine archived") { try store.archive(id, on: today) }
+                }
+            }
+            Button("Delete routine", role: .destructive) { confirmDeletion = true }
+        }
+    }
+
+    @ViewBuilder
+    private var consistency: some View {
+        let _ = records.count
+        if let from = today.adding(days: -7), let through = today.adding(days: -1),
+           let projected = try? store.occurrences(from: from, through: through) {
+            let rows = projected.filter { $0.routineID == id }
+            let counted = rows.filter { $0.skippedAt == nil }
+            if !rows.isEmpty {
+                Section {
+                    LabeledContent("Completed", value: "\(counted.filter { $0.completedAt != nil }.count) of \(counted.count)")
+                    let partial = counted.filter { $0.status(asOf: today) == .partial }.count
+                    if partial > 0 { LabeledContent("Partially completed", value: String(partial)) }
+                    let skipped = rows.count - counted.count
+                    if skipped > 0 { LabeledContent("Skipped", value: String(skipped)) }
+                } header: {
+                    Text("Last 7 days")
+                } footer: {
+                    Text("Includes the previous seven days. Skipped occurrences are excluded from the completion total.")
+                }
+            }
+        }
+    }
+
+    private var pauseSheet: some View {
+        NavigationStack {
+            Form {
+                DatePicker("Resume on", selection: $resumeDate, in: earliestResumeDate..., displayedComponents: .date)
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle("Pause routine")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { pauseUntil = false } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Pause") {
+                        pauseUntil = false
+                        change("Routine paused") { try store.pause(id, on: today, resumeOn: RoutineDay(resumeDate, calendar: calendar)) }
+                    }
+                }
+            }
+        }
+        .tint(Theme.time)
+    }
+
+    private func change(_ message: String, commit: () throws -> RoutineUndo) {
+        do { register(try commit(), message) }
+        catch { issue = error.localizedDescription }
+    }
+
+    private func register(_ receipt: RoutineUndo, _ message: String) {
+        undo = receipt
+        updateMessage = message
+    }
+
+    private func undoChange(_ receipt: RoutineUndo) {
+        do {
+            try store.undo(receipt)
+            undo = nil
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+}
+
+private enum RoutineEditorSelection: Identifiable {
+    case new(filter: UUID?)
+    case weeklyReset
+    case existing(RoutineSummary)
+
+    var id: String {
+        switch self {
+        case .new: return "new"
+        case .weeklyReset: return "weekly-reset"
+        case .existing(let routine): return routine.id.uuidString
+        }
+    }
+
+    var initialSpec: RoutineSpec {
+        switch self {
+        case .new(let filter):
+            return RoutineSpec(title: "", tagKeys: filter.map { [$0] } ?? [])
+        case .weeklyReset:
+            return RoutineSpec(title: "Weekly Reset", symbol: "repeat", rule: .weekdays([1]),
+                               slots: [RoutineSlot(daypart: .evening)], steps: [
+                                   RoutineStep(title: "Review unfinished tasks"),
+                                   RoutineStep(title: "Look at the week ahead"),
+                                   RoutineStep(title: "Choose next week’s priorities"),
+                                   RoutineStep(title: "Check for anything missing")
+                               ])
+        case .existing(let routine):
+            return routine.spec
+        }
+    }
+
+    var existingID: UUID? {
+        if case .existing(let routine) = self { return routine.id }
+        return nil
+    }
+}
+
+private struct RoutineEditorSheet: View {
+    let store: RoutineStore
+    let calendar: Calendar
+    let selection: RoutineEditorSelection
+    let saved: ((RoutineUndo) -> Void)?
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var context
+    @Query(sort: \WeekTag.name) private var tags: [WeekTag]
+    @State private var spec: RoutineSpec
+    @State private var tagNames: [String] = []
+    @State private var showTags = false
+    @State private var effectiveDate: Date
+    @State private var issue: String?
+
+    init(store: RoutineStore, calendar: Calendar, selection: RoutineEditorSelection,
+         saved: ((RoutineUndo) -> Void)? = nil) {
+        self.store = store
+        self.calendar = calendar
+        self.selection = selection
+        self.saved = saved
+        _spec = State(initialValue: selection.initialSpec)
+        let tomorrow = RoutineDay(.now, calendar: calendar).adding(days: 1)?.date(in: calendar) ?? .now
+        _effectiveDate = State(initialValue: tomorrow)
+    }
+
+    private var earliestEffectiveDate: Date {
+        let tomorrow = RoutineDay(.now, calendar: calendar).adding(days: 1)?.date(in: calendar) ?? .now
+        return calendar.startOfDay(for: tomorrow)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if case .weeklyReset = selection {
+                        Text("Edit the schedule or steps before adding this routine.")
+                            .font(Theme.rowMetadata)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    TextField("Routine name", text: $spec.title, axis: .vertical)
+                        .font(.title3.weight(.semibold))
+                        .padding(12)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    Button { showTags = true } label: {
+                        LabeledContent("Tags", value: tagNames.isEmpty ? "Add tags" : tagNames.joined(separator: ", "))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if selection.existingID != nil {
+                        DatePicker("Changes begin", selection: $effectiveDate, in: earliestEffectiveDate..., displayedComponents: .date)
+                    }
+                    RoutineSpecFields(spec: $spec, calendar: calendar)
+                    if let issue {
+                        Text(issue)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.time)
+                    }
+                }
+                .padding(20)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Theme.background.ignoresSafeArea())
+            .navigationTitle(selection.existingID == nil ? "New routine" : "Edit future occurrences")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(selection.existingID == nil ? "Add" : "Save", action: commit)
+                        .disabled(spec.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .onAppear {
+            let catalog = TagIndex(tags: tags)
+            tagNames = spec.tagKeys.compactMap { catalog.tag($0)?.name }
+        }
+        .sheet(isPresented: $showTags) { TagPicker(names: $tagNames, tags: tags) }
+        .tint(Theme.time)
+    }
+
+    private func commit() {
+        do {
+            var draft = spec
+            draft.title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            try draft.validate()
+            let resolved = try TagStore(context: context).resolve(tagNames)
+            draft.tagKeys = resolved.map(\.key)
+            draft.tagLabels = Dictionary(uniqueKeysWithValues: resolved.map { ($0.key, $0.name) })
+            let receipt: RoutineUndo
+            if let id = selection.existingID {
+                receipt = try store.edit(id, spec: draft, effectiveOn: RoutineDay(effectiveDate, calendar: calendar))
+            } else {
+                receipt = try store.create(draft)
+            }
+            saved?(receipt)
+            dismiss()
+        } catch {
+            context.rollback()
+            issue = error.localizedDescription
+        }
+    }
+}
+
+/// The same routine fields are available to manual entry and the capture review.
+struct RoutineSpecFields: View {
+    @Binding var spec: RoutineSpec
+    let calendar: Calendar
+    @State private var showSteps: Bool
+    @State private var showDetails = false
+
+    init(spec: Binding<RoutineSpec>, calendar: Calendar) {
+        _spec = spec
+        self.calendar = calendar
+        _showSteps = State(initialValue: !spec.wrappedValue.steps.isEmpty)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            repeatFields
+            RoutineSlotFields(slots: $spec.slots, calendar: calendar)
+            stepsFields
+            DisclosureGroup("More options", isExpanded: $showDetails) {
+                detailsFields
+                    .padding(.top, 6)
+            }
+            .font(.subheadline.weight(.medium))
+            .tint(Theme.time)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var weekdays: Set<Int> {
+        if case .weekdays(let values) = spec.rule { return values }
+        return []
+    }
+
+    private var customRepeat: Binding<Bool> {
+        Binding(get: {
+            if case .weekdays = spec.rule { return true }
+            return false
+        }, set: { spec.rule = $0 ? .weekdays(Set(2...6)) : .daily })
+    }
+
+    private var repeatFields: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Picker("Repeat", selection: customRepeat) {
+                Text("Every day").tag(false)
+                Text("Selected days").tag(true)
+            }
+            .pickerStyle(.menu)
+            .frame(minHeight: 44)
+            if customRepeat.wrappedValue {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 2)], spacing: 5) {
+                    ForEach([2, 3, 4, 5, 6, 7, 1], id: \.self) { day in
+                        Button {
+                            var selected = weekdays
+                            if !selected.insert(day).inserted { selected.remove(day) }
+                            spec.rule = .weekdays(selected)
+                        } label: {
+                            Text(calendar.shortWeekdaySymbols[day - 1])
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .foregroundStyle(weekdays.contains(day) ? Theme.time : Theme.muted)
+                                .background(weekdays.contains(day) ? Theme.blue.opacity(0.16) : Theme.surface,
+                                            in: RoundedRectangle(cornerRadius: 9))
+                        }
+                        .accessibilityLabel(calendar.weekdaySymbols[day - 1])
+                        .accessibilityAddTraits(weekdays.contains(day) ? .isSelected : [])
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Repeat days")
+            }
+        }
+    }
+
+    private var stepsFields: some View {
+        DisclosureGroup(isExpanded: $showSteps) {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach($spec.steps, id: \.id) { $step in
+                    let stepID = step.id
+                    HStack(spacing: 7) {
+                        TextField("Step name", text: $step.title, axis: .vertical)
+                            .font(.subheadline)
+                            .frame(minHeight: 44)
+                        stepActions(id: stepID, name: step.title)
+                    }
+                    Line()
+                }
+                Button("Add a step", systemImage: "plus") {
+                    spec.steps.append(RoutineStep(title: ""))
+                }
+                .foregroundStyle(Theme.time)
+                .frame(minHeight: 44)
+            }
+            .padding(.top, 7)
+        } label: {
+            HStack {
+                Text("Steps").font(.subheadline.weight(.medium))
+                Spacer(minLength: 0)
+                Text(spec.steps.isEmpty ? "Optional" : String(spec.steps.count))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .tint(Theme.time)
+    }
+
+    private func stepActions(id: UUID, name: String) -> some View {
+        Menu {
+            if let index = spec.steps.firstIndex(where: { $0.id == id }) {
+                if index > 0 {
+                    Button("Move earlier", systemImage: "arrow.up") { reorder(id, offset: -1) }
+                }
+                if index + 1 < spec.steps.count {
+                    Button("Move later", systemImage: "arrow.down") { reorder(id, offset: 1) }
+                }
+            }
+            Button("Remove step", systemImage: "trash", role: .destructive) {
+                spec.steps.removeAll { $0.id == id }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .foregroundStyle(Theme.muted)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(name.isEmpty ? "Step options" : "Options for \(name)")
+    }
+
+    private func reorder(_ id: UUID, offset: Int) {
+        guard let index = spec.steps.firstIndex(where: { $0.id == id }),
+              spec.steps.indices.contains(index + offset) else { return }
+        spec.steps.swapAt(index, index + offset)
+    }
+
+    private var detailsFields: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("Notes", text: $spec.notes, axis: .vertical)
+                .frame(minHeight: 44)
+            TextField("Estimated minutes", text: Binding(
+                get: { spec.durationMinutes.map(String.init) ?? "" },
+                set: { spec.durationMinutes = Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            ))
+            .keyboardType(.numberPad)
+            .frame(minHeight: 44)
+            optionalDay("Start date", value: $spec.startDay)
+            optionalDay("End date", value: $spec.endDay)
+            Picker("Icon", selection: $spec.symbol) {
+                ForEach(RoutineAppearance.symbols, id: \.symbol) { choice in
+                    Label(choice.title, systemImage: choice.symbol).tag(choice.symbol)
+                }
+            }
+            .pickerStyle(.menu)
+            .frame(minHeight: 44)
+            Picker("Color", selection: $spec.color) {
+                Text("Weekplan").tag(nil as String?)
+                ForEach(RoutineAppearance.colors, id: \.self) { color in
+                    Text(color).tag(Optional(color))
+                }
+            }
+            .pickerStyle(.menu)
+            .frame(minHeight: 44)
+        }
+        .font(.subheadline)
+    }
+
+    @ViewBuilder
+    private func optionalDay(_ title: String, value: Binding<RoutineDay?>) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { value.wrappedValue != nil },
+            set: { value.wrappedValue = $0 ? RoutineDay(.now, calendar: calendar) : nil }
+        ))
+        .frame(minHeight: 44)
+        if value.wrappedValue != nil {
+            DatePicker(title, selection: Binding(
+                get: { value.wrappedValue?.date(in: calendar) ?? .now },
+                set: { value.wrappedValue = RoutineDay($0, calendar: calendar) }
+            ), displayedComponents: .date)
+        }
+    }
+}
+
+private struct RoutineSlotFields: View {
+    @Binding var slots: [RoutineSlot]
+    let calendar: Calendar
+    @State private var showOptions: Set<UUID> = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach($slots, id: \.id) { $slot in
+                slotFields($slot)
+                Line()
+            }
+            Button("Add another time", systemImage: "plus") {
+                let next = routineDayparts.first(where: { candidate in !slots.contains { $0.daypart == candidate } }) ?? .anytime
+                slots.append(RoutineSlot(daypart: next))
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Theme.time)
+            .frame(minHeight: 44)
+        }
+    }
+
+    private func slotFields(_ slot: Binding<RoutineSlot>) -> some View {
+        let key = slot.wrappedValue.id
+        let expanded = showOptions.contains(key)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Picker("Time of day", selection: slot.daypart) {
+                    ForEach(routineDayparts, id: \.self) { part in
+                        Text(daypartTitle(part)).tag(part)
+                    }
+                }
+                .pickerStyle(.menu)
+                Spacer(minLength: 0)
+                Button {
+                    if expanded { showOptions.remove(key) }
+                    else { showOptions.insert(key) }
+                } label: {
+                    Image(systemName: expanded ? "chevron.up" : "clock")
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(expanded ? "Hide timing options" : "Edit exact time or context")
+            }
+            if expanded {
+                timingOptions(slot)
+                if slots.count > 1 {
+                    Button("Remove occurrence time", role: .destructive) {
+                        slots.removeAll { $0.id == key }
+                        showOptions.remove(key)
+                    }
+                    .frame(minHeight: 44)
+                }
+            } else if slot.wrappedValue.minutes != nil || slot.wrappedValue.context?.isEmpty == false {
+                Text(slot.wrappedValue.title)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(Theme.muted)
+                    .padding(.bottom, 6)
+            }
+        }
+        .font(.subheadline)
+    }
+
+    @ViewBuilder
+    private func timingOptions(_ slot: Binding<RoutineSlot>) -> some View {
+        Toggle("Exact time", isOn: Binding(
+            get: { slot.wrappedValue.minutes != nil },
+            set: { slot.wrappedValue.minutes = $0 ? clockMinutes(.now) : nil }
+        ))
+        if let minutes = slot.wrappedValue.minutes {
+            DatePicker("Time", selection: Binding(
+                get: { clockDate(minutes, on: .now, calendar: calendar) },
+                set: { slot.wrappedValue.minutes = clockMinutes($0) }
+            ), displayedComponents: .hourAndMinute)
+        }
+        TextField("Timing context, e.g. after dinner", text: Binding(
+            get: { slot.wrappedValue.context ?? "" },
+            set: { slot.wrappedValue.context = $0.isEmpty ? nil : $0 }
+        ))
+        .frame(minHeight: 44)
+    }
+
+    private func clockMinutes(_ date: Date) -> Int {
+        calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
+    }
+}
+
+private enum RoutineAppearance {
+    static let symbols: [(symbol: String, title: String)] = [
+        ("repeat", "Routine"), ("sun.max", "Sun"), ("moon.stars", "Moon"), ("bed.double", "Bed"),
+        ("book", "Book"), ("cup.and.saucer", "Coffee"), ("heart", "Care"), ("pawprint", "Pet"),
+        ("drop", "Water"), ("figure.strengthtraining.traditional", "Exercise"), ("house", "Home"),
+        ("laptopcomputer", "Work"), ("sparkles", "Skincare")
+    ]
+    static let colors = ["Mint", "Lavender", "Amber", "Rose"]
+
+    static func accent(_ color: String?) -> Color {
+        switch color {
+        case "Mint": return Color(red: 0.57, green: 0.87, blue: 0.74)
+        case "Lavender": return Color(red: 0.79, green: 0.73, blue: 0.97)
+        case "Amber": return Color(red: 0.95, green: 0.81, blue: 0.55)
+        case "Rose": return Color(red: 0.97, green: 0.69, blue: 0.75)
+        default: return Theme.time
+        }
+    }
+}

@@ -14,6 +14,8 @@ final class SpeechCapture {
     private var sessionActive = false
     private var sessionID = UUID()
 
+    var isListening: Bool { active }
+
     func start(onUpdate: @escaping (String) -> Void, onFinish: @escaping () -> Void,
                onError: @escaping (String) -> Void) async {
         let id = UUID()

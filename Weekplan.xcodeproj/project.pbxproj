@@ -20,6 +20,12 @@
 		100000000000000000000013 /* HistoryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000013; };
 		100000000000000000000014 /* Recurrence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000014; };
 		100000000000000000000015 /* WeekplanFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000015; };
+		100000000000000000000017 /* RoutinePlanning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000017; };
+		100000000000000000000018 /* RoutineStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000018; };
+		100000000000000000000019 /* RoutineViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000019; };
+		100000000000000000000020 /* RoutineCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000020; };
+		100000000000000000000021 /* PlanningPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000021; };
+		100000000000000000000022 /* RoutineAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000022; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -49,6 +55,12 @@
 		200000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Recurrence.swift; sourceTree = "<group>"; };
 		200000000000000000000015 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Verification/WeekplanFlowTests.swift; sourceTree = "<group>"; };
 		200000000000000000000016 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = WeekplanFlowTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		200000000000000000000017 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutinePlanning.swift; sourceTree = "<group>"; };
+		200000000000000000000018 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutineStore.swift; sourceTree = "<group>"; };
+		200000000000000000000019 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutineViews.swift; sourceTree = "<group>"; };
+		200000000000000000000020 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutineCapture.swift; sourceTree = "<group>"; };
+		200000000000000000000021 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanningPreferences.swift; sourceTree = "<group>"; };
+		200000000000000000000022 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutineAvailability.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -67,6 +79,12 @@
 				200000000000000000000013,
 				200000000000000000000012,
 				200000000000000000000011,
+				200000000000000000000017,
+				200000000000000000000018,
+				200000000000000000000019,
+				200000000000000000000020,
+				200000000000000000000021,
+				200000000000000000000022,
 				200000000000000000000010,
 			);
 			path = Weekplan;
@@ -139,6 +157,12 @@
 				100000000000000000000013,
 				100000000000000000000012,
 				100000000000000000000011,
+				100000000000000000000017,
+				100000000000000000000018,
+				100000000000000000000019,
+				100000000000000000000020,
+				100000000000000000000021,
+				100000000000000000000022,
 				100000000000000000000010,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -198,8 +222,8 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Weekplan;
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Weekplan uses the microphone when you add a plan or idea by voice.";
-				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Weekplan transcribes your voice so you can review each plan and idea.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Weekplan uses the microphone when you add a task, idea, or routine by voice.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Weekplan transcribes your voice so you can review your tasks, ideas, and routines.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -219,8 +243,8 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Weekplan;
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Weekplan uses the microphone when you add a plan or idea by voice.";
-				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Weekplan transcribes your voice so you can review each plan and idea.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Weekplan uses the microphone when you add a task, idea, or routine by voice.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Weekplan transcribes your voice so you can review your tasks, ideas, and routines.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;

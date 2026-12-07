@@ -11,6 +11,7 @@ struct CaptureLaunch: Identifiable {
     let sourceTitle: String?
     let sourceIdea: UUID?
     var resuming: ReviewSession? = nil
+    var startRoutine = false
 }
 
 @MainActor
@@ -60,6 +61,7 @@ struct CaptureScreen: View {
     @State private var corrections: [String] = []
     @State private var changedFields: [UUID: [String]] = [:]
     @State private var approvalUndo: [UUID: EntrySnapshot] = [:]
+    @State private var routineApprovalUndo: [UUID: UUID] = [:]
     @State private var approvalPulse = 0
     @State private var fixesOnly = false
     @State private var addedExpanded = false
@@ -96,7 +98,12 @@ struct CaptureScreen: View {
         let linkedDraft = launch.sourceTitle.map {
             CaptureDraft(kind: .plan, title: $0, day: nil, tagNames: launch.parser.defaultTags)
         }
-        let freshStage: Stage = linkedDraft != nil ? .review : launch.mode == .type ? .typing : .listening
+        let manualRoutine = launch.startRoutine
+            ? CaptureDraft(kind: .plan, title: "", tagNames: launch.parser.defaultTags,
+                           routine: RoutineSpec(title: "", startDay: RoutineDay(launch.parser.today, calendar: launch.parser.calendar)))
+            : nil
+        let initialDraft = linkedDraft ?? manualRoutine
+        let freshStage: Stage = initialDraft != nil ? .review : launch.mode == .type ? .typing : .listening
         _stage = State(initialValue: restored.map { $0.drafts.isEmpty ? .typing : .review } ?? freshStage)
         _transcript = State(initialValue: restored?.drafts.isEmpty == true ? restored?.source ?? "" : launch.sourceTitle ?? "")
         _activeTagNames = State(initialValue: launch.parser.defaultTags)
@@ -104,8 +111,8 @@ struct CaptureScreen: View {
         _sourceText = State(initialValue: restored?.source ?? "")
         _sourceKey = State(initialValue: restored?.sourceIdea ?? launch.sourceIdea)
         _sourceNote = State(initialValue: restored?.sourceNote)
-        _drafts = State(initialValue: restored?.drafts ?? [linkedDraft].compactMap { $0 })
-        _startEditingID = State(initialValue: linkedDraft?.id)
+        _drafts = State(initialValue: restored?.drafts ?? [initialDraft].compactMap { $0 })
+        _startEditingID = State(initialValue: initialDraft?.id)
         _flagged = State(initialValue: restored?.flagged ?? [])
         _discarded = State(initialValue: restored?.discarded ?? [])
         _saved = State(initialValue: restored?.approved ?? [])
@@ -113,6 +120,7 @@ struct CaptureScreen: View {
         _corrections = State(initialValue: restored?.corrections ?? [])
         _changedFields = State(initialValue: restored?.changedFields ?? [:])
         _approvalUndo = State(initialValue: restored?.approvalSnapshots ?? [:])
+        _routineApprovalUndo = State(initialValue: restored?.routineApprovalRevisions ?? [:])
     }
 
     private var isLinkedTitle: Bool { purpose == .initial && launch.sourceTitle == transcript }
@@ -128,7 +136,7 @@ struct CaptureScreen: View {
             return [CaptureDraft(kind: .plan, title: transcript, day: nil,
                                  tagNames: activeTagNames)]
         }
-        if OrganizationCommand.parse(transcript) != nil { return [] }
+        if purpose == .initial, OrganizationCommand.parse(transcript) != nil { return [] }
         return parser.drafts(from: transcript, ignoring: ignored)
     }
 
@@ -182,6 +190,9 @@ struct CaptureScreen: View {
             finishTranscript()
         }
         .onChange(of: transcript) { _, _ in ignored = [] }
+        .onChange(of: speech.isListening) { _, listening in
+            if listening { motionStart = .now }
+        }
         .onChange(of: drafts) { _, _ in
             if stage == .review { persist() }
         }
@@ -260,6 +271,7 @@ struct CaptureScreen: View {
                 Button("Read these back", systemImage: "speaker.wave.2", action: readFlagged)
             }
             Button("Add more", systemImage: "plus") { beginInput(.append) }
+            Button("Add routine", systemImage: "repeat") { startRoutineEntry() }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.headline)
@@ -272,7 +284,13 @@ struct CaptureScreen: View {
 
     private var listening: some View {
         VStack(spacing: 16) {
-            if stage == .listening && !finalizingSpeech {
+            if preparingMicrophone {
+                Pebble(width: 132).frame(height: 154)
+                Text("Preparing microphone…")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+                Color.clear.frame(height: 18).accessibilityHidden(true)
+            } else if stage == .listening && !finalizingSpeech {
                 if !reduceMotion && scenePhase == .active {
                     TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
                         listeningIndicator(elapsed: timeline.date.timeIntervalSince(motionStart))
@@ -302,7 +320,7 @@ struct CaptureScreen: View {
                 .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line) }
                 .accessibilityLabel("Transcript: \(transcript)")
                 .accessibilityHidden(transcript.isEmpty)
-            if stage == .listening && !finalizingSpeech {
+            if stage == .listening && !finalizingSpeech && !preparingMicrophone {
                 Button {
                     if speech.finish() { finalizingSpeech = true }
                     else { speech.stop(); finishTranscript() }
@@ -316,6 +334,11 @@ struct CaptureScreen: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 22)
+    }
+
+    private var preparingMicrophone: Bool {
+        stage == .listening && !finalizingSpeech && !(launch.mode == .demo && purpose == .initial)
+            && !speech.isListening
     }
 
     private func listeningIndicator(elapsed: TimeInterval?) -> some View {
@@ -374,10 +397,16 @@ struct CaptureScreen: View {
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
                 .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line) }
             ForEach(Array((purpose == .correct ? [] : preview).prefix(4).enumerated()), id: \.offset) { _, draft in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(draft.title).font(.subheadline).foregroundStyle(Theme.muted)
-                    if !draft.tagNames.isEmpty {
-                        TagChip(title: draft.tagNames.joined(separator: " · "))
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(draft.title).font(.subheadline).foregroundStyle(Theme.muted)
+                        if !draft.tagNames.isEmpty {
+                            TagChip(title: draft.tagNames.joined(separator: " · "))
+                        }
+                    }
+                    if let routine = draft.routine {
+                        Label(routine.summary, systemImage: "repeat")
+                            .font(.footnote).foregroundStyle(Theme.muted)
                     }
                 }
             }
@@ -431,6 +460,8 @@ struct CaptureScreen: View {
                 if purpose == .initial {
                     Button("Enter details manually") { startManualEntry() }
                         .frame(minHeight: 44)
+                    Button("Add routine") { startRoutineEntry() }
+                        .frame(minHeight: 44)
                 }
             }
             .font(.subheadline.weight(.semibold))
@@ -457,15 +488,21 @@ struct CaptureScreen: View {
                 DisclosureGroup("Added · \(saved.count)", isExpanded: $addedExpanded) {
                     ForEach(drafts.filter { saved.contains($0.id) }) { draft in
                         HStack(spacing: 12) {
-                            Button {
-                                receiptEntry = savedEntries.first { $0.key == draft.id }
-                            } label: {
-                                Label(draft.title, systemImage: "checkmark.circle")
+                            if draft.routine != nil {
+                                Label(draft.title, systemImage: "repeat")
                                     .frame(minHeight: 44, alignment: .leading)
+                                    .accessibilityValue("Routine added")
+                            } else {
+                                Button {
+                                    receiptEntry = savedEntries.first { $0.key == draft.id }
+                                } label: {
+                                    Label(draft.title, systemImage: "checkmark.circle")
+                                        .frame(minHeight: 44, alignment: .leading)
+                                }
+                                .disabled(!savedEntries.contains { $0.key == draft.id })
                             }
-                            .disabled(!savedEntries.contains { $0.key == draft.id })
                             Spacer(minLength: 0)
-                            if approvalUndo[draft.id] != nil {
+                            if approvalUndo[draft.id] != nil || routineApprovalUndo[draft.id] != nil {
                                 Button("Undo add") { undoItem(draft.id) }
                                     .foregroundStyle(Theme.time)
                                     .frame(minHeight: 44)
@@ -497,18 +534,20 @@ struct CaptureScreen: View {
             VStack(alignment: .leading, spacing: 7) {
                 let count = reviewState.waitingCount
                 Text(startEditingID != nil && drafts.count == 1 && count == 1
-                     ? (drafts.first?.kind == .idea ? "New idea" : "New task")
+                     ? (drafts.first?.routine != nil ? "New routine" : drafts.first?.kind == .idea ? "New idea" : "New task")
                      : count == 0 ? "Review complete" : count == 1 ? "Review 1 item" : "Review \(count) items")
                     .font(.largeTitle.weight(.bold))
                     .tracking(-1)
                     .accessibilityAddTraits(.isHeader)
                 let pending = reviewState.pending
-                let tasks = pending.filter { $0.kind == .plan }.count
-                let ideas = pending.count - tasks
+                let routines = pending.filter { $0.routine != nil }.count
+                let ideas = pending.filter { $0.kind == .idea }.count
+                let tasks = pending.count - routines - ideas
                 if count > 0 {
                     let labels = [
                         tasks > 0 ? "\(tasks) \(tasks == 1 ? "task" : "tasks")" : nil,
-                        ideas > 0 ? "\(ideas) \(ideas == 1 ? "idea" : "ideas")" : nil
+                        ideas > 0 ? "\(ideas) \(ideas == 1 ? "idea" : "ideas")" : nil,
+                        routines > 0 ? "\(routines) \(routines == 1 ? "routine" : "routines")" : nil
                     ]
                     Text(labels.compactMap { $0 }.joined(separator: " · "))
                         .font(.subheadline).foregroundStyle(Theme.muted)
@@ -602,7 +641,7 @@ struct CaptureScreen: View {
                     Text("\(flaggedPending.count) \(flaggedPending.count == 1 ? "item needs" : "items need") changes.")
                         .font(.footnote).foregroundStyle(Theme.muted)
                 }
-                if flaggedPending.count == 2 {
+                if flaggedPending.count == 2, flaggedPending.allSatisfy({ $0.routine == nil }) {
                     Button("Merge the two flagged drafts", action: mergeFlagged)
                         .foregroundStyle(Theme.muted)
                         .frame(minHeight: 44)
@@ -633,7 +672,7 @@ struct CaptureScreen: View {
     }
 
     private var reviewFooter: some View {
-        let hasBatchAction = !reviewState.eligible.isEmpty
+        let hasBatchAction = !eligibleForBatch.isEmpty
             && reviewState.pending.count + saved.count + discarded.count > 1
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
@@ -662,7 +701,7 @@ struct CaptureScreen: View {
                 .contentShape(Rectangle())
         }
         if hasBatchAction {
-            let eligible = reviewState.eligible
+            let eligible = eligibleForBatch
             let prefix = saved.isEmpty && flaggedPending.isEmpty && discarded.isEmpty && eligible.count == drafts.count
                 ? "Add all" : "Add remaining"
             Button("\(prefix) \(eligible.count)") { approve(eligible) }
@@ -670,20 +709,26 @@ struct CaptureScreen: View {
         }
     }
 
+    private var eligibleForBatch: [CaptureDraft] {
+        reviewState.eligible.filter { !duplicate(for: $0) }
+    }
+
     private func reviewRow(at index: Int) -> some View {
         let draft = drafts[index]
         let flagged = flagged.contains(draft.id)
-        return SwipeRow(leading: "Add", toggle: flagged ? nil : { approve([draft]) },
+        let hasDuplicate = duplicate(for: draft)
+        let swipeApproval: (() -> Void)? = flagged || hasDuplicate || !draft.canApprove ? nil : { approve([draft]) }
+        return SwipeRow(leading: "Add", toggle: swipeApproval,
                         delete: { flagDraft(draft.id) }, trailing: "Needs changes", trailingColor: Theme.time) {
             DraftReviewRow(
                 draft: $drafts[index], calendar: launch.parser.calendar,
-                duplicate: duplicate(for: draft), timedEntries: savedEntries,
+                duplicate: hasDuplicate, timedEntries: savedEntries,
                 position: index + 1, flagged: flagged, failed: failed.contains(draft.id),
                 changes: changedFields[draft.id] ?? [], initialEdit: draft.id == startEditingID,
                 editTags: { openTagEditor(.draft(index), names: drafts[index].tagNames) },
                 flag: { flagDraft(draft.id) }, clearFlag: { clearFlag(draft.id) },
                 discard: { discard(draft.id) }, split: { startSplit(draft) },
-                save: { approve([draft], includingFlagged: true) }
+                save: { approve([draft], includingFlagged: true, includingDuplicates: true) }
             )
         }
     }
@@ -785,7 +830,8 @@ struct CaptureScreen: View {
     private var reviewState: ReviewState {
         ReviewState(source: sourceText, drafts: drafts, flagged: flagged, discarded: discarded,
                     approved: saved, failed: failed, corrections: corrections, changedFields: changedFields,
-                    approvalSnapshots: approvalUndo, sourceIdea: sourceKey, sourceNote: sourceNote ?? linkedSource?.note)
+                    approvalSnapshots: approvalUndo, routineApprovalRevisions: routineApprovalUndo,
+                    sourceIdea: sourceKey, sourceNote: sourceNote ?? linkedSource?.note)
     }
 
     private func persist() {
@@ -809,6 +855,20 @@ struct CaptureScreen: View {
         showReview([draft])
     }
 
+    private func startRoutineEntry() {
+        let spec = RoutineSpec(title: "", startDay: RoutineDay(parser.today, calendar: parser.calendar))
+        let draft = CaptureDraft(kind: .plan, title: "", tagNames: activeTagNames, routine: spec)
+        startEditingID = draft.id
+        fieldFocused = false
+        if stage == .review {
+            drafts.append(draft)
+            fixesOnly = false
+            persist()
+        } else {
+            showReview(preview + [draft])
+        }
+    }
+
     private var submitLabel: String {
         switch purpose {
         case .correct: return "Apply changes"
@@ -819,19 +879,26 @@ struct CaptureScreen: View {
 
     private func submit() {
         receiptIssue = nil
+        let existingRoutine = purpose != .correct && parser.containsExistingRoutineRequest(transcript)
+        let existingRoutineMessage = "To change an existing routine, open Manage routines."
         switch purpose {
         case .append:
-            guard !preview.isEmpty else { showTyping("Try adding a task or idea title."); return }
-            drafts.append(contentsOf: preview)
+            let candidates = preview
+            guard !candidates.isEmpty else {
+                showTyping(existingRoutine ? existingRoutineMessage : "Try a task, idea, or routine title.")
+                return
+            }
+            drafts.append(contentsOf: candidates)
             sourceText = [sourceText, transcript].filter { !$0.isEmpty }.joined(separator: "\n")
             fixesOnly = false
             purpose = .initial
             stage = .review
+            if existingRoutine { receiptIssue = existingRoutineMessage }
             persist()
         case .correct:
             applyDraftCorrection()
         case .initial:
-            if let command = OrganizationCommand.parse(transcript) {
+            if !existingRoutine, let command = OrganizationCommand.parse(transcript) {
                 do { showReceipt(try store.apply(command)) }
                 catch {
                     showTyping(nil)
@@ -839,8 +906,13 @@ struct CaptureScreen: View {
                 }
                 return
             }
-            guard !preview.isEmpty else { showTyping("Weekplan couldn’t identify an item yet. Your words are still here."); return }
-            showReview(preview)
+            let candidates = preview
+            guard !candidates.isEmpty else {
+                showTyping(existingRoutine ? existingRoutineMessage : "Weekplan couldn’t identify an item yet. Your words are still here.")
+                return
+            }
+            showReview(candidates)
+            if existingRoutine { receiptIssue = existingRoutineMessage }
         }
     }
 
@@ -872,7 +944,7 @@ struct CaptureScreen: View {
             stage = .review
             persist()
             if !approvedIDs.isEmpty {
-                approve(updates.filter { approvedIDs.contains($0.id) })
+                receiptIssue = "Confirm the updated draft in Review to add it."
             }
         }
     }
@@ -884,48 +956,64 @@ struct CaptureScreen: View {
         if before.tagNames != after.tagNames { names.append("Tags") }
         if before.day != after.day || before.minutes != after.minutes { names.append("Planned time") }
         if before.deadline != after.deadline { names.append("Deadline") }
+        if before.routine?.rule != after.routine?.rule || before.routine?.slots != after.routine?.slots {
+            names.append("Routine schedule")
+        }
+        if before.routine?.steps != after.routine?.steps { names.append("Routine steps") }
         return names
     }
 
-    private func approve(_ candidates: [CaptureDraft], includingFlagged: Bool = false) {
+    private func approve(_ candidates: [CaptureDraft], includingFlagged: Bool = false, includingDuplicates: Bool = false) {
         let eligible = candidates.filter {
             !saved.contains($0.id) && !discarded.contains($0.id)
                 && (includingFlagged || !flagged.contains($0.id))
-                && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !($0.kind == .plan && $0.day != nil && $0.ambiguousTime)
+                && (includingDuplicates || !duplicate(for: $0)) && $0.canApprove
         }
         guard !eligible.isEmpty else { return }
         do {
             let result = try store.save(eligible, batch: batchID, source: linkedSource, demo: launch.mode == .demo,
-                                        linkedNote: sourceNote, sourceKey: sourceKey)
+                                        linkedNote: sourceNote, sourceKey: sourceKey, review: reviewState,
+                                        calendar: parser.calendar,
+                                        routineNow: ProcessInfo.processInfo.arguments.contains("--demo") ? parser.today : .now)
             receipt = result
             approvalPulse += 1
-            let success = Set(result.keys)
-            for draft in eligible where success.contains(draft.id) {
-                saved.insert(draft.id)
-                failed.remove(draft.id)
-                flagged.remove(draft.id)
-                if draft.kind == .plan, let day = draft.day { lastDay = day }
+            if let result = result.committedReview {
+                saved = result.approved
+                failed = result.failed
+                flagged = result.flagged
+                approvalUndo = result.approvalSnapshots
+                routineApprovalUndo = result.routineApprovalRevisions ?? [:]
+            }
+            for draft in eligible where saved.contains(draft.id) {
+                if let routine = draft.routine, let start = routine.startDay, routine.rule.includes(start) {
+                    lastDay = start.date(in: parser.calendar)
+                } else if draft.kind == .plan, let day = draft.day { lastDay = day }
                 if draft.kind == .idea { savedIdea = true }
-                approvalUndo[draft.id] = try? store.snapshot(draft.id)
             }
             addedExpanded = true
             receiptIssue = nil
         } catch {
             failed.formUnion(eligible.map(\.id))
+            receiptIssue = error.localizedDescription
+            persist()
         }
-        persist()
     }
 
     private func undoItem(_ key: UUID) {
-        guard let snapshot = approvalUndo[key] else { return }
+        guard approvalUndo[key] != nil || routineApprovalUndo[key] != nil else { return }
         var review = reviewState
         review.approved.remove(key)
         review.approvalSnapshots[key] = nil
+        review.routineApprovalRevisions?[key] = nil
         do {
-            try store.undoApproval(key, batch: batchID, snapshot: snapshot, review: review)
+            if let revision = routineApprovalUndo[key] {
+                try store.undoRoutineApproval(key, batch: batchID, revision: revision, review: review, calendar: parser.calendar)
+            } else if let snapshot = approvalUndo[key] {
+                try store.undoApproval(key, batch: batchID, snapshot: snapshot, review: review)
+            }
             saved.remove(key)
             approvalUndo[key] = nil
+            routineApprovalUndo[key] = nil
             if saved.isEmpty { lastDay = nil; savedIdea = false }
             fixesOnly = false
             receiptIssue = "Returned to review."
@@ -959,6 +1047,7 @@ struct CaptureScreen: View {
     }
 
     private func startSplit(_ draft: CaptureDraft) {
+        guard draft.routine == nil else { return }
         splitID = draft.id
         splitTitle = draft.title
         splitSecond = ""
@@ -992,7 +1081,8 @@ struct CaptureScreen: View {
         drafts[index].title = splitTitle
         drafts.append(CaptureDraft(kind: original.kind, title: splitSecond, day: original.day,
                                    minutes: original.minutes, ambiguousTime: original.ambiguousTime,
-                                   category: original.category, tagNames: original.tagNames, deadline: original.deadline))
+                                   category: original.category, tagNames: original.tagNames, deadline: original.deadline,
+                                   requiresTaskRepeatChoice: original.requiresTaskRepeatChoice))
         flagged.remove(splitID)
         fixesOnly = false
         splitPresented = false
@@ -1003,7 +1093,9 @@ struct CaptureScreen: View {
         let pair = flaggedPending
         guard pair.count == 2, let left = pair.first, let right = pair.last,
               let index = drafts.firstIndex(where: { $0.id == left.id }) else { return }
-        guard left.kind == right.kind, left.day == right.day, left.minutes == right.minutes, left.deadline == right.deadline else {
+        guard left.routine == nil, right.routine == nil,
+              left.requiresTaskRepeatChoice == right.requiresTaskRepeatChoice,
+              left.kind == right.kind, left.day == right.day, left.minutes == right.minutes, left.deadline == right.deadline else {
             receiptIssue = "Make the type and timing match before merging these drafts."
             return
         }
@@ -1126,8 +1218,21 @@ struct CaptureScreen: View {
     }
 
     private func duplicate(for draft: CaptureDraft) -> Bool {
-        entries.contains { entry in
+        if let routine = draft.routine {
+            let day = RoutineDay(parser.today, calendar: parser.calendar)
+            let existing = try? RoutineStore(context: modelContext, calendar: parser.calendar).summaries(asOf: day)
+            if existing?.contains(where: { $0.id != draft.id && matchesRoutine($0.spec, routine, title: draft.title) }) == true {
+                return true
+            }
+            return reviewState.pending.prefix { $0.id != draft.id }.contains { earlier in
+                guard var spec = earlier.routine else { return false }
+                spec.title = earlier.title
+                return matchesRoutine(spec, routine, title: draft.title)
+            }
+        }
+        return (entries + savedEntries).contains { entry in
             guard entry.kind == draft.kind,
+                  entry.key != draft.id, EntryLifecycle(entry).isActive,
                   entry.title.compare(draft.title.trimmingCharacters(in: .whitespacesAndNewlines),
                                       options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
             else { return false }
@@ -1137,6 +1242,13 @@ struct CaptureScreen: View {
             }
             return launch.parser.calendar.isDate(date, inSameDayAs: day) && entry.minutes == draft.minutes
         }
+    }
+
+    private func matchesRoutine(_ existing: RoutineSpec, _ proposed: RoutineSpec, title: String) -> Bool {
+        tagKey(existing.title) == tagKey(title) && existing.rule == proposed.rule &&
+            existing.slots.count == proposed.slots.count && zip(existing.slots, proposed.slots).allSatisfy { pair in
+                pair.0.daypart == pair.1.daypart && pair.0.minutes == pair.1.minutes && pair.0.context == pair.1.context
+            }
     }
 
     private func chipLabel(_ token: CaptureToken) -> String {
@@ -1219,6 +1331,7 @@ private struct DraftReviewRow: View {
     @State private var editing = false
 
     private var detail: Text {
+        if let routine = draft.routine { return Text(routine.summary) }
         guard draft.kind == .plan else { return Text("\(draft.category.rawValue) · No reminders") }
         guard let day = draft.day else { return Text("Unscheduled") }
         let date = day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
@@ -1229,15 +1342,17 @@ private struct DraftReviewRow: View {
     }
 
     private var title: String { draft.title.isEmpty ? "Untitled draft" : draft.title }
-    private var kind: String { draft.kind == .idea ? "Idea" : "Task" }
-    private var symbol: String { draft.kind == .idea ? "lightbulb" : "circle" }
+    private var kind: String { draft.routine != nil ? "Routine" : draft.kind == .idea ? "Idea" : "Task" }
+    private var symbol: String { draft.routine != nil ? "repeat" : draft.kind == .idea ? "lightbulb" : "circle" }
 
     private var summary: Text {
         let timing: Text
-        if draft.kind == .idea {
+        if let routine = draft.routine {
+            timing = Text(routine.summary)
+        } else if draft.kind == .idea {
             timing = Text("Idea")
         } else if let day = draft.day {
-            let weekday = day.formatted(.dateTime.weekday(.abbreviated))
+            let weekday = dateLabel(day, wide: false)
             if draft.ambiguousTime {
                 timing = Text("\(weekday) · Choose AM or PM")
             } else if let minutes = draft.minutes {
@@ -1279,7 +1394,7 @@ private struct DraftReviewRow: View {
                         .padding(.leading, 28)
                         .padding(.bottom, 9)
                 }
-                if draft.kind == .plan && draft.ambiguousTime {
+                if draft.kind == .plan && draft.ambiguousTime && draft.day != nil {
                     timeChoices.padding(.leading, 28)
                 }
             }
@@ -1314,7 +1429,6 @@ private struct DraftReviewRow: View {
         .accessibilityHint("Edit title, type, timing, or tags")
         .accessibilityAction(named: Text("Edit tags")) { editTags() }
         .accessibilityAction(named: Text("Needs changes")) { flag() }
-        .accessibilityAction(named: Text("Split draft")) { split() }
         .accessibilityAction(named: Text("Discard draft")) { discard() }
         .contextMenu {
             Button("Edit draft") { editing = true }
@@ -1364,6 +1478,7 @@ private struct DraftReviewRow: View {
             .accessibilityHint("Edit tags for \(title)")
             if showsFieldNotes { fieldNotes }
             timeChoices
+            routineChoices
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
                     approveButton
@@ -1381,6 +1496,7 @@ private struct DraftReviewRow: View {
 
     private var showsFieldNotes: Bool {
         flagged || failed || !changes.isEmpty || duplicate ||
+            draft.requiresTaskRepeatChoice || !draft.routineIssues.isEmpty || draft.routine?.steps.isEmpty == false ||
             (draft.kind == .plan && ((draft.deadline != nil && !editing) || (draft.day == nil && draft.minutes != nil)))
     }
 
@@ -1401,7 +1517,27 @@ private struct DraftReviewRow: View {
                 Text("Updated: \(changes.joined(separator: ", "))")
             }
             if draft.kind == .plan, draft.day == nil, draft.minutes != nil {
-                Text("Choose a day to keep the time, or save the title to Inbox.")
+                Text("Choose a day for this time, or remove the time to use Inbox.")
+                if editing {
+                    Button("Remove time") {
+                        draft.minutes = nil
+                        draft.ambiguousTime = false
+                    }
+                    .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+                }
+            }
+            if draft.kind == .plan && draft.requiresTaskRepeatChoice {
+                Text("For a repeating responsibility, set Repeat in the task editor after adding it.")
+                if editing {
+                    Button("Use one-time task") { draft.requiresTaskRepeatChoice = false }
+                        .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+                }
+            }
+            if let routine = draft.routine, !editing, !routine.steps.isEmpty {
+                Text("\(routine.steps.count) \(routine.steps.count == 1 ? "step" : "steps")")
+            }
+            if !draft.routineIssues.isEmpty && !editing {
+                Label("Confirm schedule details", systemImage: "exclamationmark.circle")
             }
             if duplicate {
                 Text(duplicateMessage)
@@ -1413,12 +1549,57 @@ private struct DraftReviewRow: View {
 
     @ViewBuilder
     private var timeChoices: some View {
-        if draft.kind == .plan && draft.ambiguousTime, let minutes = draft.minutes {
+        if draft.kind == .plan && draft.ambiguousTime, draft.day != nil, let minutes = draft.minutes {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 9) { timeOptions(for: minutes) }
                 VStack(alignment: .leading, spacing: 9) { timeOptions(for: minutes) }
             }
         }
+    }
+
+    private var routineChoices: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(Array(draft.routineIssues.enumerated()), id: \.offset) { _, issue in
+                switch issue {
+                case .schedule(let message):
+                    Text(message).font(.footnote).foregroundStyle(Theme.muted)
+                    Button("Use edited schedule") { clearIssue(issue) }
+                        .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+                case .clock(let slot, let minutes):
+                    Text("Choose AM or PM, or use a flexible time.")
+                        .font(.footnote).foregroundStyle(Theme.muted)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { routineTimeOptions(slot: slot, minutes: minutes, issue: issue) }
+                        VStack(alignment: .leading, spacing: 2) { routineTimeOptions(slot: slot, minutes: minutes, issue: issue) }
+                    }
+                case .reminder:
+                    Text("Reminders for routines are unavailable.").font(.footnote).foregroundStyle(Theme.muted)
+                    Button("Continue without reminder") { clearIssue(issue) }
+                        .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func routineTimeOptions(slot: UUID, minutes: Int, issue: RoutineCaptureIssue) -> some View {
+        ForEach([minutes % 720, minutes % 720 + 720], id: \.self) { option in
+            Button(clockLabel(option, calendar: calendar)) { resolveRoutineTime(slot, minutes: option, issue: issue) }
+                .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+        }
+        Button("Flexible") { resolveRoutineTime(slot, minutes: nil, issue: issue) }
+            .buttonStyle(ReviewSaveButtonStyle(prominent: false))
+    }
+
+    private func resolveRoutineTime(_ slot: UUID, minutes: Int?, issue: RoutineCaptureIssue) {
+        guard var spec = draft.routine, let index = spec.slots.firstIndex(where: { $0.id == slot }) else { return }
+        spec.slots[index].minutes = minutes
+        draft.routine = spec
+        clearIssue(issue)
+    }
+
+    private func clearIssue(_ issue: RoutineCaptureIssue) {
+        draft.routineIssues.removeAll { $0 == issue }
     }
 
     private var approveButton: some View {
@@ -1429,8 +1610,7 @@ private struct DraftReviewRow: View {
         .buttonStyle(ReviewSaveButtonStyle())
         .accessibilityLabel(actionTitle)
         .accessibilityHint(title)
-        .disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                  (draft.kind == .plan && draft.day != nil && draft.ambiguousTime) || (flagged && !editing))
+        .disabled(!draft.canApprove || (flagged && !editing))
     }
 
     @ViewBuilder
@@ -1460,16 +1640,25 @@ private struct DraftReviewRow: View {
     @ViewBuilder
     private var draftMenuItems: some View {
         if !flagged { Button("Needs changes", action: flag) }
-        Button("Split draft", action: split)
+        if draft.routine == nil { Button("Split draft", action: split) }
         Button("Discard draft", role: .destructive, action: discard)
     }
 
     private var plannedWeekday: String? {
-        draft.day?.formatted(.dateTime.weekday(.wide))
+        draft.day.map { dateLabel($0, wide: true) }
+    }
+
+    private func dateLabel(_ date: Date, wide: Bool) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.setLocalizedDateFormatFromTemplate(wide ? "EEEE MMM d" : "EEE MMM d")
+        return formatter.string(from: date)
     }
 
     private var actionTitle: String {
         if failed { return "Retry Add" }
+        if draft.routine != nil { return duplicate ? "Add another routine" : "Add routine" }
         if draft.kind == .idea { return duplicate ? "Save another idea" : "Save idea" }
         if let day = plannedWeekday { return duplicate ? "Add another task to \(day)" : "Add task to \(day)" }
         return duplicate ? "Add another task to Inbox" : "Add task"
@@ -1477,11 +1666,13 @@ private struct DraftReviewRow: View {
 
     private var compactActionTitle: String {
         if failed { return "Retry" }
+        if draft.routine != nil { return editing ? actionTitle : duplicate ? "Add another" : "Add" }
         if draft.kind == .idea { return duplicate ? "Save another" : "Save" }
         return duplicate ? "Add another" : "Add"
     }
 
     private var duplicateMessage: String {
+        if draft.routine != nil { return "A routine with this name and schedule already exists or is earlier in Review." }
         if draft.kind == .idea { return "A matching idea is already in Ideas." }
         if let day = plannedWeekday { return "A matching task is already on \(day)." }
         return "A matching task is already in Inbox."
@@ -1499,12 +1690,30 @@ private struct DraftReviewRow: View {
 
     private var fields: some View {
         VStack(alignment: .leading, spacing: 14) {
-            TextField("Title", text: $draft.title, axis: .vertical)
+            TextField(draft.routine == nil ? "Title" : "Routine name", text: $draft.title, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
-            Picker("Kind", selection: $draft.kind) {
-                ForEach(EntryKind.allCases) { Text($0.rawValue).tag($0) }
+            if let routine = draft.routine {
+                RoutineSpecFields(spec: Binding(get: { draft.routine ?? routine }, set: updateRoutine), calendar: calendar)
+            } else {
+                Picker("Kind", selection: $draft.kind) {
+                    ForEach(EntryKind.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                taskOrIdeaFields
             }
-            .pickerStyle(.segmented)
+        }
+    }
+
+    private func updateRoutine(_ spec: RoutineSpec) {
+        draft.routine = spec
+        draft.routineIssues.removeAll { issue in
+            guard case .clock(let slot, _) = issue else { return false }
+            return spec.slots.first(where: { $0.id == slot }).map { $0.minutes != nil } ?? true
+        }
+    }
+
+    private var taskOrIdeaFields: some View {
+        VStack(alignment: .leading, spacing: 14) {
             if draft.kind == .idea {
                 Picker("Category", selection: $draft.category) {
                     ForEach(Category.allCases) { Text($0.rawValue).tag($0) }

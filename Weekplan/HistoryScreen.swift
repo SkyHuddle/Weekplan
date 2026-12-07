@@ -30,11 +30,13 @@ struct EntryLifecycle: Equatable {
 enum EntryFeedback {
     case deleted(Entry)
     case lifecycle(key: UUID, before: EntryLifecycle, after: EntryLifecycle, message: String)
+    case rescheduled(from: [UUID: Date], into: Date)
 
     var message: String {
         switch self {
         case .deleted: return "Deleted"
         case .lifecycle(_, _, _, let message): return message
+        case .rescheduled(let from, _): return from.count == 1 ? "Moved 1 task" : "Moved \(from.count) tasks"
         }
     }
 }
@@ -88,6 +90,9 @@ struct HistoryScreen: View {
     let back: () -> Void
     let open: (Entry) -> Void
     let restore: (Entry) -> Void
+    let routineHistory: ((ClosedRange<RoutineDay>) throws -> [RoutineOccurrence])?
+    let routineRefresh: Int
+    let openRoutineOccurrence: (RoutineOccurrence) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 32
@@ -100,10 +105,15 @@ struct HistoryScreen: View {
     @State private var tagKey: UUID?
     @State private var query = ""
     @State private var panel: Panel?
+    @State private var routineSnapshot: RoutineSnapshot?
+    @State private var routineRetry = 0
 
     init(entries: [Entry], tags: [WeekTag], calendar: Calendar, initialTag: UUID?,
          backTitle: String = "Plan", back: @escaping () -> Void, open: @escaping (Entry) -> Void,
-         restore: @escaping (Entry) -> Void) {
+         restore: @escaping (Entry) -> Void,
+         routineHistory: ((ClosedRange<RoutineDay>) throws -> [RoutineOccurrence])? = nil,
+         routineRefresh: Int = 0,
+         openRoutineOccurrence: @escaping (RoutineOccurrence) -> Void = { _ in }) {
         self.entries = entries
         self.tags = tags
         self.calendar = calendar
@@ -111,6 +121,9 @@ struct HistoryScreen: View {
         self.back = back
         self.open = open
         self.restore = restore
+        self.routineHistory = routineHistory
+        self.routineRefresh = routineRefresh
+        self.openRoutineOccurrence = openRoutineOccurrence
         _tagKey = State(initialValue: initialTag)
         let today = calendar.startOfDay(for: .now)
         _first = State(initialValue: today)
@@ -120,17 +133,56 @@ struct HistoryScreen: View {
     private enum Panel { case search, filters }
 
     private enum Status: String, CaseIterable, Identifiable {
-        case completed = "Completed", archived = "Archived"
+        case completed = "Completed", archived = "Archived", partial = "Partial"
+        case skipped = "Skipped", notCheckedOff = "Not checked off"
         var id: Self { self }
         var action: String { self == .completed ? "Reopen" : "Restore" }
     }
 
     private enum Kind: String, CaseIterable, Identifiable {
-        case all = "Tasks and ideas", tasks = "Tasks", ideas = "Ideas"
+        case all = "All items", tasks = "Tasks", ideas = "Ideas", routines = "Routines"
         var id: Self { self }
 
         func includes(_ entry: Entry) -> Bool {
             self == .all || (self == .tasks && entry.kind == .plan) || (self == .ideas && entry.kind == .idea)
+        }
+    }
+
+    private struct RoutineRequest: Equatable {
+        let window: ClosedRange<RoutineDay>
+        let revision: Int
+        let retry: Int
+    }
+
+    private struct RoutineSnapshot {
+        let request: RoutineRequest
+        let occurrences: [RoutineOccurrence]
+        let failed: Bool
+    }
+
+    private enum Record: Identifiable {
+        case entry(Entry, Date?)
+        case routine(RoutineOccurrence, Date)
+
+        var id: String {
+            switch self {
+            case .entry(let entry, _): return "entry:\(entry.key.uuidString)"
+            case .routine(let occurrence, _): return "routine:\(occurrence.id)"
+            }
+        }
+
+        var date: Date? {
+            switch self {
+            case .entry(_, let date): return date
+            case .routine(_, let date): return date
+            }
+        }
+
+        var sortTime: Date {
+            switch self {
+            case .entry(let entry, _): return entry.created
+            case .routine(_, let date): return date
+            }
         }
     }
 
@@ -147,6 +199,11 @@ struct HistoryScreen: View {
 
     private var index: TagIndex { TagIndex(tags: tags) }
     private var selectedTag: WeekTag? { tagKey.flatMap(index.tag) }
+    private var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var hasFilters: Bool { selectedTag != nil || range != .all || !searchTerm.isEmpty }
+    private var statusOptions: [Status] {
+        kind == .routines ? [.completed, .partial, .skipped, .notCheckedOff] : [.completed, .archived]
+    }
     private var filterSummary: String {
         [kind == .all ? nil : kind.rawValue, selectedTag?.name, range == .all ? nil : range.rawValue]
             .compactMap { $0 }
@@ -154,7 +211,10 @@ struct HistoryScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        let now = Date.now
+        let request = routineRequest(now: now)
+        let snapshot = request.flatMap { key in routineSnapshot.flatMap { $0.request == key ? $0 : nil } }
+        return VStack(spacing: 0) {
             backBar
                 .padding(.horizontal, 20)
             ScrollView {
@@ -165,7 +225,7 @@ struct HistoryScreen: View {
                     statusSelector
                     if panel != .filters, !filterSummary.isEmpty { appliedFilters }
                     if panel != .search, !query.isEmpty { appliedSearch }
-                    timeline
+                    timeline(now: now, snapshot: snapshot, waitingForRoutines: request != nil && snapshot == nil)
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 9)
@@ -178,6 +238,10 @@ struct HistoryScreen: View {
         .background(Theme.background)
         .buttonStyle(.plain)
         .tint(Theme.time)
+        .task(id: request) { loadRoutineHistory(request) }
+        .onChange(of: kind) { _, _ in
+            if !statusOptions.contains(status) { status = .completed }
+        }
     }
 
     private var backBar: some View {
@@ -250,11 +314,12 @@ struct HistoryScreen: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Theme.muted)
                 .accessibilityHidden(true)
-            TextField("Search titles, notes, or tags", text: $query)
+            TextField("Search history", text: $query)
                 .textInputAutocapitalization(.never)
                 .focused($searchFocused)
                 .submitLabel(.search)
                 .onSubmit { searchFocused = false }
+                .accessibilityHint("Search titles, routine steps, notes, and tags")
             if !query.isEmpty {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -279,8 +344,22 @@ struct HistoryScreen: View {
     }
 
     private var statusSelector: some View {
+        ViewThatFits(in: .horizontal) {
+            statusButtons
+            ScrollView(.horizontal) {
+                statusButtons.fixedSize(horizontal: true, vertical: false)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(alignment: .bottom) { Line() }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("History status")
+    }
+
+    private var statusButtons: some View {
         HStack(spacing: 18) {
-            ForEach(Status.allCases) { option in
+            ForEach(statusOptions) { option in
                 let selected = status == option
                 Button { status = option } label: {
                     Text(option.rawValue)
@@ -298,11 +377,7 @@ struct HistoryScreen: View {
                 }
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
-            Spacer(minLength: 0)
         }
-        .background(alignment: .bottom) { Line() }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("History status")
     }
 
     private var appliedFilters: some View {
@@ -328,28 +403,96 @@ struct HistoryScreen: View {
         .accessibilityLabel("Search query: \(query)")
     }
 
-    private var timeline: some View {
-        let now = Date.now
-        let items = results(now: now)
+    private func timeline(now: Date, snapshot: RoutineSnapshot?, waitingForRoutines: Bool) -> some View {
+        let items = results(now: now, routines: snapshot?.occurrences ?? [])
+        let today = RoutineDay(now, calendar: calendar)
         return LazyVStack(alignment: .leading, spacing: 19) {
             if items.isEmpty {
-                Text(status == .completed ? "No completed items match these filters." : "No archived items match these filters.")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.muted)
+                if waitingForRoutines {
+                    ProgressView().accessibilityLabel("Loading routine history")
+                } else if snapshot?.failed != true {
+                    emptyState
+                }
             }
             ForEach(Group.allCases) { group in
                 if let rows = items[group], !rows.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
                         dateHeader(group, now: now)
-                        ForEach(rows, id: \.key) { entry in
-                            historyRow(entry, group: group)
+                        ForEach(rows) { record in
+                            switch record {
+                            case .entry(let entry, _): historyRow(entry, group: group)
+                            case .routine(let occurrence, let day):
+                                routineRow(occurrence, day: day, group: group, today: today)
+                            }
                             Line()
                         }
                     }
                 }
             }
+            if kind == .routines, range == .all, !waitingForRoutines {
+                Button("Choose earlier dates", action: chooseEarlierRoutineDates)
+                    .font(Theme.rowMetadata.weight(.semibold))
+                    .foregroundStyle(Theme.time)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            if snapshot?.failed == true {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Routine history couldn’t be loaded.")
+                        .font(Theme.rowMetadata)
+                        .foregroundStyle(Theme.muted)
+                    Button("Retry") { routineRetry += 1 }
+                        .font(Theme.rowMetadata.weight(.semibold))
+                        .foregroundStyle(Theme.time)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+            }
         }
         .padding(.top, 17)
+    }
+
+    private var emptyState: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(emptyMessage)
+                .font(Theme.rowTitle)
+                .foregroundStyle(Theme.muted)
+                .accessibilityIdentifier("history.empty")
+            if hasFilters {
+                Button("Clear filters") {
+                    query = ""
+                    tagKey = nil
+                    range = .all
+                    searchFocused = false
+                    panel = nil
+                }
+                .font(Theme.rowMetadata.weight(.semibold))
+                .foregroundStyle(Theme.time)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+        }
+    }
+
+    private var emptyMessage: String {
+        if hasFilters {
+            switch status {
+            case .completed: return "No completed items match these filters."
+            case .archived: return "No archived items match these filters."
+            default: return "No routines match these filters."
+            }
+        }
+        let items = kind == .all ? "items" : kind.rawValue.lowercased()
+        switch status {
+        case .completed:
+            return kind == .routines && range == .all
+                ? "No completed routines in the last 30 days."
+                : "No completed \(items) yet."
+        case .archived: return "No archived \(items) yet."
+        case .partial: return "No partially completed routines yet."
+        case .skipped: return "No skipped routines yet."
+        case .notCheckedOff: return "No past routines waiting to be checked off."
+        }
     }
 
     private func dateHeader(_ group: Group, now: Date) -> some View {
@@ -371,7 +514,9 @@ struct HistoryScreen: View {
     private var filters: some View {
         VStack(alignment: .leading, spacing: 5) {
             Picker("Kind", selection: $kind) {
-                ForEach(Kind.allCases) { value in Text(value.rawValue).tag(value) }
+                ForEach(Kind.allCases.filter { $0 != .routines || routineHistory != nil }) { value in
+                    Text(value.rawValue).tag(value)
+                }
             }
             .pickerStyle(.menu)
             Picker("Tag", selection: $tagKey) {
@@ -380,7 +525,9 @@ struct HistoryScreen: View {
             }
             .pickerStyle(.menu)
             Picker("Date range", selection: $range) {
-                ForEach(Range.allCases) { value in Text(value.rawValue).tag(value) }
+                ForEach(Range.allCases) { value in
+                    Text(rangeTitle(value)).tag(value)
+                }
             }
             .pickerStyle(.menu)
             if range == .custom {
@@ -398,14 +545,19 @@ struct HistoryScreen: View {
         .accessibilityLabel("History filters")
     }
 
+    private func rangeTitle(_ value: Range) -> String {
+        guard value == .all, routineHistory != nil, status != .archived else { return value.rawValue }
+        switch kind {
+        case .routines: return "Last 30 days"
+        case .all: return "All dates · 30 days for routines"
+        default: return value.rawValue
+        }
+    }
+
     private func historyRow(_ entry: Entry, group: Group) -> some View {
         let related = linkedEntries(for: entry, in: entries)
-        return HStack(alignment: .top, spacing: 11) {
-            Image(systemName: status == .completed ? "checkmark.circle" : "archivebox")
-                .font(.system(size: 19, weight: .regular))
-                .foregroundStyle(Theme.muted)
-                .frame(width: 24, height: 44)
-                .accessibilityHidden(true)
+        return HStack(alignment: .top, spacing: 10) {
+            marker(status == .completed ? "checkmark.circle" : "archivebox")
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 6) {
                     recordButton(entry, group: group)
@@ -423,20 +575,73 @@ struct HistoryScreen: View {
 
     private func recordButton(_ entry: Entry, group: Group) -> some View {
         Button { open(entry) } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(entry.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                Text(detail(for: entry, group: group))
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.muted)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
+            recordLabel(entry.title, metadata: detail(for: entry, group: group))
         }
         .accessibilityHint("Open details")
+    }
+
+    private func marker(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 19, weight: .regular))
+            .foregroundStyle(Theme.muted)
+            .frame(width: 34, height: 44, alignment: .leading)
+            .accessibilityHidden(true)
+    }
+
+    private func recordLabel(_ title: String, metadata: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(Theme.rowTitle)
+                .foregroundStyle(.white)
+            Text(metadata)
+                .font(Theme.rowMetadata)
+                .monospacedDigit()
+                .foregroundStyle(Theme.muted)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private func routineRow(_ occurrence: RoutineOccurrence, day: Date, group: Group, today: RoutineDay) -> some View {
+        let state = occurrence.status(asOf: today)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 6))
+        return HStack(alignment: .top, spacing: 10) {
+            marker("repeat")
+            layout {
+                Button { openRoutineOccurrence(occurrence) } label: {
+                    recordLabel(occurrence.spec.title, metadata: routineDetail(occurrence, day: day, group: group, state: state))
+                }
+                .accessibilityHint("Open routine occurrence details")
+                if state == .notCheckedOff {
+                    Button { openRoutineOccurrence(occurrence) } label: {
+                        Text("Log")
+                            .font(Theme.rowMetadata.weight(.semibold))
+                            .foregroundStyle(Theme.time)
+                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Log \(occurrence.spec.title)")
+                }
+            }
+        }
+        .padding(.vertical, 7)
+    }
+
+    private func routineDetail(_ occurrence: RoutineOccurrence, day: Date, group: Group,
+                               state: RoutineOccurrenceStatus) -> String {
+        var parts = ["Routine", state.rawValue]
+        if state == .partial {
+            parts.append("\(occurrence.completedStepCount) of \(occurrence.spec.steps.count) steps")
+        } else {
+            parts.append(occurrence.slot.title)
+        }
+        if group == .thisWeek || group == .older {
+            parts.append(day.formatted(.dateTime.month(.abbreviated).day()))
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func rowActions(_ entry: Entry, related: [Entry]) -> some View {
@@ -482,32 +687,100 @@ struct HistoryScreen: View {
         return "\(kind) · \(stamp)"
     }
 
-    private func results(now: Date) -> [Group: [Entry]] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func routineRequest(now: Date) -> RoutineRequest? {
+        guard routineHistory != nil, kind == .all || kind == .routines, status != .archived else { return nil }
+        let today = RoutineDay(now, calendar: calendar)
+        let start: RoutineDay
+        let end: RoutineDay
+        switch range {
+        case .all:
+            start = today.adding(days: -29) ?? today
+            end = today
+        case .today:
+            start = today
+            end = today
+        case .lastSeven:
+            start = today.adding(days: -6) ?? today
+            end = today
+        case .custom:
+            start = RoutineDay(first, calendar: calendar)
+            end = min(RoutineDay(last, calendar: calendar), today)
+        }
+        guard start <= end else { return nil }
+        return RoutineRequest(window: start...end, revision: routineRefresh, retry: routineRetry)
+    }
+
+    private func loadRoutineHistory(_ request: RoutineRequest?) {
+        guard let request, let routineHistory else {
+            routineSnapshot = nil
+            return
+        }
+        guard routineSnapshot?.request != request, !Task.isCancelled else { return }
+        let snapshot: RoutineSnapshot
+        do {
+            snapshot = RoutineSnapshot(request: request, occurrences: try routineHistory(request.window), failed: false)
+        } catch {
+            snapshot = RoutineSnapshot(request: request, occurrences: [], failed: true)
+        }
+        if !Task.isCancelled { routineSnapshot = snapshot }
+    }
+
+    private func chooseEarlierRoutineDates() {
+        let today = calendar.startOfDay(for: .now)
+        first = calendar.date(byAdding: .day, value: -59, to: today) ?? today
+        last = calendar.date(byAdding: .day, value: -30, to: today) ?? today
+        range = .custom
+        panel = .filters
+    }
+
+    private func results(now: Date, routines: [RoutineOccurrence]) -> [Group: [Record]] {
+        let term = searchTerm
         let catalog = index
         let filter = selectedTag?.key
-        let matching = entries.filter { entry in
+        let today = RoutineDay(now, calendar: calendar)
+        var records: [Record] = entries.compactMap { entry in
+            guard kind.includes(entry), status == .completed || status == .archived else { return nil }
             let lifecycle = EntryLifecycle(entry)
             let includesStatus = status == .completed
                 ? lifecycle.isComplete && lifecycle.archivedAt == nil
                 : lifecycle.archivedAt != nil
-            guard includesStatus, kind.includes(entry), catalog.matches(entry.tagKeys, filter: filter),
-                  includesDate(date(for: entry), now: now) else { return false }
-            return term.isEmpty || matchesText(entry, term: term, catalog: catalog)
+            let date = date(for: entry)
+            guard includesStatus, catalog.matches(entry.tagKeys, filter: filter), includesDate(date, now: now),
+                  matchesText([entry.title, entry.note], tags: entry.tagKeys, term: term, catalog: catalog)
+            else { return nil }
+            return .entry(entry, date)
         }
-        .sorted {
-            (date(for: $0) ?? .distantPast, $0.created) > (date(for: $1) ?? .distantPast, $1.created)
+        if kind == .all || kind == .routines {
+            for occurrence in routines where includesRoutine(occurrence, today: today) {
+                let spec = occurrence.spec
+                guard catalog.matches(spec.tagKeys, filter: filter),
+                      matchesText([spec.title, spec.notes] + spec.steps.map(\.title), tags: spec.tagKeys,
+                                  term: term, catalog: catalog),
+                      let reference = occurrence.scheduledDay.date(in: calendar), includesDate(reference, now: now)
+                else { continue }
+                let date = occurrence.scheduledInstant(in: calendar) ?? calendar.startOfDay(for: reference)
+                records.append(.routine(occurrence, date))
+            }
         }
-
-        return Dictionary(grouping: matching) { group(for: date(for: $0), now: now) }
+        records.sort {
+            ($0.date ?? .distantPast, $0.sortTime, $0.id) > ($1.date ?? .distantPast, $1.sortTime, $1.id)
+        }
+        return Dictionary(grouping: records) { group(for: $0.date, now: now) }
     }
 
-    private func matchesText(_ entry: Entry, term: String, catalog: TagIndex) -> Bool {
-        if [entry.title, entry.note].contains(where: { $0.localizedCaseInsensitiveContains(term) }) {
+    private func includesRoutine(_ occurrence: RoutineOccurrence, today: RoutineDay) -> Bool {
+        switch (status, occurrence.status(asOf: today)) {
+        case (.completed, .completed), (.partial, .partial), (.skipped, .skipped), (.notCheckedOff, .notCheckedOff):
             return true
+        default:
+            return false
         }
+    }
+
+    private func matchesText(_ text: [String], tags keys: [UUID], term: String, catalog: TagIndex) -> Bool {
+        if term.isEmpty || text.contains(where: { $0.localizedCaseInsensitiveContains(term) }) { return true }
         return tags.contains { tag in
-            catalog.matches(entry.tagKeys, filter: tag.key) &&
+            catalog.matches(keys, filter: tag.key) &&
                 ([tag.name] + tag.aliases).contains { $0.localizedCaseInsensitiveContains(term) }
         }
     }

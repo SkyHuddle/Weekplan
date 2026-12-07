@@ -56,7 +56,9 @@ struct WeekplanApp: App {
             WeekplanScreen(demo: demo)
                 .preferredColorScheme(.dark)
         }
-        .modelContainer(for: [Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self], inMemory: demo)
+        .modelContainer(for: [Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self,
+                              RoutineDefinition.self, RoutineRevision.self, RoutineOccurrenceRecord.self,
+                              PlanningPreference.self], inMemory: demo)
     }
 }
 
@@ -70,6 +72,8 @@ enum Theme {
     static let muted = Color.white.opacity(0.64)
     static let quiet = Color.white.opacity(0.48)
     static let line = Color.white.opacity(0.10)
+    static let rowTitle = Font.subheadline.weight(.semibold)
+    static let rowMetadata = Font.footnote
 }
 
 struct Pebble: View {

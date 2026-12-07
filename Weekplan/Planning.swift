@@ -37,10 +37,14 @@ struct CaptureDraft: Identifiable, Codable, Equatable {
     var category: Category
     var tagNames: [String]
     var deadline: Date?
+    var routine: RoutineSpec?
+    var routineIssues: [RoutineCaptureIssue]
+    var requiresTaskRepeatChoice: Bool
 
     init(id: UUID = UUID(), kind: EntryKind, title: String, day: Date? = nil, minutes: Int? = nil,
          ambiguousTime: Bool = false, category: Category = .projects, tagNames: [String] = [],
-         deadline: Date? = nil) {
+         deadline: Date? = nil, routine: RoutineSpec? = nil, routineIssues: [RoutineCaptureIssue] = [],
+         requiresTaskRepeatChoice: Bool = false) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -50,6 +54,9 @@ struct CaptureDraft: Identifiable, Codable, Equatable {
         self.category = category
         self.tagNames = tagNames
         self.deadline = deadline
+        self.routine = routine
+        self.routineIssues = routineIssues
+        self.requiresTaskRepeatChoice = requiresTaskRepeatChoice
     }
 
     init(from decoder: Decoder) throws {
@@ -63,6 +70,21 @@ struct CaptureDraft: Identifiable, Codable, Equatable {
         category = try fields.decodeIfPresent(Category.self, forKey: .category) ?? .projects
         tagNames = try fields.decodeIfPresent([String].self, forKey: .tagNames) ?? []
         deadline = try fields.decodeIfPresent(Date.self, forKey: .deadline)
+        routine = try fields.decodeIfPresent(RoutineSpec.self, forKey: .routine)
+        routineIssues = try fields.decodeIfPresent([RoutineCaptureIssue].self, forKey: .routineIssues) ?? []
+        requiresTaskRepeatChoice = try fields.decodeIfPresent(Bool.self, forKey: .requiresTaskRepeatChoice) ?? false
+    }
+
+    var canApprove: Bool {
+        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if var routine {
+            guard routineIssues.isEmpty else { return false }
+            routine.title = title
+            do { try routine.validate() }
+            catch { return false }
+            return true
+        }
+        return kind != .plan || (!requiresTaskRepeatChoice && !ambiguousTime && (minutes == nil || day != nil))
     }
 }
 
@@ -150,9 +172,10 @@ struct CaptureParser {
         var content: NSRange
         var kind: EntryKind
         var tags: [String]
+        var explicitIdea: Bool
     }
 
-    private let actionPattern = #"(?:(?:save\s+)?(?:an?\s+)?idea\s+(?:for|about|to)\b|(?:buy|book|call|check|clean|collect|create|confirm|contact|deliver|design|discuss|draft|edit|email|file|finish|fix|follow|get|handle|look|make|meet|order|organize|pay|pick|plan|prepare|publish|read|research|review|schedule|send|set|ship|submit|take|test|update|visit|write)\b)"#
+    private let actionPattern = #"(?:(?:save\s+)?(?:an?\s+)?idea\s+(?:for|about|to)\b|(?:also\s+)?add\s+(?:an?\s+)?(?:daily\s+|weekly\s+|routine\b)|(?:buy|book|call|check|clean|collect|create|confirm|contact|deliver|design|discuss|draft|edit|email|file|finish|fix|follow|get|handle|look|make|meet|order|organize|pay|pick|plan|prepare|publish|read|research|review|schedule|send|set|ship|submit|take|test|update|visit|write)\b)"#
 
     private func clauses(in input: String) -> [Clause] {
         let text = input as NSString
@@ -172,6 +195,7 @@ struct CaptureParser {
             var raw = text.substring(with: body)
             var assigned: [String]?
             var kind = defaultKind
+            var explicitIdea = false
             let previous = carry
 
             func trimPrefix(_ length: Int) {
@@ -182,11 +206,15 @@ struct CaptureParser {
             if let lead = taggedIdeaLead(in: raw) {
                 assigned = lead.tags
                 kind = .idea
+                explicitIdea = true
                 trimPrefix(lead.length)
             } else if let lead = matches(#"^\s*(?:this(?: one)? is\s+)?for\s+([^,:;!?.]+?)(?:\s*[:,]\s*|\s+(?=(?:i|we)\s+(?:need|have|want)\s+to\b))"#, in: raw).first,
                       let tag = capture(1, lead, raw) {
                 assigned = splitTagNames(tag)
                 trimPrefix(NSMaxRange(lead.range))
+            } else if let lead = knownTagLead(in: raw) {
+                assigned = [lead.name]
+                trimPrefix(lead.length)
             }
 
             if let phrase = matches(#"(?:,\s*)?\s+(?:tag(?:ged)?\s+(?:this|these|it)\s+as|tags?\s*:)\s*([^.!?]+)[.!?]?$"#, in: raw).first,
@@ -203,7 +231,8 @@ struct CaptureParser {
             }
 
             let scope = assigned ?? defaultTags
-            let split = matches(#"(?:,\s*(?:and\s+)?|\s+and\s+)(?="# + actionPattern + ")", in: raw)
+            let startsRoutine = !explicitIdea && RoutineCapture.isLeadingSchedule(raw)
+            let split = startsRoutine ? [] : matches(#"(?:,\s*(?:and\s+)?|\s+and\s+)(?="# + actionPattern + ")", in: raw)
             var pieces: [Clause] = []
             var position = 0
             let local = raw as NSString
@@ -222,7 +251,8 @@ struct CaptureParser {
                 if length > 0 {
                     let inferred = inherited.isEmpty && assigned == nil ? mentionedProject(in: clean.text).map { [$0] } ?? [] : []
                     pieces.append(Clause(content: NSRange(location: offset, length: length), kind: itemKind,
-                                         tags: inherited.isEmpty ? inferred : inherited))
+                                         tags: inherited.isEmpty ? inferred : inherited,
+                                         explicitIdea: explicitIdea || clean.idea))
                 }
                 position = NSMaxRange(boundary)
             }
@@ -231,6 +261,16 @@ struct CaptureParser {
             carry = assigned ?? (pieces.allSatisfy { $0.kind == .idea } ? previous : [])
             return pieces
         }
+    }
+
+    private func knownTagLead(in text: String) -> (name: String, length: Int)? {
+        for name in knownTags.sorted(by: { $0.count > $1.count }) {
+            let tag = NSRegularExpression.escapedPattern(for: name)
+            if let match = matches(#"^\s*for\s+"# + tag + #"\s+(?="# + actionPattern + ")", in: text).first {
+                return (name, NSMaxRange(match.range))
+            }
+        }
+        return nil
     }
 
     private func taggedIdeaLead(in text: String) -> (length: Int, tags: [String])? {
@@ -286,6 +326,19 @@ struct CaptureParser {
         let source = text as NSString
         return clauses(in: text).compactMap { clause in
             let part = source.substring(with: clause.content)
+            if !clause.explicitIdea {
+                guard !RoutineCapture.isExistingItemRequest(part) else { return nil }
+                if let routine = capturedRoutine(in: part) {
+                    return CaptureDraft(kind: .plan, title: routine.title, category: category,
+                                        tagNames: clause.tags, routine: routine.spec, routineIssues: routine.issues)
+                }
+                if RoutineCapture.requiresTaskRepeatChoice(part) {
+                    let phrase = part.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,!?;")))
+                    guard !phrase.isEmpty else { return nil }
+                    return CaptureDraft(kind: .plan, title: phrase.prefix(1).uppercased() + String(phrase.dropFirst()),
+                                        category: category, tagNames: clause.tags, requiresTaskRepeatChoice: true)
+                }
+            }
             let buffer = NSMutableString(string: part)
             var day = clause.kind == .plan ? defaultDay : nil
             var deadline: Date?
@@ -317,11 +370,25 @@ struct CaptureParser {
         }
     }
 
+    private func capturedRoutine(in text: String) -> RoutineCapture? {
+        RoutineCapture.parse(text, today: today, calendar: calendar, resolveDay: permittedDay)
+    }
+
+    func containsExistingRoutineRequest(_ text: String) -> Bool {
+        let source = text as NSString
+        return clauses(in: text).contains { clause in
+            !clause.explicitIdea && RoutineCapture.isExistingItemRequest(source.substring(with: clause.content))
+        }
+    }
+
     func visibleTokens(in text: String) -> [CaptureToken] {
         let source = text as NSString
         return clauses(in: text).flatMap { clause -> [CaptureToken] in
-            guard clause.kind == .plan else { return [] }
-            return tokens(in: source.substring(with: clause.content)).map { token in
+            let part = source.substring(with: clause.content)
+            guard clause.kind == .plan, capturedRoutine(in: part) == nil,
+                  !RoutineCapture.isExistingItemRequest(part),
+                  !RoutineCapture.requiresTaskRepeatChoice(part) else { return [] }
+            return tokens(in: part).map { token in
                 CaptureToken(id: NSRange(location: clause.content.location + token.id.location, length: token.id.length),
                              value: token.value)
             }
@@ -335,7 +402,9 @@ struct CaptureParser {
     func dateWarning(in text: String) -> String? {
         let source = text as NSString
         for clause in clauses(in: text) where clause.kind == .plan {
-            for phrase in datePhrases(in: source.substring(with: clause.content)) {
+            let part = source.substring(with: clause.content)
+            if capturedRoutine(in: part) != nil { continue }
+            for phrase in datePhrases(in: part) {
                 if phrase.role == .unresolved {
                     return "Kept the date wording in the title. You can set a planned day or deadline in Review."
                 }
@@ -352,6 +421,7 @@ struct CaptureParser {
         case tags(String, [String], OrganizationCommand.Change)
         case kind(String, EntryKind)
         case date(String, String, deadline: Bool)
+        case routineStep(String, String?, String?)
         case approve(String)
         case append(String)
     }
@@ -375,7 +445,7 @@ struct CaptureParser {
             let target: String
             switch edit {
             case .tags(let reference, _, _), .kind(let reference, _),
-                 .date(let reference, _, _), .approve(let reference):
+                 .date(let reference, _, _), .routineStep(let reference, _, _), .approve(let reference):
                 target = reference
             case .append(let phrase):
                 let newDrafts = self.drafts(from: phrase)
@@ -408,6 +478,8 @@ struct CaptureParser {
                 }
             case .kind(_, let kind):
                 draft.kind = kind
+                draft.routine = nil
+                draft.routineIssues = []
                 if kind == .idea {
                     draft.day = nil
                     draft.deadline = nil
@@ -418,12 +490,56 @@ struct CaptureParser {
                 guard draft.kind == .plan else {
                     return .clarification("“\(draft.title)” is an idea. Change it to a task to set a date.")
                 }
+                if var routine = draft.routine {
+                    guard !isDeadline else {
+                        return .clarification("“\(draft.title)” is a routine. Choose a repeat schedule or a first day.")
+                    }
+                    if let schedule = RoutineCapture.scheduleCorrection(word, routine: routine) {
+                        if let rule = schedule.rule { routine.rule = rule }
+                        if let slots = schedule.slots { routine.slots = slots }
+                        draft.routine = routine
+                        draft.routineIssues = draft.routineIssues.filter {
+                            if case .reminder = $0 { return true }
+                            if case .clock = $0 { return schedule.slots == nil }
+                            return false
+                        } + schedule.issues
+                        break
+                    }
+                    guard let day = permittedDay(word) else {
+                        return .clarification("Say a first date, weekday schedule, or time for “\(draft.title)”.")
+                    }
+                    routine.startDay = RoutineDay(day, calendar: calendar)
+                    draft.routine = routine
+                    break
+                }
                 guard let date = datePhrases(in: word).first, date.role != .unresolved,
                       date.range.location == 0, NSMaxRange(date.range) == (word as NSString).length,
                       let day = permittedDay(date.word) else {
                     return .clarification("Which date should I use? Say a weekday, today, tomorrow, or an exact date.")
                 }
                 if isDeadline { draft.deadline = day } else { draft.day = day }
+            case .routineStep(_, let previous, let replacement):
+                guard var routine = draft.routine else {
+                    return .clarification("“\(draft.title)” doesn’t have routine steps.")
+                }
+                if let previous {
+                    let words = referenceWords(previous)
+                    let matches = routine.steps.indices.filter { words.isSubset(of: referenceWords(routine.steps[$0].title)) }
+                    guard !words.isEmpty, matches.count == 1 else {
+                        return .clarification("Which step in “\(draft.title)” did you mean? Use its full name.")
+                    }
+                    if let replacement {
+                        let id = routine.steps[matches[0]].id
+                        routine.steps[matches[0]] = RoutineStep(id: id, title: replacement)
+                    } else {
+                        routine.steps.remove(at: matches[0])
+                    }
+                } else if let replacement {
+                    let steps = RoutineCapture.stepNames(in: replacement)
+                    guard !steps.isEmpty else { return .clarification("What step should I add?") }
+                    routine.steps.append(contentsOf: steps.map { RoutineStep(title: $0) })
+                }
+                draft.routine = routine
             case .approve:
                 break
             case .append:
@@ -487,6 +603,15 @@ struct CaptureParser {
         if let parts = groups(#"^(?:you\s+missed|you\s+forgot|i\s+forgot)(?:\s+to\s+(?:add|save))?\s+(.+)$"#) {
             return (.append(missingItemTitle(parts[0])), alsoApprove)
         }
+        if let parts = groups(#"^add\s+(.+?)\s+as\s+(?:a\s+)?step\s+to\s+(.+)$"#) {
+            return (.routineStep(parts[1], nil, parts[0]), alsoApprove)
+        }
+        if let parts = groups(#"^remove\s+(.+?)\s+step\s+from\s+(.+)$"#) {
+            return (.routineStep(parts[1], parts[0], nil), alsoApprove)
+        }
+        if let parts = groups(#"^change\s+(.+?)\s+step\s+in\s+(.+?)\s+to\s+(.+)$"#) {
+            return (.routineStep(parts[1], parts[0], parts[2]), alsoApprove)
+        }
         if let parts = groups(#"^(?:make|turn|change|mark)\s+(.+?)\s+(?:(?:into|as|to)\s+)?(?:an?\s+)?(idea|task|plan)$"#)
             ?? groups(#"^(.+?)\s+(?:should\s+(?:actually\s+)?be|is(?:\s+actually)?|was)\s+(?:an?\s+)?(idea|task|plan)$"#) {
             return (.kind(parts[0], tagKey(parts[1]) == "idea" ? .idea : .plan), alsoApprove)
@@ -495,6 +620,9 @@ struct CaptureParser {
             ?? groups(#"^(?:change|set|move)\s+(?:the\s+)?deadline\s+for\s+(.+?)\s+to\s+(.+)$"#)
             ?? groups(#"^(?:change|set|move)\s+(.+?)['’]s\s+deadline\s+to\s+(.+)$"#) {
             return (.date(parts[0], parts[1], deadline: true), alsoApprove)
+        }
+        if let parts = groups(#"^(?:change|set|move)\s+(.+?)['’]s\s+(?:schedule|repeat|cadence|timing|daypart|start day)\s+to\s+(.+)$"#) {
+            return (.date(parts[0], parts[1], deadline: false), alsoApprove)
         }
         if let parts = groups(#"^(?:change|move|reschedule|set)\s+(.+?)\s+(?:to|for|on)\s+(.+)$"#) {
             if !datePhrases(in: parts[1]).isEmpty || !tagKey(command).hasPrefix("move ") {
@@ -556,7 +684,7 @@ struct CaptureParser {
     }
 
     private func referenceWords(_ text: String) -> Set<String> {
-        let filler: Set<String> = ["the", "a", "an", "one", "task", "idea", "plan", "draft", "item", "this", "that", "it"]
+        let filler: Set<String> = ["the", "a", "an", "one", "task", "idea", "plan", "draft", "item", "this", "that", "it", "routine", "my"]
         let words = tagKey(text).split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
         return Set(words).subtracting(filler)
     }

@@ -11,6 +11,7 @@ struct ReviewState: Codable {
     var corrections: [String] = []
     var changedFields: [UUID: [String]] = [:]
     var approvalSnapshots: [UUID: EntrySnapshot] = [:]
+    var routineApprovalRevisions: [UUID: UUID]? = nil
     var sourceIdea: UUID?
     var sourceNote: String? = nil
 
@@ -19,10 +20,7 @@ struct ReviewState: Codable {
     }
 
     var eligible: [CaptureDraft] {
-        pending.filter {
-            !flagged.contains($0.id) && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                !($0.kind == .plan && $0.ambiguousTime && $0.day != nil)
-        }
+        pending.filter { !flagged.contains($0.id) && $0.canApprove }
     }
 
     var waitingCount: Int { drafts.isEmpty && !source.isEmpty ? 1 : pending.count }
@@ -45,15 +43,17 @@ final class ReviewSession {
 
 extension TagStore {
     func storeReview(_ review: ReviewState, key: UUID) throws {
+        try transaction { try stageReview(review, key: key) }
+    }
+
+    func stageReview(_ review: ReviewState, key: UUID) throws {
         let payload = try JSONEncoder().encode(review)
-        try transaction {
-            let descriptor = FetchDescriptor<ReviewSession>(predicate: #Predicate { $0.key == key })
-            if let session = try context.fetch(descriptor).first {
-                session.payload = payload
-                session.changedAt = .now
-            } else {
-                context.insert(ReviewSession(key: key, payload: payload))
-            }
+        let descriptor = FetchDescriptor<ReviewSession>(predicate: #Predicate { $0.key == key })
+        if let session = try context.fetch(descriptor).first {
+            session.payload = payload
+            session.changedAt = .now
+        } else {
+            context.insert(ReviewSession(key: key, payload: payload))
         }
     }
 
@@ -82,6 +82,19 @@ extension TagStore {
             record.itemKeys.removeAll { $0 == key }
             session.payload = payload
             session.changedAt = .now
+        }
+    }
+
+    func undoRoutineApproval(_ key: UUID, batch: UUID, revision: UUID,
+                             review: ReviewState, calendar: Calendar) throws {
+        try transaction {
+            let batches = FetchDescriptor<CaptureBatch>(predicate: #Predicate { $0.key == batch })
+            guard let record = try context.fetch(batches).first, record.itemKeys.contains(key) else {
+                throw OrganizationError.note("This routine is no longer part of the capture.")
+            }
+            try RoutineStore(context: context, calendar: calendar).stageUndoCreation(key, expectedRevision: revision)
+            record.itemKeys.removeAll { $0 == key }
+            try stageReview(review, key: batch)
         }
     }
 }
