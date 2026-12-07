@@ -469,6 +469,7 @@ struct CaptureScreen: View {
 
     private var submitLabel: String {
         if OrganizationCommand.parse(transcript) != nil { return "Apply" }
+        if pendingCapture != nil { return "Retry" }
         return needsReview(preview) ? "Review" : "Add"
     }
 
@@ -502,7 +503,7 @@ struct CaptureScreen: View {
             showReceipt(result)
         } catch {
             showTyping(nil)
-            receiptIssue = "This capture couldn’t be saved. Your text is still here. Tap Add to retry."
+            receiptIssue = "This capture couldn’t be saved. Your text is still here. Tap Retry to try again."
         }
     }
 
