@@ -1896,7 +1896,7 @@ private struct ReviewSaveButtonStyle: ButtonStyle {
             }
         }
         let foreground = enabled ? (appearance == .filled ? Theme.ink : .white.opacity(0.9)) : Theme.muted
-        configuration.label
+        return configuration.label
             .font(.system(size == .primary ? .subheadline : .footnote, weight: .semibold))
             .foregroundStyle(foreground)
             .multilineTextAlignment(.center)
