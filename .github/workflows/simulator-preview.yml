@@ -11,7 +11,9 @@ permissions:
 jobs:
   preview:
     runs-on: macos-26-intel
-    timeout-minutes: 25
+    timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || 25 }}
+    env:
+      PLAN_ONLY: ${{ contains(github.event.head_commit.message, '[plan only]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,7 +38,7 @@ jobs:
           fi
 
       - name: Verify sample capture parsing
-        if: ${{ !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -60,7 +62,7 @@ jobs:
           swift "$RUNNER_TEMP/verify-capture.swift"
 
       - name: Verify tagging, routines, and migration from the audited build
-        if: ${{ !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         shell: bash
         run: Verification/verify-models.sh 4923ba4
 
@@ -78,7 +80,7 @@ jobs:
           echo "WEEKPLAN_SIMULATOR=$device" >> "$GITHUB_ENV"
 
       - name: Build Weekplan and its simulator tests
-        if: ${{ !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -90,7 +92,7 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :UILaunchScreen:UIColorName' "$plist")" = WeekplanBackground
 
       - name: Capture the redesigned screens
-        if: ${{ !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -170,7 +172,7 @@ jobs:
           xcrun simctl io "$simulator" screenshot screenshots/12-routine-history.png
 
       - name: Upload screenshots
-        if: ${{ always() && !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ always() && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         uses: actions/upload-artifact@v4
         with:
           name: weekplan-iphone-preview
@@ -178,19 +180,23 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Verify review and History on the iPhone simulator
+      - name: Run iPhone interaction checks
         env:
-          TEST_ACTION: ${{ contains(github.event.head_commit.message, '[test only]') && 'test' || 'test-without-building' }}
+          TEST_ACTION: ${{ (env.PLAN_ONLY == 'true' || contains(github.event.head_commit.message, '[test only]')) && 'test' || 'test-without-building' }}
         shell: bash
         run: |
           set -euo pipefail
           xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
           xcrun simctl terminate "$WEEKPLAN_SIMULATOR" app.weekplan.ios || true
           result="$RUNNER_TEMP/weekplan-tests.xcresult"
+          test_options=(-parallel-testing-enabled NO CODE_SIGN_IDENTITY=- ONLY_ACTIVE_ARCH=YES)
+          if [[ "$PLAN_ONLY" == "true" ]]; then
+            test_options+=(-only-testing:WeekplanFlowTests/WeekplanFlowTests/testDateRailAndFoldedDaysOpenTheSamePlan)
+          fi
           status=0
           xcodebuild -project Weekplan.xcodeproj -scheme Weekplan -configuration Debug \
             -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
-            -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- ONLY_ACTIVE_ARCH=YES \
+            "${test_options[@]}" \
             -resultBundlePath "$result" \
             OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" "$TEST_ACTION" 2>&1 \
             | tee "$RUNNER_TEMP/weekplan-tests.log" || status=${PIPESTATUS[0]}
