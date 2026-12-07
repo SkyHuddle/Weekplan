@@ -4,19 +4,22 @@ A native iPhone app for planning one week and keeping ideas separate. It uses Sw
 
 ## Run
 
-Open `Weekplan.xcodeproj` in Xcode 16 or later and select an iPhone simulator or device.
+Open `Weekplan.xcodeproj` in Xcode 26 and select an iPhone simulator or device. The app uses native Liquid Glass on iOS 26 and adapts its controls on earlier supported releases.
 
-- **Weekplan Demo** opens Sunday, Dec 6, 2026 with the sample week, Ideas, and Inbox. The blue plus plays the scripted capture without requesting microphone access. Demo data resets each launch.
-- **Weekplan** opens the current week with local persistence. The blue plus uses live speech when on-device recognition is available. **Type** uses the same Review screen.
+- **Weekplan Demo** opens Sunday, Dec 6, 2026 with the sample week, Ideas, and Inbox. Tap Pebble in the dock to play the scripted capture without requesting microphone access. Demo data resets each launch.
+- **Weekplan** opens the current week with local SwiftData storage. Tap Pebble’s mic button to use live speech when on-device recognition is available. **Type** feeds the same review flow.
 
 For a physical iPhone, select your Apple development team in Signing & Capabilities.
 
-## First-pass checks
+## Verify on an iPhone
 
 - Open Thursday from the date strip, then open Sunday from the stack. With standard text size and the sample data, all seven days should fit above the bottom bar. Larger text or longer days can scroll.
-- Tap a checkbox and confirm the fraction updates. Swipe left on a task or idea, then tap Undo. Tap a task title to edit its planned day and deadline independently.
-- Tap the blue plus in the demo and wait for Review. Dismiss it and check that neither item was saved. Replay it and add only the dentist. The seeded data already contains a matching dentist and idea, so Review offers **Add another**. Exit Review, discard the outstanding draft, and verify Thursday is open.
+- In the regular scheme, type “For Huddle, fix signup and email the designer Friday. For family, buy Dad a birthday gift. Also save an idea for Bruut about program sharing.” Review the three tasks and one idea. Add one draft, flag another, close the review, and open it again from the waiting-for-review row. Use **Add remaining** to approve eligible drafts and check that the flagged draft still needs attention.
+- Correct a draft by editing its fields or using **Correct with words**. Use **Add more** for omitted items. Tap **Undo add** in the Added group to return an unchanged item to review.
+- Filter by Huddle and check **Unscheduled** and **Ideas**. Establish that Huddle belongs to Work in tag management and check that the Work filter also includes Huddle.
+- Tap a task’s completion circle and find it in **Completed today** and **History**. Reopen it. For a scheduled task with an explicit repeat, completing then reopening it should leave exactly one next occurrence.
+- Open an idea and choose **Make a task**. Review and add the linked task, then complete it. The idea still has its own **Mark done** and **Archive** actions. Find an archived idea in History and restore it.
 - Type `Meeting 2/4 tomorrow`. Check that `2/4` stays in the title. Tap the Tomorrow chip to restore the word to the title.
-- In the regular scheme, add an undated task and check Inbox. Relaunch to verify it persists. On a device, try voice capture with and without microphone permission.
+- On a device, try voice capture with and without microphone permission. Check that **Stop** opens review and the recording creates active items only after approval.
 
-This first pass covers the stack, Ideas, Inbox, task and idea editing, and capture. Reminders, fixed-time appointments, repeats, weather suggestions, and shared household lists are outside this pass.
+The [iPhone simulator workflow](https://github.com/SkyHuddle/Weekplan/blob/simulator-preview/.github/workflows/simulator-preview.yml) runs the parser, SwiftData, and migration checks and captures app screens. Natural-language interpretation is local and supports English phrasing. Live dictation depends on Apple’s on-device language support. SwiftData stores reviews and approved items on the device.

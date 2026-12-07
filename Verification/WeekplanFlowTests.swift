@@ -21,8 +21,11 @@ final class WeekplanFlowTests: XCTestCase {
 
         let addAll = app.buttons["Add all 4"]
         XCTAssertTrue(addAll.waitForExistence(timeout: 12))
-        let flag = app.buttons.matching(identifier: "Needs changes").firstMatch
-        XCTAssertTrue(flag.exists)
+        let draft = app.buttons["Fix signup"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        draft.tap()
+        let flag = app.buttons["Needs changes"]
+        XCTAssertTrue(flag.waitForExistence(timeout: 5))
         flag.tap()
 
         let addRemaining = app.buttons["Add remaining 3"]
@@ -56,7 +59,27 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertTrue(reopen.waitForExistence(timeout: 5))
         reopen.tap()
         XCTAssertTrue(app.staticTexts["No completed items match these filters."].waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
+        app.buttons["Back to Plan"].tap()
         XCTAssertTrue(complete.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testDockNavigatesBetweenPlanIdeasAndVoiceCapture() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+
+        let ideas = app.buttons["Ideas"]
+        XCTAssertTrue(ideas.waitForExistence(timeout: 12))
+        ideas.tap()
+        XCTAssertTrue(app.buttons["Add an idea"].waitForExistence(timeout: 5))
+
+        app.buttons["History"].tap()
+        XCTAssertTrue(app.buttons["Back to Ideas"].waitForExistence(timeout: 5))
+        app.buttons["Plan"].tap()
+        XCTAssertTrue(app.buttons["Add a task"].waitForExistence(timeout: 5))
+
+        app.buttons["Start voice capture"].tap()
+        XCTAssertTrue(app.staticTexts["Review 2 items"].waitForExistence(timeout: 12))
     }
 }
