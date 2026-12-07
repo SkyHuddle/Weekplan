@@ -38,7 +38,11 @@ func verifyTagStore() throws {
     allTags = try store.index()
     precondition(allTags.resolve("Huddle Studio")?.key == huddle.key)
     precondition(allTags.resolve("the Huddle app")?.key == huddle.key)
+    let laterAssignment = try store.assign(["Errands"], change: .add, to: [draft.id])
+    let errands = try store.index().resolve("Errands")!
     _ = try store.undo(direct.undo!)
+    precondition(stored.first { $0.key == draft.id }?.tagKeys == [huddle.key, errands.key])
+    _ = try store.undo(laterAssignment.undo!)
 
     let correction = try store.apply(.tags(["Family"], .replace, .recent(1, .plan)))
     precondition(correction.keys == [draft.id])

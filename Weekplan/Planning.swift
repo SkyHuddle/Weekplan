@@ -327,6 +327,9 @@ enum OrganizationCommand {
         if let parts = groups(#"^(?:remember\s+that\s+)?(.+?)\s+is\s+(?:also\s+called|also\s+known\s+as)\s+(.+)$"#) {
             return .alias(name: parts[1], tag: parts[0])
         }
+        if let parts = groups(#"^(?:this task|this idea|this one|that one)\s+(?:belongs\s+(?:to|under)|is\s+for)\s+(.+)$"#) {
+            return .tags(splitTagNames(parts[0]), .replace, .single)
+        }
         if let parts = groups(#"^(?:remember\s+that\s+|anything\s+for\s+)?(.+?)\s+(?:belongs\s+(?:to|under)|is\s+under)\s+(.+)$"#),
            !["this task", "this idea", "that one", "this one"].contains(tagKey(parts[0])) {
             return .relationship(child: parts[0], parent: parts[1])

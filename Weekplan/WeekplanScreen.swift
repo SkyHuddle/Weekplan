@@ -723,7 +723,7 @@ struct WeekplanScreen: View {
         copy.completed = entry.completed
         copy.created = entry.created
         copy.tagKeys = entry.tagKeys
-        copy.tagVersion = entry.tagVersion
+        copy.tagEdits = entry.tagEdits
         context.delete(entry)
         if commit() { deleted = copy }
     }

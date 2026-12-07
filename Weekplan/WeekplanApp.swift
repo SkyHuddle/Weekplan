@@ -15,7 +15,14 @@ final class Entry {
     var created: Date
     var sourceIdea: UUID?
     var tagKeys: [UUID] = []
-    var tagVersion: UUID?
+    var tagEdits: [String: String] = [:]
+
+    func updateTags(_ names: [UUID], revision: String = UUID().uuidString) {
+        for key in Set(tagKeys).symmetricDifference(names) {
+            tagEdits[key.uuidString] = revision
+        }
+        tagKeys = names
+    }
 
     var kind: EntryKind { EntryKind(rawValue: kindName) ?? .plan }
     var category: Category { Category(rawValue: categoryName) ?? .projects }

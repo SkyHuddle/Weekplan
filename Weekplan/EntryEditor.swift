@@ -51,6 +51,13 @@ struct EntryEditor: View {
                     Button { showTags = true } label: {
                         LabeledContent("Tags", value: tagNames.isEmpty ? "Add tags" : tagNames.joined(separator: ", "))
                     }
+                    let catalog = TagIndex(tags: tags)
+                    let chosen = tagNames.compactMap { catalog.resolve($0)?.key }
+                    let inherited = tags.filter { tag in !chosen.contains(tag.key) && catalog.matches(chosen, filter: tag.key) }
+                    if !inherited.isEmpty {
+                        Text("Also appears under \(inherited.map(\.name).joined(separator: ", "))")
+                            .font(.footnote).foregroundStyle(Theme.muted)
+                    }
                 }
                 if entry.kind == .idea {
                     Section {
@@ -142,8 +149,7 @@ struct EntryEditor: View {
         do {
             let revisedTags = try TagStore(context: context).resolve(tagNames).map(\.key)
             if Set(revisedTags) != Set(entry.tagKeys) {
-                entry.tagKeys = revisedTags
-                entry.tagVersion = UUID()
+                entry.updateTags(revisedTags)
             }
             try context.save()
             return true

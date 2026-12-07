@@ -194,7 +194,9 @@ private struct TagSettings: View {
 
     private func save() {
         let revised = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let names = splitTagNames(aliases)
+        let names = aliases.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard names.allSatisfy({ $0.count <= 50 }) else { issue = "Keep each alias to 50 characters."; return }
         guard !revised.isEmpty, revised.count <= 50 else { issue = "Use a name between 1 and 50 characters."; return }
         let others = TagIndex(tags: tags.filter { $0.key != tag.key })
         guard others.resolve(revised) == nil, names.allSatisfy({ others.resolve($0) == nil }) else {
@@ -218,8 +220,7 @@ private struct TagSettings: View {
         do {
             try TagStore(context: context).transaction {
                 for entry in entries where entry.tagKeys.contains(tag.key) {
-                    entry.tagKeys.removeAll { $0 == tag.key }
-                    entry.tagVersion = UUID()
+                    entry.updateTags(entry.tagKeys.filter { $0 != tag.key })
                 }
                 for child in tags where child.parentKey == tag.key {
                     child.parentKey = nil

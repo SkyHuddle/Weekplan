@@ -109,13 +109,14 @@ struct OrganizationUndo {
         let key: UUID
         let before: [UUID]
         let after: [UUID]
-        let version: UUID?
+        let revision: String
+        let priorRevisions: [String: String]
     }
 
     enum Change {
         case saved(batch: UUID, snapshots: [UUID: EntrySnapshot])
         case assigned([Assignment])
-        case parent(tag: UUID, before: UUID?, after: UUID, version: UUID?)
+        case parent(tag: UUID, before: UUID?, after: UUID, beforeVersion: UUID?, version: UUID)
         case alias(tag: UUID, name: String)
     }
 
@@ -185,7 +186,7 @@ struct TagStore {
             var keys = record?.itemKeys ?? []
             var made: [Entry] = []
             for draft in drafts {
-                if let existing = stored.first(where: { $0.key == draft.id }), keys.contains(existing.key) { continue }
+                if keys.contains(draft.id) { continue }
                 let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !title.isEmpty else { throw OrganizationError.note("Add a title before saving this capture.") }
                 let day = draft.kind == .plan ? draft.day : nil
@@ -211,10 +212,12 @@ struct TagStore {
         let kinds = [tasks == 0 ? nil : "\(tasks) \(tasks == 1 ? "task" : "tasks")",
                      ideas == 0 ? nil : "\(ideas) \(ideas == 1 ? "idea" : "ideas")"].compactMap { $0 }
         let all = try index()
-        let counts = all.tags.compactMap { tag -> String? in
-            let count = entries.filter { $0.tagKeys.contains(tag.key) }.count
-            guard count > 0 else { return nil }
-            return count == entries.count ? tag.name : "\(count) \(tag.name)"
+        let totals = all.tags.map { tag in (tag.name, entries.filter { $0.tagKeys.contains(tag.key) }.count) }
+        let ranked = totals.filter { $0.1 > 0 }.sorted { first, second in
+            first.1 == second.1 ? first.0.localizedStandardCompare(second.0) == .orderedAscending : first.1 > second.1
+        }
+        let counts = ranked.map { name, count in
+            count == entries.count ? name : "\(count) \(name)"
         }
         return OrganizationReceipt(title: (["Added " + kinds.joined(separator: " and ")] + counts).joined(separator: " · "),
                                    keys: entries.map(\.key), undo: undo)
@@ -268,10 +271,11 @@ struct TagStore {
                 case .replace: after = tagKeys
                 }
                 guard after != before else { return nil }
-                entry.tagKeys = after
-                let version = UUID()
-                entry.tagVersion = version
-                return .init(key: entry.key, before: before, after: after, version: version)
+                let revision = UUID().uuidString
+                let changed = Set(before).symmetricDifference(after).map(\.uuidString)
+                let previous = entry.tagEdits.filter { changed.contains($0.key) }
+                entry.updateTags(after, revision: revision)
+                return .init(key: entry.key, before: before, after: after, revision: revision, priorRevisions: previous)
             }
             let tagLabel = tags.map(\.name).joined(separator: ", ")
             let count = changes.count
@@ -333,13 +337,15 @@ struct TagStore {
                 throw OrganizationError.note("That relationship would create a loop.")
             }
             let previous = child.parentKey
+            let previousVersion = child.relationshipVersion
             child.parentKey = parent.key
             let version = UUID()
             child.relationshipVersion = version
             let all = try index()
             let matches = try entries().filter { all.matches($0.tagKeys, filter: child.key) }
             let undo = OrganizationUndo(title: "Undo relationship",
-                                        change: .parent(tag: child.key, before: previous, after: parent.key, version: version))
+                                        change: .parent(tag: child.key, before: previous, after: parent.key,
+                                                        beforeVersion: previousVersion, version: version))
             return OrganizationReceipt(title: "\(child.name) belongs to \(parent.name) · \(matches.count) existing items appear in both filters",
                                        keys: matches.map(\.key), undo: undo)
         }
@@ -361,17 +367,34 @@ struct TagStore {
                 if let record = try batches().first(where: { $0.key == batch }), kept == 0 { context.delete(record) }
                 return kept == 0 ? "Undid \(deleted) captured items" : "Undid \(deleted) items · kept \(kept) edited items"
             case .assigned(let assignments):
-                var updated = 0
+                var preservedLaterEdits = false
                 let all = try index()
-                for entry in try entries() {
-                    guard let change = assignments.first(where: { $0.key == entry.key }),
-                          entry.tagVersion == change.version, entry.tagKeys == change.after else { continue }
-                    entry.tagKeys = change.before.filter { all.tag($0) != nil }
-                    entry.tagVersion = UUID()
-                    updated += 1
+                let stored = try entries()
+                for change in assignments {
+                    guard let entry = stored.first(where: { $0.key == change.key }) else {
+                        preservedLaterEdits = true
+                        continue
+                    }
+                    let mutated = Set(change.before).symmetricDifference(change.after)
+                    var restored = entry.tagKeys
+                    for key in mutated {
+                        let id = key.uuidString
+                        guard entry.tagEdits[id] == change.revision else {
+                            preservedLaterEdits = true
+                            continue
+                        }
+                        if change.before.contains(key), all.tag(key) != nil {
+                            let position = change.before.firstIndex(of: key) ?? restored.count
+                            restored.insert(key, at: min(position, restored.count))
+                        } else {
+                            restored.removeAll { $0 == key }
+                        }
+                        entry.tagEdits[id] = change.priorRevisions[id]
+                    }
+                    entry.tagKeys = restored
                 }
-                return updated == assignments.count ? "Undid tag change" : "Undid \(updated) tag changes · kept later edits"
-            case .parent(let key, let previous, let applied, let version):
+                return preservedLaterEdits ? "Undid tag change where possible · kept later edits" : "Undid tag change"
+            case .parent(let key, let previous, let applied, let previousVersion, let version):
                 let all = try index()
                 guard let tag = all.tag(key), tag.parentKey == applied, tag.relationshipVersion == version else {
                     return "Kept the current tag relationship"
@@ -382,7 +405,7 @@ struct TagStore {
                     }
                     tag.parentKey = previous
                 } else { tag.parentKey = nil }
-                tag.relationshipVersion = UUID()
+                tag.relationshipVersion = previousVersion
                 return "Undid tag relationship"
             case .alias(let key, let name):
                 if let tag = try index().tag(key) { tag.aliases.removeAll { $0 == name } }
