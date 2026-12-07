@@ -14,6 +14,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Select Xcode with the iOS 26 SDK
         shell: bash
@@ -37,7 +39,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cp Weekplan/Planning.swift "$RUNNER_TEMP/verify-capture.swift"
+          cat Weekplan/RoutinePlanning.swift Weekplan/Planning.swift Weekplan/RoutineCapture.swift > "$RUNNER_TEMP/verify-capture.swift"
           cat >> "$RUNNER_TEMP/verify-capture.swift" <<'SWIFT'
 
           var calendar = Calendar(identifier: .gregorian)
@@ -56,83 +58,9 @@ jobs:
           SWIFT
           swift "$RUNNER_TEMP/verify-capture.swift"
 
-      - name: Verify tagging and SwiftData examples
+      - name: Verify tagging, routines, and migration from the audited build
         shell: bash
-        run: |
-          set -euo pipefail
-          cat Weekplan/Planning.swift Verification/TaggingExamples.swift > "$RUNNER_TEMP/verify-tagging.swift"
-          swift "$RUNNER_TEMP/verify-tagging.swift"
-          {
-            echo 'import SwiftData'
-            cat Weekplan/Planning.swift
-            sed -n '/^@Model/,/^@main/{ /^@main/!p; }' Weekplan/WeekplanApp.swift
-            cat Weekplan/TagStore.swift Verification/TagStoreExamples.swift
-          } > "$RUNNER_TEMP/verify-tag-store.swift"
-          swift "$RUNNER_TEMP/verify-tag-store.swift"
-          {
-            echo 'import SwiftData'
-            cat Weekplan/Planning.swift
-            sed -n '/^@Model/,/^@main/{ /^@main/!p; }' Weekplan/WeekplanApp.swift
-            cat Weekplan/TagStore.swift Weekplan/ReviewSession.swift Weekplan/Recurrence.swift
-            sed '/^enum EntryFeedback/,$d' Weekplan/HistoryScreen.swift | sed '1d'
-            cat Verification/ReviewSessionExamples.swift
-          } > "$RUNNER_TEMP/verify-review.swift"
-          swift "$RUNNER_TEMP/verify-review.swift"
-
-      - name: Verify existing Weekplan data migrates
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/legacy" "$RUNNER_TEMP/upgraded"
-          legacy="$RUNNER_TEMP/legacy/verify-model.swift"
-          upgraded="$RUNNER_TEMP/upgraded/verify-model.swift"
-          store="$RUNNER_TEMP/legacy-weekplan.store"
-          {
-            echo 'import SwiftData'
-            cat Weekplan/Planning.swift
-            sed -n '/^@Model/,/^@main/{ /^@main/!p; }' Weekplan/WeekplanApp.swift | sed '/    var completedAt:/d; /    var archivedAt:/d; /    var repeatRule:/d; /    var seriesKey:/d; /    var nextOccurrenceKey:/d; /    var tagKeys:/,/    var kind:/ { /    var kind:/!d; }'
-            cat <<'SWIFT'
-
-          @MainActor
-          func createLegacyStore() throws {
-              let url = URL(fileURLWithPath: CommandLine.arguments[1])
-              let model = try ModelContainer(for: Entry.self, configurations: ModelConfiguration(url: url))
-              model.mainContext.insert(Entry("Legacy task"))
-              try model.mainContext.save()
-          }
-          try await createLegacyStore()
-          SWIFT
-          } > "$legacy"
-          swift "$legacy" "$store"
-          {
-            echo 'import SwiftData'
-            cat Weekplan/Planning.swift
-            sed -n '/^@Model/,/^@main/{ /^@main/!p; }' Weekplan/WeekplanApp.swift
-            cat Weekplan/TagStore.swift Weekplan/ReviewSession.swift
-            cat <<'SWIFT'
-
-          @MainActor
-          func readUpgradedStore() throws {
-              let url = URL(fileURLWithPath: CommandLine.arguments[1])
-              let model = try ModelContainer(for: Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self, configurations: ModelConfiguration(url: url))
-              let context = model.mainContext
-              let entries = try context.fetch(FetchDescriptor<Entry>())
-              precondition(entries.count == 1 && entries[0].title == "Legacy task")
-              let store = TagStore(context: context)
-              if CommandLine.arguments.count == 3 {
-                  precondition(entries[0].tagKeys.isEmpty)
-                  _ = try store.assign(["Huddle"], change: .add, to: [entries[0].key])
-              } else {
-                  let tag = try store.index().resolve("Huddle")!
-                  precondition(entries[0].tagKeys == [tag.key])
-                  print("Existing task survived migration; tags survived reopening the store.")
-              }
-          }
-          try await readUpgradedStore()
-          SWIFT
-          } > "$upgraded"
-          swift "$upgraded" "$store" apply
-          swift "$upgraded" "$store"
+        run: Verification/verify-models.sh 4923ba4
 
       - name: Select and boot an iPhone
         shell: bash
