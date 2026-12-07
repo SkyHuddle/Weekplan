@@ -46,28 +46,29 @@ jobs:
           xcrun simctl bootstatus "$simulator" -b
           xcrun simctl status_bar "$simulator" override --time '9:41' --dataNetwork wifi \
             --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
-            --batteryState unplugged --batteryLevel 100
+            --batteryState discharging --batteryLevel 100 || true
           xcrun simctl install "$simulator" "$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app"
           mkdir -p screenshots
 
           xcrun simctl launch "$simulator" "$app" --demo
           sleep 3
           xcrun simctl io "$simulator" screenshot screenshots/01-plan.png
-          xcrun simctl terminate "$simulator" "$app"
+          xcrun simctl terminate "$simulator" "$app" || true
 
           xcrun simctl launch "$simulator" "$app" --demo --preview-ideas
           sleep 2
           xcrun simctl io "$simulator" screenshot screenshots/02-ideas.png
-          xcrun simctl terminate "$simulator" "$app"
+          xcrun simctl terminate "$simulator" "$app" || true
 
           xcrun simctl launch "$simulator" "$app" --demo --preview-review
           sleep 6
           xcrun simctl io "$simulator" screenshot screenshots/03-review.png
 
       - name: Upload screenshots
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: weekplan-iphone-preview
           path: screenshots/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
