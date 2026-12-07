@@ -68,74 +68,35 @@ struct Pebble: View {
 
     var body: some View {
         let detailed = width > 30
-        let outline = PebbleOutline()
-        let eyeHeight = width * 0.18
-        let focus: CGFloat = expression == .reading ? 0.048 : 0
-        let eyeScale: CGFloat = expression == .reading ? 0.56 : expression == .ready ? 0.8 : 1
+        let eyeHeight = width * 0.169
+        let focus: CGFloat = expression == .reading ? 0.047 : 0
+        let eyeScale: CGFloat = expression == .reading ? 0.52 : expression == .ready ? 0.78 : 1
 
         ZStack {
-            outline
-                .fill(Color(red: 23 / 255, green: 100 / 255, blue: 172 / 255))
-            outline
-                .fill(Color(red: 27 / 255, green: 155 / 255, blue: 214 / 255))
-                .padding(.bottom, detailed ? width * 0.045 : 0)
-            outline
-                .stroke(Color(red: 168 / 255, green: 232 / 255, blue: 1), lineWidth: detailed ? 1.5 : 1)
+            // The transparent border leaves room for the soft rim light during motion.
+            Image("PebbleShell")
+                .resizable()
+                .interpolation(.high)
+                .frame(width: width * 1.356, height: width * 1.017)
+                .offset(x: width * 0.011)
 
-            if detailed {
-                Capsule()
-                    .fill(.white.opacity(0.65))
-                    .frame(width: width * 0.15, height: 1.5)
-                    .rotationEffect(.degrees(-24))
-                    .offset(x: -width * 0.26, y: -width * 0.22)
-            }
-
-            HStack(spacing: width * 0.125) {
-                ForEach(0..<2) { _ in
+            HStack(spacing: width * 0.148) {
+                ForEach(0..<2) { index in
                     Capsule()
-                        .fill(.white)
-                        .frame(width: width * 0.061, height: eyeHeight)
+                        .fill(
+                            LinearGradient(colors: [.white, Color(red: 0.73, green: 0.97, blue: 1)],
+                                           startPoint: .top, endPoint: .bottom)
+                        )
+                        .frame(width: width * 0.073, height: eyeHeight)
                         .scaleEffect(x: 1, y: openness * eyeScale)
+                        .rotationEffect(.degrees(expression == .ready ? (index == 0 ? -7 : 7) : 0))
+                        .shadow(color: Theme.time.opacity(0.82), radius: detailed ? width * 0.048 : 0)
                 }
             }
-            .offset(x: gaze + width * focus, y: expression == .ready ? -width * 0.025 : 0)
-
-            PebbleSmile()
-                .stroke(.white.opacity(0.92), style: StrokeStyle(lineWidth: detailed ? 1.7 : 1.15, lineCap: .round))
-                .frame(width: width * 0.12, height: width * 0.05)
-                .opacity(expression == .ready ? 1 : 0)
-                .offset(y: width * 0.13)
+            .offset(x: gaze + width * focus, y: expression == .ready ? -width * 0.035 : -width * 0.005)
         }
-        .frame(width: width, height: width * 0.79)
+        .frame(width: width, height: width * 0.854)
         .accessibilityHidden(true)
-    }
-}
-
-private struct PebbleOutline: Shape {
-    func path(in rect: CGRect) -> Path {
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
-        }
-        return Path { path in
-            path.move(to: point(0.49, 0.02))
-            path.addCurve(to: point(0.985, 0.47), control1: point(0.77, 0.005), control2: point(0.97, 0.175))
-            path.addCurve(to: point(0.51, 0.98), control1: point(1, 0.78), control2: point(0.8, 0.97))
-            path.addCurve(to: point(0.015, 0.54), control1: point(0.235, 1), control2: point(0.025, 0.81))
-            path.addCurve(to: point(0.49, 0.02), control1: point(0, 0.25), control2: point(0.235, 0.05))
-            path.closeSubpath()
-        }
-    }
-}
-
-private struct PebbleSmile: Shape {
-    func path(in rect: CGRect) -> Path {
-        Path { path in
-            path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-            path.addQuadCurve(
-                to: CGPoint(x: rect.maxX, y: rect.minY),
-                control: CGPoint(x: rect.midX, y: rect.maxY * 1.7)
-            )
-        }
     }
 }
 
