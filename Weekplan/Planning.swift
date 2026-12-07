@@ -35,6 +35,7 @@ struct CaptureDraft: Identifiable {
     var minutes: Int?
     var ambiguousTime = false
     var category: Category = .projects
+    var tagNames: [String] = []
 }
 
 struct CaptureParser {
@@ -44,6 +45,8 @@ struct CaptureParser {
     let defaultDay: Date?
     let defaultKind: EntryKind
     let category: Category
+    var defaultTags: [String] = []
+    var knownTags: [String] = []
 
     private let weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
@@ -52,9 +55,6 @@ struct CaptureParser {
             .map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")
         return #"\b(?:(on)\s+)?("# + names + #"|[0-9]{4}-[0-9]{2}-[0-9]{2})\b"#
     }
-
-    private var separatorPattern: String { #"(?:,?\s+and\s+|[;\n]\s*)(?=(?:an\s+)?idea\s+for\b)"# }
-    private var ideaPattern: String { #"^\s*(?:an\s+)?idea\s+for\s+(?:(?:a|an)\s+)?"# }
 
     func tokens(in text: String) -> [CaptureToken] {
         var tokens: [CaptureToken] = []
@@ -79,54 +79,153 @@ struct CaptureParser {
         return tokens
     }
 
-    func drafts(from text: String, ignoring ignored: Set<NSRange> = []) -> [CaptureDraft] {
-        let separator = matches(separatorPattern, in: text).first
-        let parts: [(String, Int)]
-        if let separator, let range = Range(separator.range, in: text) {
-            parts = [(String(text[..<range.lowerBound]), 0), (String(text[range.upperBound...]), NSMaxRange(separator.range))]
-        } else {
-            parts = [(text, 0)]
+    private struct Clause {
+        var content: NSRange
+        var kind: EntryKind
+        var tags: [String]
+    }
+
+    private let actionPattern = #"(?:(?:save\s+)?(?:an?\s+)?idea\s+(?:for|about|to)\b|(?:buy|book|call|check|clean|collect|create|confirm|contact|deliver|design|discuss|draft|edit|email|file|finish|fix|follow|get|handle|look|make|meet|order|organize|pay|pick|plan|prepare|publish|read|research|review|schedule|send|set|ship|submit|take|test|update|visit|write)\b)"#
+
+    private func clauses(in input: String) -> [Clause] {
+        let text = input as NSString
+        let breaks = matches(#"[;\n]+\s*|(?<!\b[ap]\.m\.)(?<=[.!?])\s+|(?<=\s)(?=then\s+for\s+)"#, in: input)
+        var groups: [NSRange] = []
+        var start = 0
+        for boundary in breaks.map(\.range) + [NSRange(location: text.length, length: 0)] {
+            if boundary.location > start {
+                groups.append(NSRange(location: start, length: boundary.location - start))
+            }
+            start = NSMaxRange(boundary)
         }
-        return parts.compactMap { part, offset in
-            let ideaPrefix = matches(ideaPattern, in: part).first
-            let kind: EntryKind = ideaPrefix == nil ? defaultKind : .idea
-            var day = kind == .plan ? defaultDay : nil
+
+        var carry: [String] = []
+        return groups.flatMap { group -> [Clause] in
+            var body = group
+            var raw = text.substring(with: body)
+            var assigned: [String]?
+            var kind = defaultKind
+            let previous = carry
+
+            func trimPrefix(_ length: Int) {
+                body = NSRange(location: body.location + length, length: body.length - length)
+                raw = text.substring(with: body)
+            }
+            if let lead = matches(#"^\s*(?:then|also)\b[,\s]*"#, in: raw).first { trimPrefix(NSMaxRange(lead.range)) }
+            if let lead = matches(#"^\s*(?:save\s+)?(?:an?\s+)?idea\s+for\s+([^:;!?.,]+)\s*:\s*"#, in: raw).first,
+               let tag = capture(1, lead, raw) {
+                assigned = splitTagNames(tag)
+                kind = .idea
+                trimPrefix(NSMaxRange(lead.range))
+            } else if let lead = matches(#"^\s*(?:this(?: one)? is\s+)?for\s+([^,:;!?.]+?)(?:\s*[:,]\s*|\s+(?=(?:i|we)\s+(?:need|have|want)\s+to\b))"#, in: raw).first,
+                      let tag = capture(1, lead, raw) {
+                assigned = splitTagNames(tag)
+                trimPrefix(NSMaxRange(lead.range))
+            }
+
+            if let phrase = matches(#"(?:,\s*)?\s+(?:tag(?:ged)?\s+(?:this|these|it)\s+as|tags?\s*:)\s*([^.!?]+)[.!?]?$"#, in: raw).first,
+               let name = capture(1, phrase, raw) {
+                assigned = splitTagNames(name)
+                body.length = phrase.range.location
+                raw = text.substring(with: body)
+            } else if assigned == nil,
+                      let suffix = matches(#"\s+for\s+([\p{L}][\p{L}\p{N}'’& -]{0,50})[.!?]?$"#, in: raw).last,
+                      let name = capture(1, suffix, raw), isLikelyTag(name) {
+                assigned = splitTagNames(name)
+                body.length = suffix.range.location
+                raw = text.substring(with: body)
+            }
+
+            let scope = assigned ?? defaultTags
+            let split = matches(#"(?:,\s*(?:and\s+)?|\s+and\s+)(?="# + actionPattern + ")", in: raw)
+            var pieces: [Clause] = []
+            var position = 0
+            let local = raw as NSString
+            for boundary in split.map(\.range) + [NSRange(location: local.length, length: 0)] {
+                guard boundary.location >= position else { continue }
+                let range = NSRange(location: position, length: boundary.location - position)
+                let partial = local.substring(with: range)
+                let clean = removingLead(partial)
+                if boundary.location < local.length, clean.text.split(whereSeparator: \.isWhitespace).count < 2 {
+                    continue
+                }
+                let itemKind = clean.idea ? .idea : kind
+                let inherited = itemKind == .idea && assigned == nil && !previous.isEmpty ? previous : scope
+                let offset = body.location + position + clean.removed
+                let length = (clean.text as NSString).length
+                if length > 0 {
+                    pieces.append(Clause(content: NSRange(location: offset, length: length), kind: itemKind, tags: inherited))
+                }
+                position = NSMaxRange(boundary)
+            }
+            // A follow-on idea can refer to the preceding group. A fresh task
+            // without a group uses only the visible default.
+            carry = assigned ?? (pieces.allSatisfy { $0.kind == .idea } ? previous : [])
+            return pieces
+        }
+    }
+
+    private func removingLead(_ text: String) -> (text: String, removed: Int, idea: Bool) {
+        let body = text as NSString
+        let lead = matches(#"^\s*(?:(?:i|we)\s+(?:need|have|want)\s+to\s+)?"#, in: text).first?.range.length ?? 0
+        let rest = body.substring(from: lead)
+        let idea = matches(#"^(?:save\s+)?(?:an?\s+)?idea\s+(?:for|about|to)\s+(?:(?:a|an)\s+)?"#, in: rest).first
+        let removed = lead + (idea?.range.length ?? 0)
+        return (body.substring(from: removed), removed, idea != nil)
+    }
+
+    private func isLikelyTag(_ name: String) -> Bool {
+        let key = tagKey(name)
+        let normal = key.hasPrefix("the ") ? String(key.dropFirst(4)) : key
+        let established = knownTags.contains { tagKey($0) == key || normal == tagKey($0) + " app" }
+        if established || ["work", "family", "personal", "school", "errands", "calls", "shopping"].contains(key) { return true }
+        guard !key.hasPrefix("a "), !key.hasPrefix("an "), !key.hasPrefix("the "),
+              !key.hasPrefix("this "), !key.hasPrefix("next "), !key.contains(" and "),
+              key.count <= 40, !key.isEmpty else { return false }
+        return name.trimmingCharacters(in: .whitespaces).first?.isUppercase == true
+    }
+
+    func drafts(from text: String, ignoring ignored: Set<NSRange> = []) -> [CaptureDraft] {
+        let source = text as NSString
+        return clauses(in: text).compactMap { clause in
+            let part = source.substring(with: clause.content)
+            let buffer = NSMutableString(string: part)
+            var day = clause.kind == .plan ? defaultDay : nil
             var minutes: Int?
             var ambiguous = false
-            var removals = ideaPrefix.map { [$0.range] } ?? []
-            if kind == .plan {
-                for token in tokens(in: part) {
-                    let original = NSRange(location: token.id.location + offset, length: token.id.length)
-                    guard !ignored.contains(original) else { continue }
+            if clause.kind == .plan {
+                let active = tokens(in: part).filter {
+                    !ignored.contains(NSRange(location: clause.content.location + $0.id.location, length: $0.id.length))
+                }
+                for token in active.sorted(by: { $0.id.location > $1.id.location }) {
                     switch token.value {
                     case .day(let date): day = date
                     case .time(let time, let needsChoice):
                         minutes = time
                         ambiguous = needsChoice
                     }
-                    removals.append(token.id)
+                    buffer.deleteCharacters(in: token.id)
                 }
-            }
-            let buffer = NSMutableString(string: part)
-            for range in removals.sorted(by: { $0.location > $1.location }) {
-                buffer.replaceCharacters(in: range, with: "")
             }
             let title = (buffer as String)
                 .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                .trimmingCharacters(in: CharacterSet(charactersIn: " ,;"))
+                .trimmingCharacters(in: CharacterSet(charactersIn: clause.kind == .idea ? " ,;" : " ,;.!?"))
             guard !title.isEmpty else { return nil }
-            return CaptureDraft(kind: kind, title: title, day: day, minutes: minutes, ambiguousTime: ambiguous, category: category)
+            let display = clause.kind == .plan ? title.prefix(1).uppercased() + String(title.dropFirst()) : title
+            return CaptureDraft(kind: clause.kind, title: display, day: day, minutes: minutes,
+                                ambiguousTime: ambiguous, category: category, tagNames: clause.tags)
         }
     }
 
     func visibleTokens(in text: String) -> [CaptureToken] {
-        guard defaultKind == .plan else { return [] }
-        if matches(ideaPattern, in: text).first != nil { return [] }
-        if let split = matches(separatorPattern, in: text).first,
-           let range = Range(split.range, in: text) {
-            return tokens(in: String(text[..<range.lowerBound]))
+        let source = text as NSString
+        return clauses(in: text).flatMap { clause -> [CaptureToken] in
+            guard clause.kind == .plan else { return [] }
+            return tokens(in: source.substring(with: clause.content)).map { token in
+                CaptureToken(id: NSRange(location: clause.content.location + token.id.location, length: token.id.length),
+                             value: token.value)
+            }
         }
-        return tokens(in: text)
     }
 
     func hasSlashDate(_ text: String) -> Bool {
@@ -186,4 +285,92 @@ func clockDate(_ minutes: Int, on day: Date, calendar: Calendar = .current) -> D
 
 func clockLabel(_ minutes: Int, calendar: Calendar = .current) -> String {
     clockDate(minutes, on: Date(), calendar: calendar).formatted(date: .omitted, time: .shortened)
+}
+
+
+func tagKey(_ name: String) -> String {
+    name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+}
+
+func splitTagNames(_ names: String) -> [String] {
+    let separator = try? NSRegularExpression(pattern: #",\s*(?:and\s+)?|\s+and\s+"#, options: .caseInsensitive)
+    let separated = separator?.stringByReplacingMatches(
+        in: names, range: NSRange(names.startIndex..., in: names), withTemplate: "\n"
+    ) ?? names
+    var seen: Set<String> = []
+    return separated.components(separatedBy: .newlines).compactMap { part in
+        let name = part.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".!?\"“”")))
+        guard !name.isEmpty, name.count <= 50, seen.insert(tagKey(name)).inserted else { return nil }
+        return name
+    }
+}
+
+enum OrganizationCommand {
+    enum Target { case recent(Int?, EntryKind?), single, named(String) }
+    enum Change { case add, remove, replace }
+    case relationship(child: String, parent: String)
+    case alias(name: String, tag: String)
+    case tags([String], Change, Target)
+    case show(String, advice: String? = nil)
+    case clarification(String)
+
+    static func parse(_ input: String) -> Self? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".!?")))
+        func groups(_ pattern: String) -> [String]? {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+            return (1..<match.numberOfRanges).map { index in
+                Range(match.range(at: index), in: text).map { String(text[$0]) } ?? ""
+            }
+        }
+        if let parts = groups(#"^(?:remember\s+that\s+)?(.+?)\s+is\s+(?:also\s+called|also\s+known\s+as)\s+(.+)$"#) {
+            return .alias(name: parts[1], tag: parts[0])
+        }
+        if let parts = groups(#"^(?:remember\s+that\s+|anything\s+for\s+)?(.+?)\s+(?:belongs\s+(?:to|under)|is\s+under)\s+(.+)$"#),
+           !["this task", "this idea", "that one", "this one"].contains(tagKey(parts[0])) {
+            return .relationship(child: parts[0], parent: parts[1])
+        }
+        if let parts = groups(#"^(?:remember\s+that\s+)?(.+?)\s+is\s+(?:one\s+of\s+my\s+|my\s+|a\s+)?(work|family|personal|school)(?:\s+projects?)?$"#) {
+            return .relationship(child: parts[0], parent: parts[1])
+        }
+        if let parts = groups(#"^(?:all\s+of\s+)?those(?:\s+last)?(?:\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten))?(?:\s+(tasks|items|ideas))?\s+(?:are|were)\s+(?:all\s+)?for\s+(.+)$"#) {
+            let small = ["one","two","three","four","five","six","seven","eight","nine","ten"]
+            let count = Int(parts[0]) ?? small.firstIndex(of: parts[0].lowercased()).map { $0 + 1 }
+            let type = parts[1].lowercased()
+            let kind: EntryKind? = type == "tasks" ? .plan : type == "ideas" ? .idea : nil
+            return .tags(splitTagNames(parts[2]), .replace, .recent(count, kind))
+        }
+        if let parts = groups(#"^(?:tag\s+(?:this|that|this task|that one)\s+as|add\s+tags?\s+)\s+(.+)$"#) {
+            return .tags(splitTagNames(parts[0]), .add, .single)
+        }
+        if let parts = groups(#"^add\s+(.+?)\s+to\s+(?:that one|this one|it)(?:\s+too)?$"#) {
+            return .tags(splitTagNames(parts[0]), .add, .single)
+        }
+        if let parts = groups(#"^move\s+(?:the\s+)?(.+?)\s+to\s+(.+)$"#) {
+            if groups(#"\s+to\s+(?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next\b.+|[0-9]{4}-[0-9]{2}-[0-9]{2})$"#) != nil {
+                return .clarification("Open that task to change its planned day.")
+            }
+            return .tags(splitTagNames(parts[1]), .replace, .named(parts[0]))
+        }
+        if let parts = groups(#"^remove\s+(?:the\s+)?(.+?)(?:\s+tag)?\s+from\s+(?:the\s+)?(.+)$"#) {
+            return .tags(splitTagNames(parts[0]), .remove, .named(parts[1]))
+        }
+        if let parts = groups(#"^i (?:have|only have) \d+ minutes[,.;]?\s+what could i (?:get done|do) for\s+(.+)$"#) {
+            return .show(parts[0], advice: "Weekplan doesn’t have duration estimates yet. Check the open tasks in this tag and your full schedule.")
+        }
+        if let parts = groups(#"^what (.+?) (?:stuff|tasks) do i need to handle(?: before .+)?$"#) {
+            return .show(parts[0], advice: "Check the planned days and unscheduled tasks in this tag.")
+        }
+        if let parts = groups(#"^i want to focus more on\s+(.+?)(?:\s+this week)?$"#) {
+            return .show(parts[0])
+        }
+        if let parts = groups(#"^help me plan(?: my)?\s+(.+?)\s+tasks(?:\s+for)?\s+this week$"#) {
+            return .show(parts[0], advice: "Use the week and Unscheduled views to choose a day. The time editor still shows every timed item.")
+        }
+        if let parts = groups(#"^(?:show\s+me\s+(?:everything|what|my tasks|my ideas)(?:\s+[^.!?]*?)?\s+for|help\s+me\s+plan(?:\s+my)?|what\s+.+?\s+stuff\s+do\s+i\s+need\s+to\s+handle\s+for)\s+(.+?)(?:\s+tasks)?(?:\s+this\s+week)?$"#) {
+            return .show(parts[0])
+        }
+        return nil
+    }
 }

@@ -5,7 +5,7 @@ struct WeekplanScreen: View {
     private enum Tab { case plan, ideas }
 
     private enum Sheet: Identifiable {
-        case edit(Entry), search, inbox, settings
+        case edit(Entry), search, inbox, settings, tags
 
         var id: String {
             switch self {
@@ -13,6 +13,7 @@ struct WeekplanScreen: View {
             case .search: return "search"
             case .inbox: return "inbox"
             case .settings: return "settings"
+            case .tags: return "tags"
             }
         }
     }
@@ -25,8 +26,10 @@ struct WeekplanScreen: View {
     @ScaledMetric(relativeTo: .body) private var dateNumberSize: CGFloat = 18
     @Namespace private var dateGlass
     @Query(sort: \Entry.created) private var entries: [Entry]
+    @Query(sort: \WeekTag.name) private var tags: [WeekTag]
     @AppStorage("weekStartsOn") private var firstWeekday = 2
     @State private var tab: Tab = .plan
+    @State private var filter: UUID?
     @State private var category: Category?
     @State private var selected: Date?
     @State private var sheet: Sheet?
@@ -52,15 +55,22 @@ struct WeekplanScreen: View {
 
     private var openDay: Date { selected ?? today }
     private var week: PlanningWeek { PlanningWeek(calendar: calendar, selected: openDay) }
+    private var index: TagIndex { TagIndex(tags: tags) }
+    private var activeTag: WeekTag? { filter.flatMap(index.tag) }
     private var plans: [Entry] { entries.filter { $0.kind == .plan } }
-    private var inbox: [Entry] { plans.filter { $0.plannedDay == nil } }
+    private var filteredPlans: [Entry] { plans.filter { index.matches($0.tagKeys, filter: activeTag?.key) } }
+    private var inbox: [Entry] { filteredPlans.filter { $0.plannedDay == nil } }
     private var ideas: [Entry] {
-        entries.filter { $0.kind == .idea && (category == nil || $0.category == category) }
+        entries.filter {
+            $0.kind == .idea && (category == nil || $0.category == category) &&
+                index.matches($0.tagKeys, filter: activeTag?.key)
+        }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            if !tags.isEmpty { tagFilters }
             if tab == .plan { dateStrip }
             ScrollViewReader { proxy in
                 ScrollView {
@@ -84,13 +94,16 @@ struct WeekplanScreen: View {
             switch destination {
             case .edit(let entry):
                 EntryEditor(entry: entry, plans: plans, calendar: calendar) {
-                    pendingCapture = launch(voice: false, day: openDay, source: entry)
+                    pendingCapture = launch(voice: false, source: entry)
                     sheet = nil
                 }
             case .search:
-                EntryDirectory(title: "Search", entries: plans, searchable: true, select: openEntry)
+                EntryDirectory(title: activeTag.map { "Search · \($0.name)" } ?? "Search", entries: filteredPlans, searchable: true, select: openEntry)
             case .inbox:
-                EntryDirectory(title: "Inbox", entries: inbox, searchable: false, select: openEntry)
+                EntryDirectory(title: activeTag.map { "Unscheduled · \($0.name)" } ?? "Inbox",
+                               entries: inbox, searchable: false, select: openEntry)
+            case .tags:
+                TagManager(select: selectTag)
             case .settings:
                 NavigationStack {
                     Form {
@@ -100,6 +113,7 @@ struct WeekplanScreen: View {
                             Text("Saturday").tag(7)
                         }
                         .disabled(demo)
+                        Button("Tags") { sheet = .tags }
                     }
                     .scrollContentBackground(.hidden)
                     .background(Theme.background)
@@ -113,9 +127,11 @@ struct WeekplanScreen: View {
             CaptureScreen(
                 launch: launch,
                 entries: entries,
-                save: saveDraft,
-                finish: { day, savedIdea in
-                    if let day {
+                finish: { day, savedIdea, tag in
+                    if let tag {
+                        tab = .plan
+                        selectTag(tag)
+                    } else if let day {
                         tab = .plan
                         select(day)
                     } else if savedIdea, tab == .ideas {
@@ -138,6 +154,45 @@ struct WeekplanScreen: View {
             }
             #endif
         }
+    }
+
+    private var tagFilters: some View {
+        let pinned = Array(tags.filter(\.pinned).prefix(4))
+        let defaults = pinned.isEmpty ? Array(tags.prefix(3)) : pinned
+        let visible = defaults + [activeTag].compactMap { $0 }.filter { tag in !defaults.contains { $0.key == tag.key } }
+        return ScrollView(.horizontal) {
+            HStack(spacing: 7) {
+                filterButton("All", key: nil)
+                ForEach(visible, id: \.key) { tag in filterButton(tag.name, key: tag.key) }
+                Button { sheet = .tags } label: {
+                    Label("Tags", systemImage: "ellipsis")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 8)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityHint("Browse and manage tags")
+            }
+            .padding(.horizontal, 20)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func filterButton(_ name: String, key: UUID?) -> some View {
+        let selected = key == activeTag?.key
+        return Button { selectTag(key) } label: {
+            TagChip(title: name, selected: selected)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func selectTag(_ key: UUID?) {
+        filter = key
+        category = nil
+        scrollReset += 1
     }
 
     private var header: some View {
@@ -303,9 +358,14 @@ struct WeekplanScreen: View {
             .padding(.bottom, 10)
 
             ForEach(tasks, id: \.key) { entry in taskRow(entry) }
+            if tasks.isEmpty, let activeTag {
+                Text("No \(activeTag.name) tasks on this day.")
+                    .font(.footnote).foregroundStyle(Theme.muted)
+                    .padding(.vertical, 6)
+            }
             addLine("Add a task") { capture = launch(voice: false, day: openDay) }
             if !demo, calendar.isDate(openDay, inSameDayAs: today), tasks.contains(where: { !$0.completed }) {
-                Button("Move unfinished tasks to tomorrow") {
+                Button(activeTag == nil ? "Move unfinished tasks to tomorrow" : "Move visible unfinished tasks to tomorrow") {
                     guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) else { return }
                     for entry in tasks where !entry.completed { entry.plannedDay = tomorrow }
                     if commit() { select(tomorrow) }
@@ -388,12 +448,19 @@ struct WeekplanScreen: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
         return layout {
-            Text(entry.title)
-                .font(.body)
-                .tracking(-0.2)
-                .foregroundStyle(entry.completed ? Theme.muted : .white)
-                .strikethrough(entry.completed)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.title)
+                    .font(.body)
+                    .tracking(-0.2)
+                    .foregroundStyle(entry.completed ? Theme.muted : .white)
+                    .strikethrough(entry.completed)
+                    .fixedSize(horizontal: false, vertical: true)
+                let direct = index.direct(entry)
+                if let first = direct.first {
+                    TagChip(title: direct.count > 1 ? "\(first.name) +\(direct.count - 1)" : first.name)
+                        .accessibilityLabel(direct.map(\.name).joined(separator: ", "))
+                }
+            }
             if let minutes = entry.minutes {
                 if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 Text(clockLabel(minutes, calendar: calendar))
@@ -453,6 +520,11 @@ struct WeekplanScreen: View {
                 .padding(.bottom, 5)
 
             VStack(spacing: 0) {
+                if ideas.isEmpty, let activeTag {
+                    Text("No ideas tagged \(activeTag.name) yet.")
+                        .font(.footnote).foregroundStyle(Theme.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 ForEach(ideas, id: \.key) { entry in
                     ideaRow(entry)
                     Line()
@@ -485,6 +557,11 @@ struct WeekplanScreen: View {
                             .font(.footnote)
                             .foregroundStyle(Theme.muted)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                    let direct = index.direct(entry)
+                    if let first = direct.first {
+                        TagChip(title: direct.count > 1 ? "\(first.name) +\(direct.count - 1)" : first.name)
+                            .accessibilityLabel(direct.map(\.name).joined(separator: ", "))
                     }
                 }
                 .padding(.vertical, 13)
@@ -597,7 +674,7 @@ struct WeekplanScreen: View {
     }
 
     private func tasks(on day: Date) -> [Entry] {
-        plans.filter { entry in
+        filteredPlans.filter { entry in
             entry.plannedDay.map { calendar.isDate($0, inSameDayAs: day) } ?? false
         }
         .sorted { ($0.minutes ?? 1440, $0.created) < ($1.minutes ?? 1440, $1.created) }
@@ -633,6 +710,8 @@ struct WeekplanScreen: View {
         copy.deadline = entry.deadline
         copy.completed = entry.completed
         copy.created = entry.created
+        copy.tagKeys = entry.tagKeys
+        copy.tagVersion = entry.tagVersion
         context.delete(entry)
         if commit() { deleted = copy }
     }
@@ -649,25 +728,16 @@ struct WeekplanScreen: View {
     }
 
     private func launch(voice: Bool, day: Date? = nil, kind: EntryKind = .plan, source: Entry? = nil) -> CaptureLaunch {
-        CaptureLaunch(
+        let defaultTags = source.map { index.direct($0).map(\.name) } ?? [activeTag?.name].compactMap { $0 }
+        let names = tags.flatMap { [$0.name] + $0.aliases }
+        return CaptureLaunch(
             parser: CaptureParser(calendar: calendar, today: today, week: week, defaultDay: day,
-                                  defaultKind: kind, category: category ?? .projects),
+                                  defaultKind: kind, category: category ?? .projects,
+                                  defaultTags: defaultTags, knownTags: names),
             mode: voice ? (demo ? .demo : .voice) : .type,
             sourceTitle: source?.title,
             sourceIdea: source?.key
         )
-    }
-
-    private func saveDraft(_ draft: CaptureDraft, sourceIdea: UUID?, fromDemoVoice: Bool) throws {
-        let entry = Entry(draft.title, kind: draft.kind, day: draft.kind == .plan ? draft.day : nil,
-                          minutes: draft.kind == .plan ? draft.minutes : nil,
-                          note: draft.kind == .idea && fromDemoVoice ? "From what you just said." : "",
-                          category: draft.category, sourceIdea: sourceIdea)
-        context.insert(entry)
-        do { try context.save() } catch {
-            context.rollback()
-            throw error
-        }
     }
 
     private func seedDemo() {

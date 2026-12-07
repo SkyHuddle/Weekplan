@@ -5,9 +5,12 @@ struct EntryEditor: View {
     let entry: Entry
     let plans: [Entry]
     let calendar: Calendar
-    let planIdea: () -> Void
+    let planIdea: (() -> Void)?
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @Query(sort: \WeekTag.name) private var tags: [WeekTag]
+    @State private var tagNames: [String] = []
+    @State private var showTags = false
     @State private var title: String
     @State private var note: String
     @State private var category: Category
@@ -19,7 +22,7 @@ struct EntryEditor: View {
     @State private var deadline: Date
     @State private var saveError = false
 
-    init(entry: Entry, plans: [Entry], calendar: Calendar, planIdea: @escaping () -> Void) {
+    init(entry: Entry, plans: [Entry], calendar: Calendar, planIdea: (() -> Void)?) {
         self.entry = entry
         self.plans = plans
         self.calendar = calendar
@@ -44,6 +47,11 @@ struct EntryEditor: View {
         NavigationStack {
             Form {
                 TextField("Title", text: $title, axis: .vertical)
+                Section("Organization") {
+                    Button { showTags = true } label: {
+                        LabeledContent("Tags", value: tagNames.isEmpty ? "Add tags" : tagNames.joined(separator: ", "))
+                    }
+                }
                 if entry.kind == .idea {
                     Section {
                         Picker("Category", selection: $category) {
@@ -51,10 +59,10 @@ struct EntryEditor: View {
                         }
                         TextField("Note", text: $note, axis: .vertical)
                     }
-                    Button("Plan this idea") {
-                        if save() { planIdea() }
+                    if let planIdea {
+                        Button("Plan this idea") { if save() { planIdea() } }
+                            .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } else {
                     Section {
                         Toggle("Planned day", isOn: $hasDay)
@@ -95,6 +103,8 @@ struct EntryEditor: View {
                         .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
+            .onAppear { tagNames = TagIndex(tags: tags).direct(entry).map(\.name) }
+            .sheet(isPresented: $showTags) { TagPicker(names: $tagNames, tags: tags) }
             .alert("Couldn’t save the change", isPresented: $saveError) {
                 Button("OK", role: .cancel) {}
             }
@@ -130,6 +140,11 @@ struct EntryEditor: View {
             entry.note = note
         }
         do {
+            let revisedTags = try TagStore(context: context).resolve(tagNames).map(\.key)
+            if Set(revisedTags) != Set(entry.tagKeys) {
+                entry.tagKeys = revisedTags
+                entry.tagVersion = UUID()
+            }
             try context.save()
             return true
         } catch {

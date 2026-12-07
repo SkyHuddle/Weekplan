@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 
 struct CaptureLaunch: Identifiable {
@@ -12,13 +13,15 @@ struct CaptureLaunch: Identifiable {
 
 @MainActor
 struct CaptureScreen: View {
-    private enum Stage { case listening, typing, reading, review }
+    private enum Stage { case listening, typing, reading, review, receipt }
 
     let launch: CaptureLaunch
     let entries: [Entry]
-    let save: (CaptureDraft, UUID?, Bool) throws -> Void
-    let finish: (Date?, Bool) -> Void
+    let finish: (Date?, Bool, UUID?) -> Void
 
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \WeekTag.name) private var tags: [WeekTag]
+    @Query(sort: \Entry.created) private var savedEntries: [Entry]
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -36,12 +39,33 @@ struct CaptureScreen: View {
     @State private var discardPrompt = false
     @State private var motionStart = Date()
     @State private var message: String?
+    @State private var receipt: OrganizationReceipt?
+    @State private var undoHistory: [OrganizationUndo] = []
+    @State private var pendingCapture: [CaptureDraft]?
+    @State private var expandedReceipt = false
+    @State private var receiptEntry: Entry?
+    @State private var pickedNames: [String] = []
+    @State private var tagEdit: TagEdit?
+    @State private var batchID = UUID()
+    @State private var receiptIssue: String?
+    @State private var filterOnClose: UUID?
 
-    init(launch: CaptureLaunch, entries: [Entry], save: @escaping (CaptureDraft, UUID?, Bool) throws -> Void,
-         finish: @escaping (Date?, Bool) -> Void) {
+    private enum TagEdit: Identifiable {
+        case draft(Int)
+        case item(UUID)
+        case batch
+        var id: String {
+            switch self {
+            case .draft(let index): return "draft-\(index)"
+            case .item(let key): return key.uuidString
+            case .batch: return "batch"
+            }
+        }
+    }
+
+    init(launch: CaptureLaunch, entries: [Entry], finish: @escaping (Date?, Bool, UUID?) -> Void) {
         self.launch = launch
         self.entries = entries
-        self.save = save
         self.finish = finish
         _stage = State(initialValue: launch.mode == .type ? .typing : .listening)
         _transcript = State(initialValue: launch.sourceTitle ?? "")
@@ -51,8 +75,10 @@ struct CaptureScreen: View {
 
     private var preview: [CaptureDraft] {
         if isLinkedTitle {
-            return [CaptureDraft(kind: .plan, title: transcript, day: launch.parser.defaultDay)]
+            return [CaptureDraft(kind: .plan, title: transcript, day: launch.parser.defaultDay,
+                                 tagNames: launch.parser.defaultTags)]
         }
+        if OrganizationCommand.parse(transcript) != nil { return [] }
         return launch.parser.drafts(from: transcript, ignoring: ignored)
     }
 
@@ -61,10 +87,18 @@ struct CaptureScreen: View {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
+                    if (stage == .listening || stage == .typing), !launch.parser.defaultTags.isEmpty {
+                        HStack(spacing: 7) {
+                            Text("Adding to").font(.footnote).foregroundStyle(Theme.muted)
+                            ForEach(launch.parser.defaultTags, id: \.self) { TagChip(title: $0, selected: true) }
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
                     switch stage {
                     case .listening, .reading: listening
                     case .typing: typing
                     case .review: review
+                    case .receipt: receiptView
                     }
                 }
                 .padding(.horizontal, 20)
@@ -78,7 +112,15 @@ struct CaptureScreen: View {
         .buttonStyle(.plain)
         .tint(Theme.blue)
         .task(id: stage) { await runStage() }
-        .onChange(of: transcript) { _, _ in ignored = [] }
+        .onChange(of: transcript) { _, _ in
+            ignored = []
+            pendingCapture = nil
+        }
+        .sheet(item: $receiptEntry) { entry in
+            EntryEditor(entry: entry, plans: savedEntries.filter { $0.kind == .plan },
+                        calendar: launch.parser.calendar, planIdea: nil)
+        }
+        .sheet(item: $tagEdit, content: receiptTagEditor)
         .onChange(of: scenePhase) { _, phase in
             if phase == .background, stage == .listening, launch.mode == .voice {
                 showTyping("Listening stopped when Weekplan went into the background.")
@@ -99,14 +141,14 @@ struct CaptureScreen: View {
     private var header: some View {
         WeekplanGlassGroup(spacing: 10) {
             HStack {
-                if stage != .review || saved.isEmpty {
+                if stage != .receipt && (stage != .review || saved.isEmpty) {
                     headerButton("Cancel", alignment: .leading, action: exit)
                 }
                 Spacer()
                 if stage == .listening {
                     headerButton("Type", alignment: .trailing) { showTyping(nil) }
                 }
-                if stage == .review && !saved.isEmpty {
+                if stage == .receipt || (stage == .review && !saved.isEmpty) {
                     headerButton("Done", alignment: .trailing, action: exit)
                         .font(.body.weight(.semibold))
                 }
@@ -116,7 +158,7 @@ struct CaptureScreen: View {
         .padding(.horizontal, 20)
         .frame(minHeight: 44)
         .overlay {
-            if stage != .review {
+            if stage != .review && stage != .receipt {
                 Text("Add").font(.headline)
                     .accessibilityAddTraits(.isHeader)
                     .allowsHitTesting(false)
@@ -170,8 +212,9 @@ struct CaptureScreen: View {
             if launch.mode == .voice && stage == .listening {
                 Button {
                     speech.stop()
-                    if preview.isEmpty { showTyping("No complete item was heard. You can still type.") }
-                    else { stage = .reading }
+                    if preview.isEmpty && OrganizationCommand.parse(transcript) == nil {
+                        showTyping("No complete item was heard. You can still type.")
+                    } else { stage = .reading }
                 } label: {
                     Text("Stop")
                         .frame(minWidth: 44, minHeight: 44)
@@ -237,7 +280,12 @@ struct CaptureScreen: View {
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
                 .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line) }
             ForEach(Array(preview.enumerated()), id: \.offset) { _, draft in
-                Text(draft.title).font(.subheadline).foregroundStyle(Theme.muted)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(draft.title).font(.subheadline).foregroundStyle(Theme.muted)
+                    if !draft.tagNames.isEmpty {
+                        TagChip(title: draft.tagNames.joined(separator: " · "))
+                    }
+                }
             }
             let tokens = isLinkedTitle ? [] : launch.parser.visibleTokens(in: transcript)
             if !tokens.isEmpty {
@@ -269,12 +317,16 @@ struct CaptureScreen: View {
             if !isLinkedTitle, let warning = launch.parser.dateWarning(in: transcript) {
                 Text(warning).font(.footnote).foregroundStyle(Theme.muted)
             }
-            Button("Review") {
+            if let message = receiptIssue {
+                Text(message).font(.footnote).foregroundStyle(Theme.muted)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+            Button(submitLabel) {
                 fieldFocused = false
-                showReview(preview)
+                submit()
             }
             .buttonStyle(ActionButtonStyle())
-            .disabled(preview.isEmpty)
+            .disabled(preview.isEmpty && OrganizationCommand.parse(transcript) == nil)
         }
     }
 
@@ -306,6 +358,7 @@ struct CaptureScreen: View {
                             saved: saved.contains(drafts[index].id),
                             duplicate: duplicate(for: drafts[index]),
                             timedEntries: entries,
+                            editTags: { openTagEditor(.draft(index), names: drafts[index].tagNames) },
                             save: { confirm(drafts[index]) }
                         )
                     }
@@ -332,8 +385,9 @@ struct CaptureScreen: View {
                 stage = .reading
             } else {
                 await speech.start(onUpdate: { transcript = $0 }, onFinish: {
-                    if preview.isEmpty { showTyping("No complete item was heard. You can still type.") }
-                    else { stage = .reading }
+                    if preview.isEmpty && OrganizationCommand.parse(transcript) == nil {
+                        showTyping("No complete item was heard. You can still type.")
+                    } else { stage = .reading }
                 }, onError: { showTyping($0) })
             }
         case .typing:
@@ -352,7 +406,13 @@ struct CaptureScreen: View {
                     }
                 }
             }
-            if results.isEmpty { showTyping("Add a title before reviewing.") } else { showReview(results) }
+            if launch.mode == .demo {
+                showReview(results)
+            } else {
+                submit()
+            }
+        case .receipt:
+            break
         case .review:
             if reduceMotion {
                 visible = drafts.count
@@ -386,12 +446,167 @@ struct CaptureScreen: View {
         guard !clean.title.isEmpty else { return }
         if clean.kind != .plan || clean.day == nil { clean.minutes = nil }
         do {
-            try save(clean, launch.sourceIdea, launch.mode == .demo)
+            let result = try store.save([clean], batch: batchID, source: linkedSource, demo: launch.mode == .demo)
+            receipt = result
             saved.insert(draft.id)
             if clean.kind == .plan, let day = clean.day { lastDay = day }
             if clean.kind == .idea { savedIdea = true }
+            if launch.mode != .demo, saved.count == drafts.count { showReceipt(result) }
         } catch {
             showSaveError = true
+        }
+    }
+
+    private var store: TagStore { TagStore(context: modelContext) }
+
+    private var linkedSource: Entry? {
+        entries.first { $0.kind == .idea && $0.key == launch.sourceIdea }
+    }
+
+    private var receiptEntries: [Entry] {
+        (receipt?.keys ?? []).compactMap { key in savedEntries.first { $0.key == key } }
+    }
+
+    private var submitLabel: String {
+        if OrganizationCommand.parse(transcript) != nil { return "Apply" }
+        return needsReview(preview) ? "Review" : "Add"
+    }
+
+    private func needsReview(_ items: [CaptureDraft]) -> Bool {
+        if items.contains(where: { $0.ambiguousTime || ($0.kind == .plan && $0.day == nil && $0.minutes != nil) || duplicate(for: $0) }) {
+            return true
+        }
+        let keys = items.map { "\($0.kind.rawValue)|\(tagKey($0.title))|\(String(describing: $0.day))|\(String(describing: $0.minutes))" }
+        return Set(keys).count != keys.count
+    }
+
+    private func submit() {
+        receiptIssue = nil
+        if let command = OrganizationCommand.parse(transcript) {
+            do { showReceipt(try store.apply(command)) }
+            catch {
+                showTyping(nil)
+                receiptIssue = error.localizedDescription
+            }
+            return
+        }
+        let items = pendingCapture ?? preview
+        guard !items.isEmpty else { showTyping("Add a title before saving."); return }
+        if pendingCapture == nil, needsReview(items) { showReview(items); return }
+        pendingCapture = items
+        do {
+            let result = try store.save(items, batch: batchID, source: linkedSource, demo: false)
+            lastDay = items.reversed().first(where: { $0.kind == .plan && $0.day != nil })?.day
+            savedIdea = items.contains { $0.kind == .idea }
+            pendingCapture = nil
+            showReceipt(result)
+        } catch {
+            showTyping(nil)
+            receiptIssue = "This capture couldn’t be saved. Your text is still here. Tap Add to retry."
+        }
+    }
+
+    private func showReceipt(_ result: OrganizationReceipt) {
+        if let undo = result.undo { undoHistory.append(undo) }
+        receipt = result
+        receiptIssue = nil
+        expandedReceipt = false
+        if let filter = result.filter { filterOnClose = filter }
+        stage = .receipt
+    }
+
+    private var receiptView: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(receipt?.title ?? "")
+                .font(.title2.weight(.bold))
+                .accessibilityAddTraits(.isHeader)
+            if let note = receipt?.note {
+                Text(note).font(.subheadline).foregroundStyle(Theme.muted)
+            }
+            if !receiptEntries.isEmpty {
+                DisclosureGroup(isExpanded: $expandedReceipt) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(receiptEntries, id: \.key) { entry in
+                            VStack(alignment: .leading, spacing: 7) {
+                                Button { receiptEntry = entry } label: {
+                                    Label(entry.title, systemImage: entry.kind == .idea ? "lightbulb" : "checkmark.circle")
+                                        .frame(minHeight: 44, alignment: .leading)
+                                }
+                                let direct = TagIndex(tags: tags).direct(entry)
+                                Button {
+                                    openTagEditor(.item(entry.key), names: direct.map(\.name))
+                                } label: {
+                                    TagChip(title: direct.isEmpty ? "Add tags" : direct.map(\.name).joined(separator: " · "),
+                                            selected: !direct.isEmpty)
+                                        .frame(minHeight: 44, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .accessibilityHint("Edit tags for \(entry.title)")
+                            }
+                            Line()
+                        }
+                    }
+                } label: {
+                    Text("Inspect \(receiptEntries.count) items")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44, alignment: .leading)
+                }
+                if receiptEntries.count > 1 {
+                    Button("Add tags to these items") { openTagEditor(.batch, names: []) }
+                        .foregroundStyle(Theme.time)
+                        .frame(minHeight: 44, alignment: .leading)
+                }
+            }
+            if let latest = undoHistory.last {
+                Button(latest.title) {
+                    do {
+                        let title = try store.undo(latest)
+                        undoHistory.removeLast()
+                        receipt = OrganizationReceipt(title: title, keys: receipt?.keys ?? [], undo: nil)
+                        receiptIssue = nil
+                        if case .saved = latest.change {
+                            lastDay = nil
+                            savedIdea = false
+                        }
+                    } catch { receiptIssue = error.localizedDescription }
+                }
+                .foregroundStyle(Theme.time)
+                .frame(minHeight: 44, alignment: .leading)
+            }
+            if let receiptIssue {
+                Text(receiptIssue).font(.footnote).foregroundStyle(Theme.muted)
+            }
+            Button("Correct with words") {
+                transcript = ""
+                batchID = UUID()
+                showTyping("Name a tag or the item you want to change.")
+            }
+            .foregroundStyle(Theme.muted)
+            .frame(minHeight: 44, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func openTagEditor(_ edit: TagEdit, names: [String]) {
+        pickedNames = names
+        tagEdit = edit
+    }
+
+    private func receiptTagEditor(_ edit: TagEdit) -> some View {
+        TagPicker(names: $pickedNames, tags: tags) {
+            do {
+                switch edit {
+                case .draft(let index):
+                    drafts[index].tagNames = pickedNames
+                case .item(let id):
+                    let result = try store.assign(pickedNames, change: .replace, to: [id])
+                    if let undo = result.undo { undoHistory.append(undo) }
+                case .batch:
+                    let result = try store.assign(pickedNames, change: .add, to: receiptEntries.map(\.key))
+                    if let undo = result.undo { undoHistory.append(undo) }
+                }
+                receiptIssue = nil
+            } catch { receiptIssue = error.localizedDescription }
         }
     }
 
@@ -425,7 +640,7 @@ struct CaptureScreen: View {
 
     private func close() {
         speech.stop()
-        finish(lastDay, savedIdea)
+        finish(lastDay, savedIdea, filterOnClose)
         dismiss()
     }
 }
@@ -457,6 +672,7 @@ private struct DraftReviewRow: View {
     let saved: Bool
     let duplicate: Bool
     let timedEntries: [Entry]
+    let editTags: () -> Void
     let save: () -> Void
     @State private var editing = false
 
@@ -503,6 +719,17 @@ private struct DraftReviewRow: View {
                 detail
                     .font(.subheadline)
                     .foregroundStyle(Theme.muted)
+                if saved {
+                    if !draft.tagNames.isEmpty { TagChip(title: draft.tagNames.joined(separator: " · ")) }
+                } else {
+                    Button(action: editTags) {
+                        TagChip(title: draft.tagNames.isEmpty ? "Add tags" : draft.tagNames.joined(separator: " · "),
+                                selected: !draft.tagNames.isEmpty)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityHint("Edit tags for \(draft.title)")
+                }
             }
 
             if !saved && draft.kind == .plan && draft.ambiguousTime, let minutes = draft.minutes {

@@ -14,6 +14,8 @@ final class Entry {
     var completed: Bool
     var created: Date
     var sourceIdea: UUID?
+    var tagKeys: [UUID] = []
+    var tagVersion: UUID?
 
     var kind: EntryKind { EntryKind(rawValue: kindName) ?? .plan }
     var category: Category { Category(rawValue: categoryName) ?? .projects }
@@ -42,7 +44,7 @@ struct WeekplanApp: App {
             WeekplanScreen(demo: demo)
                 .preferredColorScheme(.dark)
         }
-        .modelContainer(for: Entry.self, inMemory: demo)
+        .modelContainer(for: [Entry.self, WeekTag.self, CaptureBatch.self], inMemory: demo)
     }
 }
 
