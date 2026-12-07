@@ -1,0 +1,503 @@
+import SwiftUI
+
+struct CaptureLaunch: Identifiable {
+    enum Mode { case voice, type, demo }
+
+    let id = UUID()
+    let parser: CaptureParser
+    let mode: Mode
+    let sourceTitle: String?
+    let sourceIdea: UUID?
+}
+
+@MainActor
+struct CaptureScreen: View {
+    private enum Stage { case listening, typing, reading, review }
+
+    let launch: CaptureLaunch
+    let entries: [Entry]
+    let save: (CaptureDraft, UUID?, Bool) throws -> Void
+    let finish: (Date?, Bool) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var fieldFocused: Bool
+    @State private var speech = SpeechCapture()
+    @State private var stage: Stage
+    @State private var transcript: String
+    @State private var ignored: Set<NSRange> = []
+    @State private var drafts: [CaptureDraft] = []
+    @State private var visible = 0
+    @State private var saved: Set<UUID> = []
+    @State private var lastDay: Date?
+    @State private var savedIdea = false
+    @State private var showSaveError = false
+    @State private var discardPrompt = false
+    @State private var motionStart = Date()
+    @State private var message: String?
+
+    init(launch: CaptureLaunch, entries: [Entry], save: @escaping (CaptureDraft, UUID?, Bool) throws -> Void,
+         finish: @escaping (Date?, Bool) -> Void) {
+        self.launch = launch
+        self.entries = entries
+        self.save = save
+        self.finish = finish
+        _stage = State(initialValue: launch.mode == .type ? .typing : .listening)
+        _transcript = State(initialValue: launch.sourceTitle ?? "")
+    }
+
+    private var isLinkedTitle: Bool { launch.sourceTitle == transcript }
+
+    private var preview: [CaptureDraft] {
+        if isLinkedTitle {
+            return [CaptureDraft(kind: .plan, title: transcript, day: launch.parser.defaultDay)]
+        }
+        return launch.parser.drafts(from: transcript, ignoring: ignored)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    switch stage {
+                    case .listening, .reading: listening
+                    case .typing: typing
+                    case .review: review
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 24)
+                .padding(.bottom, 28)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .background(Color.black.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .buttonStyle(.plain)
+        .tint(Theme.blue)
+        .task(id: stage) { await runStage() }
+        .onChange(of: transcript) { _, _ in ignored = [] }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background, stage == .listening, launch.mode == .voice {
+                showTyping("Listening stopped when Weekplan went into the background.")
+            }
+        }
+        .onDisappear { speech.stop() }
+        .alert("Discard unsaved drafts?", isPresented: \$discardPrompt) {
+            Button("Keep reviewing", role: .cancel) {}
+            Button("Discard drafts", role: .destructive) { close() }
+        } message: {
+            if !saved.isEmpty { Text("Items you already saved will stay in Weekplan.") }
+        }
+        .alert("Couldn’t save this item", isPresented: \$showSaveError) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            Button(stage == .review && !saved.isEmpty ? "Done" : "Cancel") { exit() }
+                .frame(minHeight: 44)
+            Spacer()
+            if stage == .listening {
+                Button("Type") { showTyping(nil) }.frame(minHeight: 44)
+            }
+        }
+        .foregroundStyle(Theme.blue)
+        .padding(.horizontal, 20)
+        .frame(minHeight: 44)
+        .overlay {
+            Text(stage == .review ? "Review" : "Add").font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var listening: some View {
+        VStack(spacing: 16) {
+            if stage == .listening && !reduceMotion {
+                TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
+                    let elapsed = timeline.date.timeIntervalSince(motionStart)
+                    let amount = (1 - cos(elapsed * 2 * .pi)) / 2
+                    Pebble(width: 72)
+                        .scaleEffect(x: 1 + 0.03 * amount, y: 1 - 0.04 * amount)
+                        .offset(y: 2 * amount)
+                }
+            } else {
+                Pebble(width: 72)
+            }
+            if stage == .listening {
+                HStack(spacing: 7) {
+                    Circle().fill(Color(red: 1, green: 90 / 255, blue: 82 / 255))
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    Text("Listening").font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color(red: 1, green: 141 / 255, blue: 136 / 255))
+                }
+                if !reduceMotion {
+                    TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
+                        let progress = timeline.date.timeIntervalSince(motionStart) / 0.8
+                        HStack(spacing: 4) {
+                            ForEach(0..<5) { index in
+                                let height = 0.675 + 0.325 * cos((progress + Double(index) * 0.13) * 2 * .pi)
+                                Capsule().fill(.white.opacity(0.8)).frame(width: 3, height: 18)
+                                    .scaleEffect(x: 1, y: height)
+                            }
+                        }
+                    }
+                    .accessibilityHidden(true)
+                }
+            } else {
+                Text("Reading…").font(.subheadline).foregroundStyle(Theme.muted)
+            }
+            Text(transcript)
+                .font(.title2).tracking(-0.3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 20)
+                .accessibilityLabel("Transcript: \(transcript)")
+            if launch.mode == .voice && stage == .listening {
+                Button("Stop") {
+                    speech.stop()
+                    if preview.isEmpty { showTyping("No complete item was heard. You can still type.") }
+                    else { stage = .reading }
+                }
+                .frame(minHeight: 44)
+                .foregroundStyle(Theme.blue)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 44)
+    }
+
+    private var typing: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let message { Text(message).font(.footnote).foregroundStyle(Theme.muted) }
+            TextField("Thursday at 11, or an idea", text: \$transcript, axis: .vertical)
+                .font(.title2).tracking(-0.3)
+                .lineLimit(3...8)
+                .focused(\$fieldFocused)
+                .accessibilityLabel("What would you like to add?")
+                .padding(.vertical, 10)
+            Line()
+            ForEach(Array(preview.enumerated()), id: \.offset) { _, draft in
+                Text(draft.title).font(.subheadline).foregroundStyle(Theme.muted)
+            }
+            let tokens = isLinkedTitle ? [] : launch.parser.visibleTokens(in: transcript)
+            if !tokens.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(tokens) { token in
+                            let removed = ignored.contains(token.id)
+                            Button {
+                                if removed { ignored.remove(token.id) } else { ignored.insert(token.id) }
+                            } label: {
+                                Label(chipLabel(token), systemImage: removed ? "plus" : "xmark")
+                                    .font(.footnote.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .frame(minHeight: 44)
+                                    .foregroundStyle(removed ? Theme.muted : Theme.time)
+                                    .background(removed ? .white.opacity(0.07) : Theme.blue.opacity(0.18), in: Capsule())
+                            }
+                            .accessibilityHint(removed ? "Treat as a schedule field" : "Keep these words in the title")
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+            if launch.parser.hasSlashDate(transcript) {
+                Text("Kept the slash date in the title.").font(.footnote).foregroundStyle(Theme.muted)
+            }
+            if !isLinkedTitle, let warning = launch.parser.dateWarning(in: transcript) {
+                Text(warning).font(.footnote).foregroundStyle(Theme.muted)
+            }
+            Button("Review") {
+                fieldFocused = false
+                showReview(preview)
+            }
+            .buttonStyle(ActionButtonStyle())
+            .disabled(preview.isEmpty)
+        }
+    }
+
+    private var review: some View {
+        VStack(alignment: .leading, spacing: 17) {
+            Text("Each item lands on its own. Nothing is saved until you confirm it.")
+                .font(.subheadline).foregroundStyle(Theme.muted)
+            ForEach(drafts.indices, id: \.self) { index in
+                if index < visible {
+                    DraftReviewRow(
+                        draft: \$drafts[index], calendar: launch.parser.calendar,
+                        saved: saved.contains(drafts[index].id),
+                        duplicate: duplicate(for: drafts[index]),
+                        timedEntries: entries,
+                        save: { confirm(drafts[index]) }
+                    )
+                    .transition(reduceMotion ? .identity : .offset(y: 10).combined(with: .opacity))
+                    Line()
+                }
+            }
+            if visible == drafts.count {
+                Button(saved.isEmpty ? "Discard drafts" : "Done") { exit() }
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.blue)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+        }
+    }
+
+    private func runStage() async {
+        switch stage {
+        case .listening:
+            motionStart = .now
+            if launch.mode == .demo {
+                let line = "Dentist Thursday at 11, and an idea for a family recipe app."
+                if reduceMotion {
+                    transcript = line
+                } else {
+                    for character in line {
+                        guard (try? await Task.sleep(for: .milliseconds(38))) != nil else { return }
+                        transcript.append(character)
+                    }
+                }
+                stage = .reading
+            } else {
+                await speech.start(onUpdate: { transcript = $0 }, onFinish: {
+                    if preview.isEmpty { showTyping("No complete item was heard. You can still type.") }
+                    else { stage = .reading }
+                }, onError: { showTyping($0) })
+            }
+        case .typing:
+            fieldFocused = true
+        case .reading:
+            if launch.mode == .demo && !reduceMotion {
+                guard (try? await Task.sleep(for: .milliseconds(650))) != nil else { return }
+            }
+            var results = preview
+            if launch.mode == .demo {
+                for index in results.indices {
+                    results[index].ambiguousTime = false
+                    if results[index].kind == .idea {
+                        let title = results[index].title.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                        results[index].title = title.prefix(1).uppercased() + String(title.dropFirst())
+                    }
+                }
+            }
+            if results.isEmpty { showTyping("Add a title before reviewing.") } else { showReview(results) }
+        case .review:
+            if reduceMotion {
+                visible = drafts.count
+                return
+            }
+            for index in drafts.indices {
+                if index > 0 {
+                    guard (try? await Task.sleep(for: .milliseconds(460))) != nil else { return }
+                }
+                withAnimation(.easeOut(duration: 0.36)) { visible = index + 1 }
+            }
+        }
+    }
+
+    private func showTyping(_ status: String?) {
+        speech.stop()
+        message = status
+        stage = .typing
+    }
+
+    private func showReview(_ results: [CaptureDraft]) {
+        visible = 0
+        drafts = results
+        stage = .review
+    }
+
+    private func confirm(_ draft: CaptureDraft) {
+        guard !saved.contains(draft.id), draft.kind != .plan || draft.day == nil || !draft.ambiguousTime else { return }
+        var clean = draft
+        clean.title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.title.isEmpty else { return }
+        if clean.kind != .plan || clean.day == nil { clean.minutes = nil }
+        do {
+            try save(clean, launch.sourceIdea, launch.mode == .demo)
+            saved.insert(draft.id)
+            if clean.kind == .plan, let day = clean.day { lastDay = day }
+            if clean.kind == .idea { savedIdea = true }
+        } catch {
+            showSaveError = true
+        }
+    }
+
+    private func duplicate(for draft: CaptureDraft) -> Bool {
+        entries.contains { entry in
+            guard entry.kind == draft.kind,
+                  entry.title.compare(draft.title.trimmingCharacters(in: .whitespacesAndNewlines),
+                                      options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+            else { return false }
+            if draft.kind == .idea { return true }
+            guard let date = entry.plannedDay, let day = draft.day else {
+                return entry.plannedDay == nil && draft.day == nil
+            }
+            return launch.parser.calendar.isDate(date, inSameDayAs: day) && entry.minutes == draft.minutes
+        }
+    }
+
+    private func chipLabel(_ token: CaptureToken) -> String {
+        switch token.value {
+        case .day(let day): return day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+        case .time(let minutes, let ambiguous):
+            if ambiguous { return "\(minutes / 60):\(String(format: "%02d", minutes % 60)) · AM or PM" }
+            return clockLabel(minutes)
+        }
+    }
+
+    private func exit() {
+        if stage == .review, saved.count < drafts.count { discardPrompt = true }
+        else { close() }
+    }
+
+    private func close() {
+        speech.stop()
+        finish(lastDay, savedIdea)
+        dismiss()
+    }
+}
+
+private struct DraftReviewRow: View {
+    @Binding var draft: CaptureDraft
+    let calendar: Calendar
+    let saved: Bool
+    let duplicate: Bool
+    let timedEntries: [Entry]
+    let save: () -> Void
+    @State private var editing = false
+
+    private var detail: String {
+        guard draft.kind == .plan else { return "No reminders" }
+        guard let day = draft.day else { return "Inbox" }
+        let date = day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
+        if draft.ambiguousTime { return date + " · Choose AM or PM" }
+        guard let time = draft.minutes else { return date }
+        return date + " · " + clockLabel(time, calendar: calendar)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(draft.kind.rawValue.uppercased())
+                    .font(.caption.weight(.semibold)).tracking(1.2).foregroundStyle(Theme.blue)
+                Spacer()
+                if !saved {
+                    Button(editing ? "Done editing" : "Edit") { editing.toggle() }
+                        .font(.footnote.weight(.semibold)).foregroundStyle(Theme.blue)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                }
+            }
+            if editing && !saved {
+                fields
+            } else {
+                Text(draft.title).font(.title3.weight(.semibold))
+            }
+            Text(detail).font(.subheadline).foregroundStyle(Theme.muted)
+            if !saved && draft.kind == .plan && draft.ambiguousTime, let minutes = draft.minutes {
+                HStack(spacing: 12) {
+                    ForEach([minutes % 720, minutes % 720 + 720], id: \.self) { option in
+                        Button(clockLabel(option, calendar: calendar)) {
+                            draft.minutes = option
+                            draft.ambiguousTime = false
+                        }
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(Theme.time)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .background(Theme.blue.opacity(0.18), in: Capsule())
+                    }
+                }
+            }
+            if saved {
+                Label(draft.kind == .plan ? "Added" : "Saved", systemImage: "checkmark")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.blue)
+                    .padding(.vertical, 8)
+            } else {
+                if draft.kind == .plan, draft.day == nil, draft.minutes != nil {
+                    Text("Choose a day to keep the time, or save the title to Inbox.")
+                        .font(.footnote).foregroundStyle(Theme.muted)
+                }
+                if duplicate {
+                    Text("A matching \(draft.kind == .plan ? "task" : "idea") already exists.")
+                        .font(.footnote).foregroundStyle(Theme.muted)
+                }
+                Button(actionTitle, action: save)
+                    .buttonStyle(ActionButtonStyle())
+                    .disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              (draft.kind == .plan && draft.day != nil && draft.ambiguousTime))
+            }
+        }
+        .padding(.bottom, 8)
+    }
+
+    private var actionTitle: String {
+        if duplicate { return "Add another" }
+        if draft.kind == .idea { return "Save idea" }
+        if let date = draft.day { return "Add to \(date.formatted(.dateTime.weekday(.wide)))" }
+        return "Save to Inbox"
+    }
+
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            TextField("Title", text: \$draft.title, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+            Picker("Kind", selection: \$draft.kind) {
+                ForEach(EntryKind.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            if draft.kind == .idea {
+                Picker("Category", selection: \$draft.category) {
+                    ForEach(Category.allCases) { Text($0.rawValue).tag($0) }
+                }
+            } else {
+                Toggle("Planned day", isOn: Binding(
+                    get: { draft.day != nil },
+                    set: { draft.day = $0 ? calendar.startOfDay(for: .now) : nil }
+                ))
+                if let date = draft.day {
+                    DatePicker("Day", selection: Binding(
+                        get: { draft.day ?? date },
+                        set: { draft.day = calendar.startOfDay(for: $0) }
+                    ), displayedComponents: .date)
+                    Toggle("Time", isOn: Binding(
+                        get: { draft.minutes != nil },
+                        set: { draft.minutes = $0 ? 540 : nil; draft.ambiguousTime = false }
+                    ))
+                    if let minutes = draft.minutes, !draft.ambiguousTime {
+                        DatePicker("Time", selection: Binding(
+                            get: { clockDate(draft.minutes ?? minutes, on: date, calendar: calendar) },
+                            set: {
+                                draft.minutes = calendar.component(.hour, from: $0) * 60 + calendar.component(.minute, from: $0)
+                            }
+                        ), displayedComponents: .hourAndMinute)
+                        timeContext(on: date, minutes: minutes)
+                    }
+                }
+            }
+        }
+    }
+
+    private func timeContext(on day: Date, minutes: Int) -> some View {
+        let existing = timedEntries.compactMap { entry -> (String, Int)? in
+            guard let date = entry.plannedDay, calendar.isDate(date, inSameDayAs: day),
+                  let time = entry.minutes else { return nil }
+            return (entry.title, time)
+        }
+        let lines = (existing + [("This", minutes)]).sorted { $0.1 < $1.1 }
+        return VStack(alignment: .leading, spacing: 7) {
+            ForEach(lines.indices, id: \.self) { index in
+                HStack {
+                    Text(lines[index].0)
+                    Spacer()
+                    Text(clockLabel(lines[index].1, calendar: calendar)).foregroundStyle(Theme.time)
+                }
+                .font(.footnote)
+            }
+        }
+    }
+}
