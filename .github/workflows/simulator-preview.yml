@@ -15,6 +15,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify sample capture parsing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp Weekplan/Planning.swift "$RUNNER_TEMP/verify-capture.swift"
+          cat >> "$RUNNER_TEMP/verify-capture.swift" <<'SWIFT'
+
+          var calendar = Calendar(identifier: .gregorian)
+          calendar.firstWeekday = 2
+          let sunday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 6))!
+          let week = PlanningWeek(calendar: calendar, selected: sunday)
+          let parser = CaptureParser(calendar: calendar, today: sunday, week: week,
+                                     defaultDay: nil, defaultKind: .plan, category: .projects)
+          let drafts = parser.drafts(from: "Dentist Thursday at 11, and an idea for a family recipe app.")
+          precondition(drafts.count == 2)
+          precondition(drafts[0].title == "Dentist", "Expected Dentist, got \(drafts[0].title)")
+          precondition(drafts[0].day == week.days[3] && drafts[0].minutes == 660)
+          precondition(drafts[1].kind == .idea && drafts[1].title == "family recipe app.")
+          let slashDate = parser.drafts(from: "Meeting 2/4 tomorrow")
+          precondition(slashDate.first?.title == "Meeting 2/4" && slashDate.first?.day != nil)
+          SWIFT
+          swift "$RUNNER_TEMP/verify-capture.swift"
+
       - name: Select and boot an iPhone
         shell: bash
         run: |
@@ -37,7 +60,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES \
             OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" build -quiet
 
-      - name: Capture Plan, Ideas, and Review
+      - name: Capture Plan, Ideas, Listening, and Review
         shell: bash
         run: |
           set -euo pipefail
@@ -61,8 +84,10 @@ jobs:
           xcrun simctl terminate "$simulator" "$app" || true
 
           xcrun simctl launch "$simulator" "$app" --demo --preview-review
-          sleep 6
-          xcrun simctl io "$simulator" screenshot screenshots/03-review.png
+          sleep 1
+          xcrun simctl io "$simulator" screenshot screenshots/03-listening.png
+          sleep 5
+          xcrun simctl io "$simulator" screenshot screenshots/04-review.png
 
       - name: Upload screenshots
         if: always()

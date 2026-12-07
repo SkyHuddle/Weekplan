@@ -45,14 +45,16 @@ struct CaptureParser {
     let defaultKind: EntryKind
     let category: Category
 
+    private let weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
     private var dayPattern: String {
-        let names = (["today", "tomorrow"] + calendar.weekdaySymbols)
+        let names = (["today", "tomorrow"] + weekdays)
             .map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")
         return #"\b(?:(on)\s+)?("# + names + #"|[0-9]{4}-[0-9]{2}-[0-9]{2})\b"#
     }
 
     private var separatorPattern: String { #"(?:,?\s+and\s+|[;\n]\s*)(?=(?:an\s+)?idea\s+for\b)"# }
-    private var ideaPattern: String { #"^\s*(?:an\s+)?idea\s+for\s+"# }
+    private var ideaPattern: String { #"^\s*(?:an\s+)?idea\s+for\s+(?:(?:a|an)\s+)?"# }
 
     func tokens(in text: String) -> [CaptureToken] {
         var tokens: [CaptureToken] = []
@@ -156,7 +158,7 @@ struct CaptureParser {
         case "tomorrow": return calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: today))
         default: break
         }
-        if let index = calendar.weekdaySymbols.firstIndex(where: { $0.caseInsensitiveCompare(word) == .orderedSame }) {
+        if let index = weekdays.firstIndex(where: { $0.caseInsensitiveCompare(word) == .orderedSame }) {
             return week.days.first { calendar.component(.weekday, from: $0) == index + 1 }
         }
         let parts = word.split(separator: "-").compactMap { Int($0) }
