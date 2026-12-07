@@ -154,7 +154,9 @@ struct CaptureParser {
                 let offset = body.location + position + clean.removed
                 let length = (clean.text as NSString).length
                 if length > 0 {
-                    pieces.append(Clause(content: NSRange(location: offset, length: length), kind: itemKind, tags: inherited))
+                    let inferred = inherited.isEmpty && assigned == nil ? mentionedProject(in: clean.text).map { [$0] } ?? [] : []
+                    pieces.append(Clause(content: NSRange(location: offset, length: length), kind: itemKind,
+                                         tags: inherited.isEmpty ? inferred : inherited))
                 }
                 position = NSMaxRange(boundary)
             }
@@ -172,6 +174,17 @@ struct CaptureParser {
         let idea = matches(#"^(?:save\s+)?(?:an?\s+)?idea\s+(?:for|about|to)\s+(?:(?:a|an)\s+)?"#, in: rest).first
         let removed = lead + (idea?.range.length ?? 0)
         return (body.substring(from: removed), removed, idea != nil)
+    }
+
+    private func mentionedProject(in text: String) -> String? {
+        let generic = ["work", "family", "personal", "school", "errands", "calls", "shopping"]
+        let names = knownTags.filter { !generic.contains(tagKey($0)) }.sorted { $0.count > $1.count }
+        return names.first { name in
+            let project = NSRegularExpression.escapedPattern(for: name)
+            let prefix = #"^(?:review|fix|update|check|test|open|redesign)\s+(?:the\s+)?"#
+            let suffix = #"(?:['’]s\b|\s+(?:app|home\s?page|website|site|logo|onboarding|signup|dashboard|landing page)\b)"#
+            return !matches(prefix + project + suffix, in: text).isEmpty
+        }
     }
 
     private func isLikelyTag(_ name: String) -> Bool {

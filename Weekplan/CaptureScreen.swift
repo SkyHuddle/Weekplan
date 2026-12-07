@@ -39,6 +39,7 @@ struct CaptureScreen: View {
     @State private var discardPrompt = false
     @State private var motionStart = Date()
     @State private var message: String?
+    @State private var activeTagNames: [String]
     @State private var receipt: OrganizationReceipt?
     @State private var undoHistory: [OrganizationUndo] = []
     @State private var pendingCapture: [CaptureDraft]?
@@ -51,11 +52,13 @@ struct CaptureScreen: View {
     @State private var filterOnClose: UUID?
 
     private enum TagEdit: Identifiable {
+        case context
         case draft(Int)
         case item(UUID)
         case batch
         var id: String {
             switch self {
+            case .context: return "context"
             case .draft(let index): return "draft-\(index)"
             case .item(let key): return key.uuidString
             case .batch: return "batch"
@@ -69,17 +72,24 @@ struct CaptureScreen: View {
         self.finish = finish
         _stage = State(initialValue: launch.mode == .type ? .typing : .listening)
         _transcript = State(initialValue: launch.sourceTitle ?? "")
+        _activeTagNames = State(initialValue: launch.parser.defaultTags)
     }
 
     private var isLinkedTitle: Bool { launch.sourceTitle == transcript }
 
+    private var parser: CaptureParser {
+        var parser = launch.parser
+        parser.defaultTags = activeTagNames
+        return parser
+    }
+
     private var preview: [CaptureDraft] {
         if isLinkedTitle {
             return [CaptureDraft(kind: .plan, title: transcript, day: launch.parser.defaultDay,
-                                 tagNames: launch.parser.defaultTags)]
+                                 tagNames: activeTagNames)]
         }
         if OrganizationCommand.parse(transcript) != nil { return [] }
-        return launch.parser.drafts(from: transcript, ignoring: ignored)
+        return parser.drafts(from: transcript, ignoring: ignored)
     }
 
     var body: some View {
@@ -87,12 +97,21 @@ struct CaptureScreen: View {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    if (stage == .listening || stage == .typing), !launch.parser.defaultTags.isEmpty {
-                        HStack(spacing: 7) {
-                            Text("Adding to").font(.footnote).foregroundStyle(Theme.muted)
-                            ForEach(launch.parser.defaultTags, id: \.self) { TagChip(title: $0, selected: true) }
+                    if (stage == .listening || stage == .typing),
+                       !launch.parser.defaultTags.isEmpty || !activeTagNames.isEmpty {
+                        Button { openTagEditor(.context, names: activeTagNames) } label: {
+                            HStack(spacing: 7) {
+                                Text(activeTagNames.isEmpty ? "Choose tags" : "Adding to")
+                                    .font(.footnote).foregroundStyle(Theme.muted)
+                                if !activeTagNames.isEmpty {
+                                    TagChip(title: activeTagNames.joined(separator: " · "), selected: true)
+                                }
+                                Image(systemName: "chevron.down").font(.caption2).foregroundStyle(Theme.muted)
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
-                        .accessibilityElement(children: .combine)
+                        .accessibilityHint("Change the default tags for this capture")
                     }
                     switch stage {
                     case .listening, .reading: listening
@@ -287,7 +306,7 @@ struct CaptureScreen: View {
                     }
                 }
             }
-            let tokens = isLinkedTitle ? [] : launch.parser.visibleTokens(in: transcript)
+            let tokens = isLinkedTitle ? [] : parser.visibleTokens(in: transcript)
             if !tokens.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
@@ -607,6 +626,9 @@ struct CaptureScreen: View {
         TagPicker(names: $pickedNames, tags: tags) {
             do {
                 switch edit {
+                case .context:
+                    activeTagNames = pickedNames
+                    pendingCapture = nil
                 case .draft(let index):
                     drafts[index].tagNames = pickedNames
                 case .item(let id):
