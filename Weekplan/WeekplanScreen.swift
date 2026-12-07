@@ -71,15 +71,12 @@ struct WeekplanScreen: View {
     private let planStackInset: CGFloat = 16
     private let dayPanelInset: CGFloat = 10
     private let daySheetInset: CGFloat = 6
-    private let dateRailSurface = Theme.surface
     private let selectedDateSurface = Color(red: 8 / 255, green: 93 / 255, blue: 145 / 255)
     private let dayTaskSurface = Theme.surface
-    private let dayHeaderStart = Color(red: 7 / 255, green: 85 / 255, blue: 129 / 255)
     private let dayHeaderEnd = Color(red: 6 / 255, green: 107 / 255, blue: 152 / 255)
     private let dayHeaderHighContrast = Color(red: 6 / 255, green: 73 / 255, blue: 109 / 255)
     private let dayPanelAccent = Color(red: 0, green: 180 / 255, blue: 237 / 255)
     private let foldedDaysSurface = Color(red: 32 / 255, green: 34 / 255, blue: 38 / 255)
-    private let foldedDaysOutline = Color(red: 52 / 255, green: 56 / 255, blue: 62 / 255)
 
     private var calendar: Calendar {
         var result = Calendar(identifier: .gregorian)
@@ -376,7 +373,7 @@ struct WeekplanScreen: View {
         let defaults = pinned.isEmpty ? Array(tags.prefix(3)) : pinned
         let extra = [activeTag].compactMap { $0 }.filter { tag in !defaults.contains { $0.key == tag.key } }
         let visible = extra + defaults
-        return ViewThatFits(in: .horizontal) {
+        let buttons = ViewThatFits(in: .horizontal) {
             HStack(spacing: 4) {
                 filterButton("All", key: nil)
                 tagButtons(visible)
@@ -395,6 +392,16 @@ struct WeekplanScreen: View {
                     }
                 }
                 moreTagsButton
+            }
+        }
+        return Group {
+            if tab == .plan {
+                buttons
+                    .padding(.horizontal, 3)
+                    .weekplanGlass(in: Capsule(), interactive: false)
+                    .padding(.vertical, 4)
+            } else {
+                buttons
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -422,7 +429,7 @@ struct WeekplanScreen: View {
             .foregroundStyle(Theme.muted)
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
-            .background(.white.opacity(0.06), in: Capsule())
+            .background(.white.opacity(tab == .plan ? 0 : 0.06), in: Capsule())
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -440,7 +447,7 @@ struct WeekplanScreen: View {
                 .foregroundStyle(selected ? Theme.ink : Theme.muted)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
-                .background(selected ? .white : .white.opacity(0.06), in: Capsule())
+                .background(selected ? .white : .white.opacity(tab == .plan ? 0 : 0.06), in: Capsule())
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -518,7 +525,7 @@ struct WeekplanScreen: View {
         .padding(.horizontal, 2)
         .padding(.vertical, 3)
         .frame(maxWidth: .infinity)
-        .background(dateRailSurface, in: RoundedRectangle(cornerRadius: 17))
+        .weekplanGlass(in: RoundedRectangle(cornerRadius: 17), interactive: false)
         .padding(.horizontal, planStackInset)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Week dates")
@@ -763,7 +770,10 @@ struct WeekplanScreen: View {
         let completed = planned.filter { EntryLifecycle($0).isComplete }.count
         return VStack(alignment: .leading, spacing: 0) {
             openDayHeader(completed: completed, total: planned.count)
-                .background(alignment: .top) { dayCap }
+                .weekplanGlass(in: UnevenRoundedRectangle(topLeadingRadius: 21, bottomLeadingRadius: 11,
+                                                         bottomTrailingRadius: 11, topTrailingRadius: 21),
+                               interactive: false, fallback: dayHeaderHighContrast, tint: dayHeaderEnd)
+                .padding([.top, .horizontal], 1)
             VStack(alignment: .leading, spacing: 0) {
                 tagFilters
                 ForEach(tasks, id: \.key) { entry in
@@ -801,23 +811,6 @@ struct WeekplanScreen: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-    }
-
-    private var dayCap: some View {
-        GeometryReader { geometry in
-            let height = max(geometry.size.height, 1)
-            let depth = height + 18
-            let start = contrast == .increased ? dayHeaderHighContrast : dayHeaderStart
-            let end = contrast == .increased ? dayHeaderHighContrast : dayHeaderEnd
-            LinearGradient(stops: [
-                .init(color: start, location: 0),
-                .init(color: end, location: height / depth),
-                .init(color: dayTaskSurface, location: 1)
-            ], startPoint: .top, endPoint: .bottom)
-            .frame(height: depth)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     private func emptyScheduleMessage(hasPlannedTasks: Bool) -> String {
@@ -915,12 +908,7 @@ struct WeekplanScreen: View {
                 .accessibilityIdentifier("plan.foldedDay.\(calendar.component(.weekday, from: day))")
             }
         }
-        .background(foldedDaysSurface, in: surface)
-        .overlay {
-            surface.strokeBorder(contrast == .increased ? .white.opacity(0.35) : foldedDaysOutline)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
+        .weekplanGlass(in: surface, interactive: false, fallback: foldedDaysSurface)
     }
 
     private func taskRow(_ entry: Entry) -> some View {

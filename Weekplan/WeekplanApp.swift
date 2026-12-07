@@ -202,9 +202,10 @@ extension View {
     func weekplanGlass<S: Shape>(
         in shape: S,
         interactive: Bool = true,
-        fallback: Color = Theme.raised
+        fallback: Color = Theme.raised,
+        tint: Color? = nil
     ) -> some View {
-        modifier(WeekplanGlassEffect(shape: shape, interactive: interactive, fallback: fallback))
+        modifier(WeekplanGlassEffect(shape: shape, interactive: interactive, fallback: fallback, tint: tint))
     }
 }
 
@@ -212,6 +213,7 @@ private struct WeekplanGlassEffect<S: Shape>: ViewModifier {
     let shape: S
     let interactive: Bool
     let fallback: Color
+    let tint: Color?
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -220,7 +222,8 @@ private struct WeekplanGlassEffect<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26, *), !reduceTransparency, contrast == .standard {
-            content.glassEffect(.regular.interactive(interactive), in: shape)
+            let material = tint.map { Glass.regular.tint($0) } ?? Glass.regular
+            content.glassEffect(material.interactive(interactive), in: shape)
         } else {
             solid(content)
         }
