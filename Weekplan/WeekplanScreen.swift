@@ -6,14 +6,13 @@ struct WeekplanScreen: View {
     private enum Tab { case plan, ideas }
 
     private enum Sheet: Identifiable {
-        case edit(Entry), search, inbox, history, settings, tags, reviewQueue
+        case edit(Entry), search, inbox, settings, tags, reviewQueue
 
         var id: String {
             switch self {
             case .edit(let entry): return entry.key.uuidString
             case .search: return "search"
             case .inbox: return "inbox"
-            case .history: return "history"
             case .settings: return "settings"
             case .tags: return "tags"
             case .reviewQueue: return "review-queue"
@@ -29,11 +28,13 @@ struct WeekplanScreen: View {
     @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 32
     @ScaledMetric(relativeTo: .body) private var dateNumberSize: CGFloat = 18
     @Namespace private var dateGlass
+    @Namespace private var dockSelection
     @Query(sort: \Entry.created) private var entries: [Entry]
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
     @Query(sort: \ReviewSession.changedAt, order: .reverse) private var sessions: [ReviewSession]
     @AppStorage("weekStartsOn") private var firstWeekday = 2
     @State private var tab: Tab = .plan
+    @State private var showingHistory = false
     @State private var filter: UUID?
     @State private var category: Category?
     @State private var selected: Date?
@@ -78,23 +79,27 @@ struct WeekplanScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            if !tags.isEmpty { tagFilters }
-            if tab == .plan { dateStrip }
-            if !waitingReviews.isEmpty { waitingReviewButton }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    Color.clear.frame(height: 0).id("top")
-                    if tab == .plan { weekStack } else { ideaList }
+        ZStack {
+            plannerPage
+                .opacity(showingHistory ? 0 : 1)
+                .allowsHitTesting(!showingHistory)
+                .accessibilityHidden(showingHistory)
+            if showingHistory {
+                HistoryScreen(entries: entries, tags: tags, calendar: calendar, initialTag: activeTag?.key,
+                              backTitle: tab == .plan ? "Plan" : "Ideas", back: { showingHistory = false },
+                              open: { sheet = .edit($0) }, restore: { _ = reopen($0) })
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 6) {
+                if let feedback {
+                    EntryFeedbackBar(feedback: feedback, undo: undoLastAction, dismiss: { self.feedback = nil })
+                        .clipShape(.rect(cornerRadius: 14))
+                        .frame(maxWidth: 420)
+                        .padding(.horizontal, 20)
                 }
-                .scrollIndicators(.hidden)
-                .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
+                bottomBar
             }
-            if let feedback {
-                EntryFeedbackBar(feedback: feedback, undo: undoLastAction, dismiss: { self.feedback = nil })
-            }
-            bottomBar
         }
         .background(Theme.background.ignoresSafeArea())
         .buttonStyle(.plain)
@@ -112,9 +117,6 @@ struct WeekplanScreen: View {
             case .inbox:
                 EntryDirectory(title: activeTag.map { "Unscheduled · \($0.name)" } ?? "Inbox",
                                entries: inbox, searchable: false, select: openEntry)
-            case .history:
-                HistoryScreen(entries: entries, tags: tags, calendar: calendar, initialTag: activeTag?.key,
-                              open: openEntry, restore: { _ = reopen($0) }, feedback: $feedback, undo: undoLastAction)
             case .tags:
                 TagManager(select: selectTag)
             case .reviewQueue:
@@ -151,7 +153,10 @@ struct WeekplanScreen: View {
                         }
                         .disabled(demo)
                         Button("Tags") { sheet = .tags }
-                        Button("History") { sheet = .history }
+                        Button("History") {
+                            showingHistory = true
+                            sheet = nil
+                        }
                     }
                     .scrollContentBackground(.hidden)
                     .background(Theme.background)
@@ -168,9 +173,11 @@ struct WeekplanScreen: View {
                 finish: { day, savedIdea, tag in
                     if let tag {
                         tab = .plan
+                        showingHistory = false
                         selectTag(tag)
                     } else if let day {
                         tab = .plan
+                        showingHistory = false
                         select(day)
                     } else if savedIdea, tab == .ideas {
                         category = nil
@@ -189,6 +196,23 @@ struct WeekplanScreen: View {
             if phase == .active { completionDay = .now }
         }
         .task { seedDemo() }
+    }
+
+    private var plannerPage: some View {
+        VStack(spacing: 0) {
+            header
+            if !tags.isEmpty { tagFilters }
+            if tab == .plan { dateStrip }
+            if !waitingReviews.isEmpty { waitingReviewButton }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Color.clear.frame(height: 0).id("top")
+                    if tab == .plan { weekStack } else { ideaList }
+                }
+                .scrollIndicators(.hidden)
+                .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
+            }
+        }
     }
 
     private func entryEditor(_ entry: Entry) -> some View {
@@ -342,7 +366,7 @@ struct WeekplanScreen: View {
     }
 
     private var historyButton: some View {
-        Button { sheet = .history } label: {
+        Button { showingHistory = true } label: {
             Text("History")
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Theme.muted)
@@ -754,50 +778,66 @@ struct WeekplanScreen: View {
     }
 
     private var bottomBar: some View {
-        WeekplanGlassGroup(spacing: 10) {
-            HStack(spacing: 12) {
-                tabButton(.plan, title: "Plan", icon: "calendar")
-                Button {
-                    capture = launch(voice: false)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 22, weight: .semibold))
+        HStack(spacing: 12) {
+            tabButton(.plan, title: "Plan", icon: "calendar")
+            Button {
+                capture = launch(voice: true)
+            } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    Pebble(width: 40)
+                        .frame(width: 49, height: 49)
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 8, weight: .bold))
                         .foregroundStyle(Theme.ink)
-                        .frame(width: 51, height: 51)
-                        .contentShape(Circle())
-                        .weekplanGlass(in: Circle(), tint: Theme.blue, fallback: Theme.blue)
+                        .frame(width: 17, height: 17)
+                        .background(.white, in: Circle())
+                        .overlay { Circle().strokeBorder(Theme.background, lineWidth: 1) }
+                        .accessibilityHidden(true)
                 }
-                .accessibilityLabel("What’s on your mind?")
-                tabButton(.ideas, title: "Ideas", icon: "lightbulb")
+                .contentShape(Circle())
             }
+            .accessibilityLabel("Start voice capture")
+            .accessibilityHint("You can switch to typing in capture")
+            tabButton(.ideas, title: "Ideas", icon: "lightbulb")
         }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .weekplanGlass(in: Capsule(), interactive: false)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Weekplan navigation")
         .padding(.horizontal, 20)
         .padding(.top, 4)
-        .padding(.bottom, 4)
+        .padding(.bottom, 5)
         .frame(maxWidth: .infinity)
-        .background(Theme.background)
     }
 
     private func tabButton(_ target: Tab, title: String, icon: String) -> some View {
-        Button {
-            tab = target
-            scrollReset += 1
+        let isSelected = tab == target
+        return Button {
+            let returningFromHistory = showingHistory
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { tab = target }
+            showingHistory = false
+            if !returningFromHistory || !isSelected { scrollReset += 1 }
         } label: {
             VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 19, weight: .medium))
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.medium))
                 Text(title).font(.caption2.weight(.semibold))
             }
-            .foregroundStyle(tab == target ? Theme.time : .white)
-            .padding(.horizontal, 18)
-            .frame(minWidth: 84, minHeight: 51)
+            .foregroundStyle(isSelected ? .white : Theme.muted)
+            .padding(.horizontal, 12)
+            .frame(minWidth: 78, minHeight: 49)
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(.white.opacity(0.14))
+                        .matchedGeometryEffect(id: "dock-selection", in: dockSelection)
+                }
+            }
             .contentShape(Capsule())
-            .weekplanGlass(
-                in: Capsule(),
-                tint: tab == target ? Theme.blue.opacity(0.22) : nil,
-                fallback: tab == target ? Theme.blue.opacity(0.14) : Theme.surface
-            )
         }
-        .accessibilityAddTraits(tab == target ? .isSelected : [])
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func icon(_ icon: String, label: String, action: @escaping () -> Void) -> some View {

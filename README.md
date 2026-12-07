@@ -6,8 +6,8 @@ A native iPhone app for planning one week and keeping ideas separate. It uses Sw
 
 Open `Weekplan.xcodeproj` in Xcode 26 and select an iPhone simulator or device. The app uses native Liquid Glass on iOS 26 and adapts its controls on earlier supported releases.
 
-- **Weekplan Demo** opens Sunday, Dec 6, 2026 with the sample week, Ideas, and Inbox. The blue plus plays the scripted capture without requesting microphone access. Demo data resets each launch.
-- **Weekplan** opens the current week with local SwiftData storage. The blue plus uses live speech when on-device recognition is available. **Type** feeds the same review flow.
+- **Weekplan Demo** opens Sunday, Dec 6, 2026 with the sample week, Ideas, and Inbox. Tap Pebble in the dock to play the scripted capture without requesting microphone access. Demo data resets each launch.
+- **Weekplan** opens the current week with local SwiftData storage. Tap Pebble’s mic button to use live speech when on-device recognition is available. **Type** feeds the same review flow.
 
 For a physical iPhone, select your Apple development team in Signing & Capabilities.
 
