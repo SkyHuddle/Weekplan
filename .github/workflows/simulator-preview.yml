@@ -90,7 +90,7 @@ jobs:
           {
             echo 'import SwiftData'
             cat Weekplan/Planning.swift
-            sed -n '/^@Model/,/^@main/{ /^@main/!p; }' Weekplan/WeekplanApp.swift | sed '/    var tagKeys:/,/    var kind:/ { /    var kind:/!d; }'
+            sed -n '/^@Model/,/^@main/{ /^@main/!p; }' Weekplan/WeekplanApp.swift | sed '/    var completedAt:/d; /    var archivedAt:/d; /    var repeatRule:/d; /    var seriesKey:/d; /    var nextOccurrenceKey:/d; /    var tagKeys:/,/    var kind:/ { /    var kind:/!d; }'
             cat <<'SWIFT'
 
           @MainActor
