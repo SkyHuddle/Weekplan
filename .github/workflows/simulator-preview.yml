@@ -83,6 +83,8 @@ jobs:
             -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
             CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES \
             OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" build -quiet
+          plist="$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UILaunchScreen:UIColorName' "$plist")" = WeekplanBackground
 
       - name: Capture the redesigned screens
         shell: bash
@@ -91,15 +93,23 @@ jobs:
           simulator="$WEEKPLAN_SIMULATOR"
           app=app.weekplan.ios
           xcrun simctl bootstatus "$simulator" -b
+          xcrun simctl ui "$simulator" appearance light
           xcrun simctl status_bar "$simulator" override --time '9:41' --dataNetwork wifi \
             --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
             --batteryState discharging --batteryLevel 100 || true
           xcrun simctl install "$simulator" "$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app"
           mkdir -p screenshots
 
+          xcrun simctl io "$simulator" recordVideo --codec=h264 --force screenshots/13-cold-launch.mov &
+          recorder=$!
+          trap 'kill -INT "$recorder" 2>/dev/null || true' EXIT
+          sleep 1
           xcrun simctl launch "$simulator" "$app" --demo
           sleep 3
           xcrun simctl io "$simulator" screenshot screenshots/01-plan.png
+          kill -INT "$recorder" 2>/dev/null || true
+          wait "$recorder" || true
+          trap - EXIT
           xcrun simctl terminate "$simulator" "$app" || true
 
           xcrun simctl launch "$simulator" "$app" --demo --preview-ideas
@@ -180,5 +190,15 @@ jobs:
           tail -n 180 "$RUNNER_TEMP/weekplan-tests.log"
           if [[ -d "$result" ]]; then
             xcrun xcresulttool get test-results summary --path "$result" || true
+            xcrun xcresulttool export attachments --path "$result" --output-path interaction-screenshots || true
           fi
           exit "$status"
+
+      - name: Upload interaction screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekplan-interaction-screenshots
+          path: interaction-screenshots/
+          if-no-files-found: ignore
+          retention-days: 14
