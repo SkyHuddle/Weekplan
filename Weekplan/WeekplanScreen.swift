@@ -189,6 +189,7 @@ struct WeekplanScreen: View {
                         Button("Tags") { sheet = .tags }
                         NavigationLink("Planning preferences") { PlanningPreferencesScreen() }
                         Button("History") {
+                            earlierTimeProposal = nil
                             showingHistory = true
                             sheet = nil
                         }
@@ -654,7 +655,7 @@ struct WeekplanScreen: View {
 
     @ViewBuilder
     private func taskTime(_ entry: Entry, minutes: Int) -> some View {
-        let time = clockLabel(minutes, calendar: calendar)
+        let time = clockLabel(minutes, on: entry.plannedDay ?? openDay, calendar: calendar)
         let expanded = earlierTimeProposal?.entryKey == entry.key
         if RoutineAvailability.canSuggestEarlierStart(for: entry) {
             Button { toggleEarlierTime(for: entry) } label: {
@@ -720,7 +721,7 @@ struct WeekplanScreen: View {
     private func earlierTimeActions(_ proposal: EarlierTimeProposal) -> some View {
         if case .offered(let option) = proposal.result {
             Button { moveEarlier(proposal, to: option.minutes) } label: {
-                Text("Move to \(clockLabel(option.minutes, calendar: calendar))")
+                Text("Move to \(clockLabel(option.minutes, on: proposal.day, calendar: calendar))")
                     .font(Theme.rowMetadata.weight(.semibold))
                     .foregroundStyle(Theme.background)
                     .padding(.horizontal, 14)
@@ -1171,7 +1172,7 @@ struct WeekplanScreen: View {
             return
         }
         feedback = .retimed(key: entry.key, day: proposal.day, prior: proposal.original, updated: minutes,
-                            message: "Moved to \(clockLabel(minutes, calendar: calendar))")
+                            message: "Moved to \(clockLabel(minutes, on: proposal.day, calendar: calendar))")
         closeEarlierTime(for: entry.key)
     }
 

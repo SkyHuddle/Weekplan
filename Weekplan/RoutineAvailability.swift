@@ -5,7 +5,7 @@ enum RoutineAvailability {
         let minutes: Int
 
         var scope: String {
-            "Start-time check using Weekplan task starts, routine starts, and known routine durations."
+            "Checks this day’s task starts and nearby routine times."
         }
     }
 
