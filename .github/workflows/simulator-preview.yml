@@ -15,6 +15,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Select Xcode with the iOS 26 SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          xcodes=(/Applications/Xcode_26*.app)
+          if (( ${#xcodes[@]} )); then
+            last=$(( ${#xcodes[@]} - 1 ))
+            export DEVELOPER_DIR="${xcodes[$last]}/Contents/Developer"
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          test "${sdk%%.*}" -ge 26
+          if ! xcrun --sdk iphonesimulator metal -c Weekplan/PebbleMorph.metal -o "$RUNNER_TEMP/pebble-preflight.air"; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
       - name: Verify sample capture parsing
         shell: bash
         run: |
