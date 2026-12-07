@@ -280,18 +280,19 @@ struct RoutineFocusView: View {
                         .foregroundStyle(Theme.muted)
                 }
             }
-            let visible = completedHidden ? occurrences.filter { $0.completedAt == nil } : occurrences
-            if completedHidden && visible.isEmpty && !occurrences.isEmpty {
+            let grouped = initialOccurrence == nil && occurrences.count > 4
+            if completedHidden && !grouped && !occurrences.isEmpty && occurrences.allSatisfy({ $0.completedAt != nil }) {
                 Text("Completed routines are hidden.")
                     .font(Theme.rowMetadata)
                     .foregroundStyle(Theme.muted)
             }
-            RoutineOccurrenceList(store: store, calendar: calendar, occurrences: visible,
-                                  grouped: initialOccurrence == nil && visible.count > 4,
+            RoutineOccurrenceList(store: store, calendar: calendar, occurrences: occurrences,
+                                  grouped: grouped,
                                   startExpanded: initialOccurrence != nil, today: today, canRecord: day <= today,
                                   initialGroup: routineDayparts.first { part in
-                                      visible.contains { $0.slot.daypart == part && $0.completedAt == nil && $0.skippedAt == nil }
-                                  }, showsNextStep: initialOccurrence == nil && day == today)
+                                      occurrences.contains { $0.slot.daypart == part && $0.completedAt == nil && $0.skippedAt == nil }
+                                  }, showsNextStep: initialOccurrence == nil && day == today,
+                                  hideCompleted: completedHidden)
         }
     }
 
@@ -419,6 +420,7 @@ private struct RoutineOccurrenceList: View {
     let canRecord: Bool
     var initialGroup: RoutineDaypart? = nil
     var showsNextStep = false
+    var hideCompleted = false
 
     @AppStorage("routinePlannerDisplay") private var display = RoutinePlannerDisplay.automatic.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -440,7 +442,7 @@ private struct RoutineOccurrenceList: View {
                     }
                 }
             } else {
-                routineRows(occurrences)
+                routineRows(rowsToDisplay(occurrences))
             }
             if let lastChange, visibleUndoOccurrenceID == nil {
                 RoutineFeedbackLine(message: lastChange.message) {
@@ -498,9 +500,24 @@ private struct RoutineOccurrenceList: View {
             }
             .buttonStyle(.plain)
             .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-            if isExpanded { routineRows(rows) }
+            if isExpanded {
+                let visibleRows = rowsToDisplay(rows)
+                if visibleRows.isEmpty {
+                    Text("Completed routines are hidden.")
+                        .font(Theme.rowMetadata)
+                        .foregroundStyle(Theme.muted)
+                        .padding(.leading, 12)
+                        .padding(.vertical, 8)
+                } else {
+                    routineRows(visibleRows)
+                }
+            }
             Line()
         }
+    }
+
+    private func rowsToDisplay(_ rows: [RoutineOccurrence]) -> [RoutineOccurrence] {
+        hideCompleted ? rows.filter { $0.completedAt == nil } : rows
     }
 
     private func routineRows(_ rows: [RoutineOccurrence]) -> some View {
@@ -517,6 +534,7 @@ private struct RoutineOccurrenceList: View {
     private var visibleUndoOccurrenceID: String? {
         guard canRecord, let id = lastChange?.occurrenceID,
               let occurrence = occurrences.first(where: { $0.id == id }),
+              !hideCompleted || occurrence.completedAt == nil,
               occurrence.skippedAt == nil, stepsAreExpanded(id),
               !grouped || expandedGroups.contains(occurrence.slot.daypart) else { return nil }
         return id

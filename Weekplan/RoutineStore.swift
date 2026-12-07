@@ -85,6 +85,10 @@ fileprivate struct RoutineProgress: Equatable {
     var completedAt: Date?
     var skippedAt: Date?
 
+    var hasRecordedOutcome: Bool {
+        completedAt != nil || skippedAt != nil || !completedSteps.isEmpty
+    }
+
     mutating func updateParent(using steps: [RoutineStep]) {
         let stamps = steps.compactMap { completedSteps[$0.id] }
         completedAt = stamps.count == steps.count ? stamps.max() : nil
@@ -167,6 +171,24 @@ struct RoutineStore {
         try occurrences(from: day, through: day)
     }
 
+    /// Reads logged outcomes across the requested dates without projecting untouched occurrences.
+    func recordedOccurrences(from start: RoutineDay? = nil, through end: RoutineDay? = nil) throws -> [RoutineOccurrence] {
+        if let start, start.weekday == nil { return [] }
+        if let end, end.weekday == nil { return [] }
+        let startKey = start?.rawValue ?? Int.min
+        let endKey = end?.rawValue ?? Int.max
+        guard startKey <= endKey else { return [] }
+        let records = try context.fetch(FetchDescriptor<RoutineOccurrenceRecord>(predicate: #Predicate {
+            $0.scheduledDayKey >= startKey && $0.scheduledDayKey <= endKey
+        }))
+        guard !records.isEmpty else { return [] }
+        let histories = try timelines()
+        var decoded: [UUID: RoutineSpec] = [:]
+        return try records.compactMap {
+            try persistedOccurrence($0, histories: histories, decoded: &decoded, recordedOnly: true)
+        }.sorted(by: Self.occurrenceOrder)
+    }
+
     func occurrences(from start: RoutineDay, through end: RoutineDay) throws -> [RoutineOccurrence] {
         guard start <= end, start.weekday != nil, end.weekday != nil else { return [] }
         let histories = try timelines()
@@ -178,23 +200,12 @@ struct RoutineStore {
                 ($0.scheduledDayKey >= startKey && $0.scheduledDayKey <= endKey)
         }))
         let recordedKeys = Set(records.map(\.key))
+        var decoded: [UUID: RoutineSpec] = [:]
         var byKey: [String: RoutineOccurrence] = [:]
         for record in records where (startKey...endKey).contains(record.scheduledDayKey) {
-            guard let history = histories[record.routineID],
-                  let revision = history.first(where: { $0.key == record.revisionID }) else { continue }
-            let progress = try record.progress()
-            let active = visibility(on: progress.scheduledDay, in: history).state == .active
-            // A pause or archive suppresses pending work, while preserving recorded outcomes.
-            if progress.completedAt == nil, progress.skippedAt == nil, progress.completedSteps.isEmpty,
-               !active { continue }
-            let spec = try decodeSpec(revision)
-            guard let slot = spec.slots.first(where: { $0.id == record.slotID }) else { throw RoutineError.missing }
-            byKey[record.key] = makeOccurrence(routineID: record.routineID, revision: revision, spec: spec,
-                                              slot: slot, origin: RoutineDay(rawValue: record.originalDayKey),
-                                              progress: progress, mutationID: record.mutationID, isScheduled: active)
+            byKey[record.key] = try persistedOccurrence(record, histories: histories, decoded: &decoded)
         }
 
-        var decoded: [UUID: RoutineSpec] = [:]
         var day = start
         while day <= end {
             for (id, versions) in histories {
@@ -483,6 +494,22 @@ struct RoutineStore {
     private func decodeSpec(_ revision: RoutineRevision) throws -> RoutineSpec {
         guard let data = revision.specData else { throw RoutineError.missing }
         return try JSONDecoder().decode(RoutineSpec.self, from: data)
+    }
+
+    private func persistedOccurrence(_ record: RoutineOccurrenceRecord, histories: [UUID: [RoutineRevision]],
+                                     decoded: inout [UUID: RoutineSpec], recordedOnly: Bool = false) throws -> RoutineOccurrence? {
+        guard let history = histories[record.routineID],
+              let revision = history.first(where: { $0.key == record.revisionID }) else { return nil }
+        let progress = try record.progress()
+        let active = visibility(on: progress.scheduledDay, in: history).state == .active
+        // Keep recorded outcomes when a pause or archive hides the rest of the schedule.
+        guard progress.hasRecordedOutcome || (active && !recordedOnly) else { return nil }
+        let spec = try decoded[revision.key] ?? decodeSpec(revision)
+        decoded[revision.key] = spec
+        guard let slot = spec.slots.first(where: { $0.id == record.slotID }) else { throw RoutineError.missing }
+        return makeOccurrence(routineID: record.routineID, revision: revision, spec: spec, slot: slot,
+                              origin: RoutineDay(rawValue: record.originalDayKey), progress: progress,
+                              mutationID: record.mutationID, isScheduled: active)
     }
 
     private func makeOccurrence(routineID: UUID, revision: RoutineRevision, spec: RoutineSpec, slot: RoutineSlot,

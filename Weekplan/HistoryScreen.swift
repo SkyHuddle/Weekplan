@@ -92,7 +92,7 @@ struct HistoryScreen: View {
     let back: () -> Void
     let open: (Entry) -> Void
     let restore: (Entry) -> Void
-    let routineHistory: ((ClosedRange<RoutineDay>) throws -> [RoutineOccurrence])?
+    let routineHistory: ((RoutineSource) throws -> [RoutineOccurrence])?
     let routineRefresh: Int
     let openRoutineOccurrence: (RoutineOccurrence) -> Void
 
@@ -113,7 +113,7 @@ struct HistoryScreen: View {
     init(entries: [Entry], tags: [WeekTag], calendar: Calendar, initialTag: UUID?,
          backTitle: String = "Plan", back: @escaping () -> Void, open: @escaping (Entry) -> Void,
          restore: @escaping (Entry) -> Void,
-         routineHistory: ((ClosedRange<RoutineDay>) throws -> [RoutineOccurrence])? = nil,
+         routineHistory: ((RoutineSource) throws -> [RoutineOccurrence])? = nil,
          routineRefresh: Int = 0,
          openRoutineOccurrence: @escaping (RoutineOccurrence) -> Void = { _ in }) {
         self.entries = entries
@@ -149,8 +149,13 @@ struct HistoryScreen: View {
         }
     }
 
+    enum RoutineSource: Equatable {
+        case recorded(ClosedRange<RoutineDay>?)
+        case projected(ClosedRange<RoutineDay>)
+    }
+
     private struct RoutineRequest: Equatable {
-        let window: ClosedRange<RoutineDay>
+        let source: RoutineSource
         let revision: Int
         let retry: Int
     }
@@ -205,8 +210,19 @@ struct HistoryScreen: View {
     private var statusOptions: [Status] {
         kind == .routines ? [.completed, .partial, .skipped, .notCheckedOff] : [.completed, .archived]
     }
+    private var usesRecentRoutineWindow: Bool { status == .notCheckedOff && range == .all }
+    private var rangeSummary: String? {
+        switch range {
+        case .all: return usesRecentRoutineWindow ? rangeTitle(range) : nil
+        case .today, .lastSeven: return range.rawValue
+        case .custom:
+            let start = first.formatted(date: .abbreviated, time: .omitted)
+            let end = last.formatted(date: .abbreviated, time: .omitted)
+            return start == end ? start : "\(start) – \(end)"
+        }
+    }
     private var filterSummary: String {
-        [kind == .all ? nil : kind.rawValue, selectedTag?.name, range == .all ? nil : range.rawValue]
+        [kind == .all ? nil : kind.rawValue, selectedTag?.name, rangeSummary]
             .compactMap { $0 }
             .joined(separator: " · ")
     }
@@ -226,6 +242,7 @@ struct HistoryScreen: View {
                     statusSelector
                     if panel != .filters, !filterSummary.isEmpty { appliedFilters }
                     if panel != .search, !query.isEmpty { appliedSearch }
+                    if panel != .filters, usesRecentRoutineWindow { earlierDatesButton }
                     timeline(now: now, snapshot: snapshot, waitingForRoutines: request != nil && snapshot == nil)
                 }
                 .padding(.horizontal, 20)
@@ -419,10 +436,22 @@ struct HistoryScreen: View {
         .accessibilityLabel("Search query: \(query)")
     }
 
+    private var earlierDatesButton: some View {
+        Button(action: chooseEarlierRoutineDates) {
+            Label("Choose earlier dates", systemImage: "calendar")
+                .font(Theme.rowMetadata.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityHint("Opens the History date filter for the previous window")
+    }
+
     private func timeline(now: Date, snapshot: RoutineSnapshot?, waitingForRoutines: Bool) -> some View {
         let items = results(now: now, routines: snapshot?.occurrences ?? [])
         let today = RoutineDay(now, calendar: calendar)
-        return LazyVStack(alignment: .leading, spacing: 19) {
+        let visibleGroups = Group.allCases.filter { items[$0] != nil }
+        return LazyVStack(alignment: .leading, spacing: 0) {
             if items.isEmpty {
                 if waitingForRoutines {
                     ProgressView().accessibilityLabel("Loading routine history")
@@ -430,27 +459,24 @@ struct HistoryScreen: View {
                     emptyState
                 }
             }
-            ForEach(Group.allCases) { group in
-                if let rows = items[group], !rows.isEmpty {
-                    VStack(alignment: .leading, spacing: 0) {
-                        dateHeader(group, now: now)
+            ForEach(visibleGroups) { group in
+                if let rows = items[group] {
+                    Section {
                         ForEach(rows) { record in
-                            switch record {
-                            case .entry(let entry, _): historyRow(entry, group: group)
-                            case .routine(let occurrence, let day):
-                                routineRow(occurrence, day: day, group: group, today: today)
+                            VStack(alignment: .leading, spacing: 0) {
+                                switch record {
+                                case .entry(let entry, _): historyRow(entry, group: group)
+                                case .routine(let occurrence, let day):
+                                    routineRow(occurrence, day: day, group: group, today: today)
+                                }
+                                Line()
                             }
-                            Line()
                         }
+                    } header: {
+                        dateHeader(group, now: now)
+                            .padding(.top, group == visibleGroups.first ? 0 : 19)
                     }
                 }
-            }
-            if kind == .routines, range == .all, !waitingForRoutines {
-                Button("Choose earlier dates", action: chooseEarlierRoutineDates)
-                    .font(Theme.rowMetadata.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
             }
             if snapshot?.failed == true {
                 VStack(alignment: .leading, spacing: 0) {
@@ -463,6 +489,7 @@ struct HistoryScreen: View {
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
+                .padding(.top, items.isEmpty ? 0 : 19)
             }
         }
         .padding(.top, 17)
@@ -500,14 +527,14 @@ struct HistoryScreen: View {
         }
         let items = kind == .all ? "items" : kind.rawValue.lowercased()
         switch status {
-        case .completed:
-            return kind == .routines && range == .all
-                ? "No completed routines in the last 30 days."
-                : "No completed \(items) yet."
+        case .completed: return "No completed \(items) yet."
         case .archived: return "No archived \(items) yet."
         case .partial: return "No partially completed routines yet."
         case .skipped: return "No skipped routines yet."
-        case .notCheckedOff: return "No past routines waiting to be checked off."
+        case .notCheckedOff:
+            return usesRecentRoutineWindow
+                ? "No routines waiting to be checked off in the previous 30 days."
+                : "No past routines waiting to be checked off."
         }
     }
 
@@ -546,6 +573,7 @@ struct HistoryScreen: View {
                 }
             }
             .pickerStyle(.menu)
+            if usesRecentRoutineWindow { earlierDatesButton }
             if range == .custom {
                 DatePicker("From", selection: $first, in: ...last, displayedComponents: .date)
                 DatePicker("Through", selection: $last, in: first..., displayedComponents: .date)
@@ -562,12 +590,7 @@ struct HistoryScreen: View {
     }
 
     private func rangeTitle(_ value: Range) -> String {
-        guard value == .all, routineHistory != nil, status != .archived else { return value.rawValue }
-        switch kind {
-        case .routines: return "Last 30 days"
-        case .all: return "All dates · 30 days for routines"
-        default: return value.rawValue
-        }
+        value == .all && status == .notCheckedOff ? "Previous 30 days" : value.rawValue
     }
 
     private func historyRow(_ entry: Entry, group: Group) -> some View {
@@ -621,6 +644,13 @@ struct HistoryScreen: View {
 
     private func routineRow(_ occurrence: RoutineOccurrence, day: Date, group: Group, today: RoutineDay) -> some View {
         let state = occurrence.status(asOf: today)
+        let timing = routineTiming(occurrence)
+        let date = day.formatted(date: .complete, time: .omitted)
+        let progress = state == .partial ? "\(occurrence.completedStepCount) of \(occurrence.spec.steps.count) steps" : nil
+        let summary = [timing, progress].compactMap { $0 }.joined(separator: " · ")
+        let metadata = [kind == .all ? "Routine" : nil, summary,
+                        group == .thisWeek || group == .older ? day.formatted(date: .abbreviated, time: .omitted) : nil]
+            .compactMap { $0 }.joined(separator: " · ")
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 6))
@@ -628,9 +658,10 @@ struct HistoryScreen: View {
             marker("repeat")
             layout {
                 Button { openRoutineOccurrence(occurrence) } label: {
-                    recordLabel(occurrence.spec.title, metadata: routineDetail(occurrence, day: day, group: group, state: state))
+                    recordLabel(occurrence.spec.title, metadata: metadata)
                 }
-                .accessibilityValue(state.rawValue)
+                .accessibilityLabel("\(occurrence.spec.title), \(timing), \(date)")
+                .accessibilityValue([state.rawValue, progress].compactMap { $0 }.joined(separator: ", "))
                 .accessibilityHint("Open routine occurrence details")
                 if state == .notCheckedOff {
                     Button { openRoutineOccurrence(occurrence) } label: {
@@ -640,25 +671,18 @@ struct HistoryScreen: View {
                             .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                             .contentShape(Rectangle())
                     }
-                    .accessibilityLabel("Log \(occurrence.spec.title)")
+                    .accessibilityLabel("Log \(occurrence.spec.title), \(timing), \(date)")
                 }
             }
         }
         .padding(.vertical, 7)
     }
 
-    private func routineDetail(_ occurrence: RoutineOccurrence, day: Date, group: Group,
-                               state: RoutineOccurrenceStatus) -> String {
-        var parts = kind == .all ? ["Routine"] : []
-        if state == .partial {
-            parts.append("\(occurrence.completedStepCount) of \(occurrence.spec.steps.count) steps")
-        } else {
-            parts.append(occurrence.slot.title)
-        }
-        if group == .thisWeek || group == .older {
-            parts.append(day.formatted(.dateTime.month(.abbreviated).day()))
-        }
-        return parts.joined(separator: " · ")
+    private func routineTiming(_ occurrence: RoutineOccurrence) -> String {
+        let slot = occurrence.slot
+        return slot.daypart == .anytime || slot.title == slot.daypart.rawValue
+            ? slot.title
+            : "\(slot.daypart.rawValue) · \(slot.title)"
     }
 
     private func rowActions(_ entry: Entry, related: [Entry]) -> some View {
@@ -707,13 +731,16 @@ struct HistoryScreen: View {
 
     private func routineRequest(now: Date) -> RoutineRequest? {
         guard routineHistory != nil, kind == .all || kind == .routines, status != .archived else { return nil }
+        if range == .all, status != .notCheckedOff {
+            return RoutineRequest(source: .recorded(nil), revision: routineRefresh, retry: routineRetry)
+        }
         let today = RoutineDay(now, calendar: calendar)
         let start: RoutineDay
         let end: RoutineDay
         switch range {
         case .all:
-            start = today.adding(days: -29) ?? today
-            end = today
+            start = today.adding(days: -30) ?? today
+            end = today.adding(days: -1) ?? today
         case .today:
             start = today
             end = today
@@ -725,7 +752,9 @@ struct HistoryScreen: View {
             end = min(RoutineDay(last, calendar: calendar), today)
         }
         guard start <= end else { return nil }
-        return RoutineRequest(window: start...end, revision: routineRefresh, retry: routineRetry)
+        let window = start...end
+        let source: RoutineSource = status == .notCheckedOff ? .projected(window) : .recorded(window)
+        return RoutineRequest(source: source, revision: routineRefresh, retry: routineRetry)
     }
 
     private func loadRoutineHistory(_ request: RoutineRequest?) {
@@ -736,7 +765,7 @@ struct HistoryScreen: View {
         guard routineSnapshot?.request != request, !Task.isCancelled else { return }
         let snapshot: RoutineSnapshot
         do {
-            snapshot = RoutineSnapshot(request: request, occurrences: try routineHistory(request.window), failed: false)
+            snapshot = RoutineSnapshot(request: request, occurrences: try routineHistory(request.source), failed: false)
         } catch {
             snapshot = RoutineSnapshot(request: request, occurrences: [], failed: true)
         }
@@ -745,8 +774,8 @@ struct HistoryScreen: View {
 
     private func chooseEarlierRoutineDates() {
         let today = calendar.startOfDay(for: .now)
-        first = calendar.date(byAdding: .day, value: -59, to: today) ?? today
-        last = calendar.date(byAdding: .day, value: -30, to: today) ?? today
+        first = calendar.date(byAdding: .day, value: -60, to: today) ?? today
+        last = calendar.date(byAdding: .day, value: -31, to: today) ?? today
         range = .custom
         panel = .filters
     }
