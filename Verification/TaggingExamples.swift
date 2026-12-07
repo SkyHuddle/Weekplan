@@ -33,6 +33,7 @@ let idea = parser.drafts(from: "An idea for Huddle: let people create private gr
 precondition(idea.first?.kind == .idea && idea.first?.tagNames == ["Huddle"])
 expect("Review the family subscription plan for Huddle.", titles: ["Review the family subscription plan"], tags: [["Huddle"]])
 expect("Call Dad about the Huddle website.", titles: ["Call Dad about the Huddle website"], tags: [[]])
+expect("Review the Huddle homepage.", titles: ["Review the Huddle homepage"], tags: [["Huddle"]])
 expect("For Huddle, review and approve the homepage. Also buy some groceries.",
        titles: ["Review and approve the homepage", "Buy some groceries"], tags: [["Huddle"],[]])
 var filtered = parser
