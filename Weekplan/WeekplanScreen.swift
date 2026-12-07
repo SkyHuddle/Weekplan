@@ -480,8 +480,8 @@ struct WeekplanScreen: View {
         VStack(alignment: .leading, spacing: -5) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text("Weekplan")
-                    .foregroundStyle(.white)
                     .tracking(-0.75)
+                    .foregroundStyle(.white)
                 Text(".")
                     .foregroundStyle(dayPanelAccent)
                     .accessibilityHidden(true)
