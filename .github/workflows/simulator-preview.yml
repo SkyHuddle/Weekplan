@@ -140,6 +140,21 @@ jobs:
           sleep 3
           xcrun simctl io "$simulator" screenshot screenshots/09-history.png
 
+          xcrun simctl terminate "$simulator" "$app" || true
+          xcrun simctl launch "$simulator" "$app" --demo --preview-routines
+          sleep 3
+          xcrun simctl io "$simulator" screenshot screenshots/10-routines-dense.png
+
+          xcrun simctl terminate "$simulator" "$app" || true
+          xcrun simctl launch "$simulator" "$app" --demo --preview-routine-review
+          sleep 3
+          xcrun simctl io "$simulator" screenshot screenshots/11-routine-review.png
+
+          xcrun simctl terminate "$simulator" "$app" || true
+          xcrun simctl launch "$simulator" "$app" --demo --preview-routine-history
+          sleep 3
+          xcrun simctl io "$simulator" screenshot screenshots/12-routine-history.png
+
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4

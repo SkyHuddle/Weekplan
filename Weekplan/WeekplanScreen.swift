@@ -227,7 +227,14 @@ struct WeekplanScreen: View {
             let arguments = ProcessInfo.processInfo.arguments
             if arguments.contains("--preview-ideas") {
                 tab = .ideas
-            } else if arguments.contains("--preview-tag-receipt"), capture == nil {
+            } else if arguments.contains("--preview-routines") || arguments.contains("--preview-routine-history") {
+                do {
+                    try seedRoutinePreview()
+                    showingHistory = arguments.contains("--preview-routine-history")
+                } catch {
+                    saveError = true
+                }
+            } else if (arguments.contains("--preview-tag-receipt") || arguments.contains("--preview-routine-review")), capture == nil {
                 capture = launch(voice: false)
             } else if arguments.contains("--preview-tag-filter"), filter == nil {
                 let store = TagStore(context: context)
@@ -1204,6 +1211,36 @@ struct WeekplanScreen: View {
             startRoutine: startRoutine
         )
     }
+
+    #if DEBUG
+    private func seedRoutinePreview() throws {
+        let day = RoutineDay(today, calendar: calendar)
+        guard try routineStore.summaries(asOf: day).isEmpty else { return }
+        let start = day.adding(days: -1) ?? day
+        let sections: [(RoutineDaypart, [String])] = [
+            (.morning, ["Make the bed", "Brush my teeth", "Morning skincare", "Take the dog out", "Feed the cat", "Make coffee", "Stretch", "Open the blinds"]),
+            (.afternoon, ["Take a walk", "Read", "Fill my water bottle", "Prep lunch", "Tidy desk", "Water the plants", "Review errands"]),
+            (.evening, ["Evening skincare", "Tidy the kitchen", "Brush my teeth", "Set out clothes", "Feed the dog", "Pack lunch", "Journal", "Read", "Review tomorrow"])
+        ]
+        for (part, titles) in sections {
+            for title in titles {
+                let steps = title.contains("skincare") ? [RoutineStep(title: "Cleanse"), RoutineStep(title: "Moisturize")] : []
+                let spec = RoutineSpec(title: title, slots: [RoutineSlot(daypart: part)], steps: steps, startDay: start)
+                _ = try routineStore.stageCreation(spec, key: UUID(), now: today)
+            }
+        }
+        let titles = ["Pick up groceries": "Review the Huddle homepage", "Take kids to the park": "Email the designer",
+                      "Call the dentist": "Send the Bruut brief"]
+        for entry in try context.fetch(FetchDescriptor<Entry>()) {
+            if let title = titles[entry.title] { entry.title = title }
+        }
+        try context.save()
+        for (part, count) in [(RoutineDaypart.morning, 4), (.afternoon, 2), (.evening, 2)] {
+            let rows = try routineStore.occurrences(on: day).filter { $0.slot.daypart == part }
+            for row in rows.prefix(count) { _ = try routineStore.markAllDone(row, now: today) }
+        }
+    }
+    #endif
 
     private func seedDemo() {
         guard demo, !seeded else { return }

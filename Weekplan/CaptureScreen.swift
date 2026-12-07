@@ -757,6 +757,11 @@ struct CaptureScreen: View {
             }
         case .typing:
             #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--preview-routine-review"), drafts.isEmpty && transcript.isEmpty {
+                transcript = "For Huddle, fix signup and email the designer. Save an idea about program sharing for Bruut. Also add a daily reading routine."
+                submit()
+                return
+            }
             if ProcessInfo.processInfo.arguments.contains("--preview-tag-receipt"), drafts.isEmpty && transcript.isEmpty {
                 transcript = "For Huddle, fix signup and email the designer Friday. For family, buy Dad a birthday gift. Also save an idea for Bruut about program sharing."
                 submit()
