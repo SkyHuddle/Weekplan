@@ -6,10 +6,10 @@ Weekplan opens one day at a time. The open day puts tasks first. The other days 
 
 | Role | Treatment |
 | --- | --- |
-| Page | Graphite `#101216` from the system launch screen through Plan, Review, and History. |
+| Page | Black `#000000` from the system launch screen through Plan, Review, and History. Keep contained reading surfaces graphite. |
 | Contained content | Graphite surface `#191D24` for a transcript, an expanded checklist, an inline proposal, or a selected control. |
 | Reading | White titles, neutral white supporting text, and light dividers. Times stay distinct through placement, weight, and tabular figures. Keep conflict explanations and recovery text legible at reading size. |
-| Accent | Pebble and the open day’s deep-blue header carry the blue palette. Use Weekplan cyan `#00B4ED` for the header highlight and keep lettering white. Pair state cues with a recognizable shape, a label, or both. |
+| Accent | Pebble and the open day’s blue frame carry the blue palette. Use Weekplan cyan `#00B4ED` for the selected date’s underline and keep lettering white. Pair state cues with a recognizable shape, a label, or both. |
 | Approval | One solid light action per decision. A batch approval can lead while the draft row actions remain available. If a row is the only way to approve, give its action visible emphasis. |
 | Recording and destruction | Use a red indicator with an explicit recording label, and give destructive actions recognizable red icon or platform treatment. Stop ends a recording. Delete removes a task. |
 | Liquid Glass | Use native glass for navigation, grouped utility controls, and key selections on supported systems. Keep reading rows and their content panels opaque. Use a graphite fallback on older iOS and with Reduce Transparency or Increase Contrast. |
@@ -18,7 +18,7 @@ Weekplan opens one day at a time. The open day puts tasks first. The other days 
 
 Use system type, a shared title and metadata scale, and tabular numbers for clocks and counts. Give task rows, disclosures, and buttons at least 44 points of touch space. At accessibility text sizes, let a secondary control stack below the title if needed. A narrow date rail can scroll horizontally to keep its seven controls usable.
 
-- **Plan.** Give the open day a matte Weekplan-blue header attached to a graphite task surface. Use one completion circle per task and a right-aligned time. The selected date and Today each have their own visible and accessible cue. Keep routines and folded days below the open day’s surface.
+- **Plan.** Place the date controls on one graphite rail close to the open day. The selected date has an underline and Today has its own indicator. Wrap the blue header behind the rounded graphite task surface. Use one completion circle per task and a right-aligned time. Group folded days on one quiet graphite surface, with routines and completed tasks between the open and folded sections when present.
 - **Ideas.** Align titles with the page margin and give descriptive details a quieter line. Keep category and tag filters above the rows.
 - **Earlier time.** A timed one-off task can open a proposal under its own row. Show the exact proposed start and a way to keep the current time. Check known task starts and routine times across the full day. Commit on approval and offer Undo. The proposal concerns a start time within Weekplan.
 - **Routines.** A parent with steps is a disclosure with a progress count. Give steps stable positions and visible checkmarks. In Today’s focus view, a quiet Next cue can help the user find the next unchecked step. Complete individual steps or the whole occurrence explicitly.
