@@ -39,6 +39,7 @@ struct WeekplanScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 32
     @ScaledMetric(relativeTo: .body) private var dateNumberSize: CGFloat = 18
+    @ScaledMetric(relativeTo: .body) private var taskTitleSize: CGFloat = 16
     @Namespace private var dateGlass
     @Namespace private var dockSelection
     @Query(sort: \Entry.created) private var entries: [Entry]
@@ -65,6 +66,13 @@ struct WeekplanScreen: View {
     @State private var saveError = false
     @State private var scrollReset = 0
     private let leadingColumnWidth: CGFloat = 44
+    private let dayPanelCornerRadius: CGFloat = 21
+    private let dayPanelInset: CGFloat = 12
+    private let dayTaskSurface = Color(red: 23 / 255, green: 27 / 255, blue: 34 / 255)
+    private let dayHeaderStart = Color(red: 6 / 255, green: 73 / 255, blue: 109 / 255)
+    private let dayHeaderEnd = Color(red: 8 / 255, green: 108 / 255, blue: 153 / 255)
+    private let dayPanelAccent = Color(red: 0, green: 180 / 255, blue: 237 / 255)
+    private let dayPanelOutline = Color(red: 56 / 255, green: 68 / 255, blue: 82 / 255)
 
     private var calendar: Calendar {
         var result = Calendar(identifier: .gregorian)
@@ -581,36 +589,86 @@ struct WeekplanScreen: View {
     private var weekStack: some View {
         let tasks = self.tasks(on: openDay)
         return VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                pageTitle(openDay.formatted(.dateTime.weekday(.wide)))
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    let date = openDay.formatted(.dateTime.month(.abbreviated).day())
-                    Text(calendar.isDate(openDay, inSameDayAs: today) ? "Today · \(date)" : date)
-                    Spacer(minLength: 0)
-                    Text(tasks.count == 1 ? "1 active task" : "\(tasks.count) active tasks")
-                        .monospacedDigit()
-                }
-                .font(Theme.rowMetadata)
-                .foregroundStyle(Theme.muted)
-            }
-            .padding(.top, 12)
-            .padding(.bottom, 8)
+            openDayPanel(tasks)
+                .padding(.horizontal, 15)
+                .padding(.top, 12)
+                .padding(.bottom, 6)
 
-            ForEach(tasks, id: \.key) { entry in taskRow(entry) }
-            if tasks.isEmpty, let activeTag {
-                Text("No \(activeTag.name) tasks on this day.")
-                    .font(.footnote).foregroundStyle(Theme.muted)
-                    .padding(.vertical, 6)
+            VStack(alignment: .leading, spacing: 0) {
+                RoutineDaySection(store: routineStore, date: openDay, calendar: calendar, filter: activeTag?.key,
+                                  referenceToday: today) {
+                    sheet = .routineFocus(openDay)
+                }
+                completedToday(for: .plan, expanded: $showingCompletedTasks)
+                closedDays
             }
-            addLine("Add a task") { capture = launch(voice: false) }
-            RoutineDaySection(store: routineStore, date: openDay, calendar: calendar, filter: activeTag?.key,
-                              referenceToday: today) {
-                sheet = .routineFocus(openDay)
-            }
-            completedToday(for: .plan, expanded: $showingCompletedTasks)
-            closedDays
+            .padding(.horizontal, 20)
         }
-        .padding(.horizontal, 20)
+    }
+
+    private func openDayPanel(_ tasks: [Entry]) -> some View {
+        let shape = RoundedRectangle(cornerRadius: dayPanelCornerRadius, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
+            openDayHeader(count: tasks.count)
+            Rectangle().fill(dayPanelAccent.opacity(0.65)).frame(height: 1).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(tasks, id: \.key) { entry in
+                    if entry.key != tasks.first?.key { Line().padding(.leading, dayPanelInset) }
+                    taskRow(entry)
+                }
+                if tasks.isEmpty, let activeTag {
+                    Text("No \(activeTag.name) tasks on this day.")
+                        .font(Theme.rowMetadata)
+                        .foregroundStyle(Theme.muted)
+                        .padding(.leading, dayPanelInset)
+                        .padding(.vertical, 6)
+                }
+                addLine("Add a task", iconInset: dayPanelInset) { capture = launch(voice: false) }
+            }
+            .padding(.top, 3)
+            .padding(.bottom, 2)
+            .padding(.trailing, dayPanelInset)
+        }
+        .background(dayTaskSurface, in: shape)
+        .overlay {
+            shape.strokeBorder(contrast == .increased ? .white.opacity(0.55) : dayPanelOutline)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func openDayHeader(count: Int) -> some View {
+        let date = openDay.formatted(.dateTime.month(.abbreviated).day())
+        let showingToday = calendar.isDate(openDay, inSameDayAs: today)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+
+        return VStack(alignment: .leading, spacing: 4) {
+            pageTitle(openDay.formatted(.dateTime.weekday(.wide)))
+            layout {
+                Text(showingToday ? "Today · \(date)" : date)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                Text(count == 1 ? "1 active task" : "\(count) active tasks")
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(Theme.rowMetadata)
+            .foregroundStyle(.white.opacity(contrast == .increased ? 1 : 0.92))
+        }
+        .padding(.horizontal, dayPanelInset + 1)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
+        .background {
+            let shape = UnevenRoundedRectangle(topLeadingRadius: dayPanelCornerRadius, topTrailingRadius: dayPanelCornerRadius)
+            if contrast == .increased {
+                shape.fill(dayHeaderStart)
+            } else {
+                shape.fill(LinearGradient(colors: [dayHeaderStart, dayHeaderEnd], startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+        }
     }
 
     private var closedDays: some View {
@@ -654,7 +712,8 @@ struct WeekplanScreen: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
         return VStack(alignment: .leading, spacing: 0) {
-            SwipeRow(leading: "Done", toggle: { _ = markDone(entry) }, delete: { _ = remove(entry) }) {
+            SwipeRow(leading: "Done", toggle: { _ = markDone(entry) }, delete: { _ = remove(entry) },
+                     rowBackground: dayTaskSurface) {
                 HStack(alignment: .top, spacing: 0) {
                     completionButton(entry)
                     layout {
@@ -774,7 +833,8 @@ struct WeekplanScreen: View {
         Button { _ = markDone(entry) } label: {
             Circle()
                 .strokeBorder(Theme.muted, lineWidth: 1.75)
-                .frame(width: 22, height: 22)
+                .frame(width: 20, height: 20)
+                .padding(.leading, dayPanelInset)
                 .frame(width: leadingColumnWidth, height: 44, alignment: .leading)
                 .contentShape(Rectangle())
         }
@@ -854,7 +914,7 @@ struct WeekplanScreen: View {
     private func taskDetails(_ entry: Entry) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(entry.title)
-                .font(Theme.rowTitle)
+                .font(.system(size: taskTitleSize, weight: .medium))
                 .tracking(-0.2)
                 .foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1092,12 +1152,14 @@ struct WeekplanScreen: View {
         .accessibilityLabel(label)
     }
 
-    private func addLine(_ title: String, iconWidth: CGFloat? = nil, action: @escaping () -> Void) -> some View {
+    private func addLine(_ title: String, iconWidth: CGFloat? = nil, iconInset: CGFloat = 0,
+                         action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 0) {
                 Image(systemName: "plus")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.84))
+                    .padding(.leading, iconInset)
                     .frame(width: iconWidth ?? leadingColumnWidth, alignment: .leading)
                     .accessibilityHidden(true)
                 Text(title)
@@ -1580,6 +1642,7 @@ struct SwipeRow<Content: View>: View {
     var trailing: String = "Delete"
     var trailingColor = Color(red: 0.69, green: 0.12, blue: 0.12)
     var trailingForeground: Color = .white
+    var rowBackground = Theme.background
     @ViewBuilder var content: Content
     @GestureState private var offset: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1597,7 +1660,7 @@ struct SwipeRow<Content: View>: View {
                     .accessibilityHidden(true)
             }
             content
-                .background(Theme.background)
+                .background(rowBackground)
                 .offset(x: offset)
         }
         .clipped()
