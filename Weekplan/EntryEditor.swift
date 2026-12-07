@@ -6,6 +6,10 @@ struct EntryEditor: View {
     let plans: [Entry]
     let calendar: Calendar
     let planIdea: (() -> Void)?
+    let links: [Entry]
+    let openLinked: ((Entry) -> Void)?
+    let lifecycleAction: (() -> Bool)?
+    let archiveIdea: (() -> Bool)?
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
@@ -18,15 +22,22 @@ struct EntryEditor: View {
     @State private var day: Date
     @State private var hasTime: Bool
     @State private var time: Date
+    @State private var repeatRule: TaskRepeatRule?
     @State private var hasDeadline: Bool
     @State private var deadline: Date
     @State private var saveError = false
 
-    init(entry: Entry, plans: [Entry], calendar: Calendar, planIdea: (() -> Void)?) {
+    init(entry: Entry, plans: [Entry], calendar: Calendar, planIdea: (() -> Void)?,
+         links: [Entry] = [], openLinked: ((Entry) -> Void)? = nil,
+         lifecycleAction: (() -> Bool)? = nil, archiveIdea: (() -> Bool)? = nil) {
         self.entry = entry
         self.plans = plans
         self.calendar = calendar
         self.planIdea = planIdea
+        self.links = links
+        self.openLinked = openLinked
+        self.lifecycleAction = lifecycleAction
+        self.archiveIdea = archiveIdea
         let initialDay = entry.plannedDay ?? .now
         _title = State(initialValue: entry.title)
         _note = State(initialValue: entry.note)
@@ -35,6 +46,7 @@ struct EntryEditor: View {
         _day = State(initialValue: initialDay)
         _hasTime = State(initialValue: entry.minutes != nil)
         _time = State(initialValue: clockDate(entry.minutes ?? 540, on: initialDay, calendar: calendar))
+        _repeatRule = State(initialValue: entry.repeatRule.flatMap(TaskRepeatRule.init(rawValue:)))
         _hasDeadline = State(initialValue: entry.deadline != nil)
         _deadline = State(initialValue: entry.deadline ?? .now)
     }
@@ -42,6 +54,15 @@ struct EntryEditor: View {
     private var minutes: Int {
         calendar.component(.hour, from: time) * 60 + calendar.component(.minute, from: time)
     }
+
+    private var lifecycle: EntryLifecycle { EntryLifecycle(entry) }
+
+    private var lifecycleTitle: String {
+        if lifecycle.archivedAt != nil { return "Restore" }
+        return lifecycle.isComplete ? "Reopen" : "Mark done"
+    }
+
+    private var hasTitle: Bool { !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         NavigationStack {
@@ -66,11 +87,10 @@ struct EntryEditor: View {
                         }
                         TextField("Note", text: $note, axis: .vertical)
                     }
-                    if let planIdea {
-                        Button("Plan this idea") { if save() { planIdea() } }
-                            .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
                 } else {
+                    Section {
+                        TextField("Note", text: $note, axis: .vertical)
+                    }
                     Section {
                         Toggle("Planned day", isOn: $hasDay)
                         if hasDay {
@@ -93,9 +113,55 @@ struct EntryEditor: View {
                             }
                         }
                     }
+                    if hasDay {
+                        Section {
+                            Picker("Repeat", selection: $repeatRule) {
+                                Text("Never").tag(nil as TaskRepeatRule?)
+                                ForEach(TaskRepeatRule.allCases) { rule in
+                                    Text(rule.title).tag(Optional(rule))
+                                }
+                            }
+                        } footer: {
+                            if repeatRule != nil {
+                                Text(entry.nextOccurrenceKey == nil
+                                     ? "The next occurrence starts from this planned day when you mark the task done."
+                                     : "This task has already created its next occurrence.")
+                            }
+                        }
+                    }
                     Section {
                         Toggle("Deadline", isOn: $hasDeadline)
                         if hasDeadline { DatePicker("Deadline", selection: $deadline) }
+                    }
+                }
+                if let openLinked, !links.isEmpty {
+                    Section(entry.kind == .plan ? "Source idea" : "Linked tasks") {
+                        ForEach(links, id: \.key) { linked in
+                            Button { openLinked(linked) } label: {
+                                Label(linked.title, systemImage: "link")
+                                    .foregroundStyle(Theme.time)
+                            }
+                        }
+                    }
+                }
+                if lifecycleAction != nil || archiveIdea != nil || planIdea != nil {
+                    Section {
+                        if let lifecycleAction {
+                            Button(lifecycleTitle) {
+                                if save(), lifecycleAction() { dismiss() }
+                            }
+                            .disabled(!hasTitle)
+                        }
+                        if let planIdea {
+                            Button("Make a task") { if save() { planIdea() } }
+                                .disabled(!hasTitle)
+                        }
+                        if let archiveIdea {
+                            Button("Archive") {
+                                if save(), archiveIdea() { dismiss() }
+                            }
+                            .disabled(!hasTitle)
+                        }
                     }
                 }
             }
@@ -107,7 +173,7 @@ struct EntryEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { if save() { dismiss() } }
-                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(!hasTitle)
                 }
             }
             .onAppear { tagNames = TagIndex(tags: tags).direct(entry).map(\.name) }
@@ -138,13 +204,17 @@ struct EntryEditor: View {
 
     private func save() -> Bool {
         entry.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        entry.note = note
         if entry.kind == .plan {
             entry.plannedDay = hasDay ? calendar.startOfDay(for: day) : nil
             entry.minutes = hasDay && hasTime ? minutes : nil
             entry.deadline = hasDeadline ? deadline : nil
+            entry.repeatRule = hasDay ? repeatRule?.rawValue : nil
+            if entry.repeatRule != nil, entry.seriesKey == nil {
+                entry.seriesKey = UUID()
+            }
         } else {
             entry.categoryName = category.rawValue
-            entry.note = note
         }
         do {
             let revisedTags = try TagStore(context: context).resolve(tagNames).map(\.key)

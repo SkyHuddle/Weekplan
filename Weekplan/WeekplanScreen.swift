@@ -1,3 +1,4 @@
+import Combine
 import SwiftData
 import SwiftUI
 
@@ -5,15 +6,17 @@ struct WeekplanScreen: View {
     private enum Tab { case plan, ideas }
 
     private enum Sheet: Identifiable {
-        case edit(Entry), search, inbox, settings, tags
+        case edit(Entry), search, inbox, history, settings, tags, reviewQueue
 
         var id: String {
             switch self {
             case .edit(let entry): return entry.key.uuidString
             case .search: return "search"
             case .inbox: return "inbox"
+            case .history: return "history"
             case .settings: return "settings"
             case .tags: return "tags"
+            case .reviewQueue: return "review-queue"
             }
         }
     }
@@ -22,11 +25,13 @@ struct WeekplanScreen: View {
     @Environment(\.modelContext) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 32
     @ScaledMetric(relativeTo: .body) private var dateNumberSize: CGFloat = 18
     @Namespace private var dateGlass
     @Query(sort: \Entry.created) private var entries: [Entry]
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
+    @Query(sort: \ReviewSession.changedAt, order: .reverse) private var sessions: [ReviewSession]
     @AppStorage("weekStartsOn") private var firstWeekday = 2
     @State private var tab: Tab = .plan
     @State private var filter: UUID?
@@ -35,7 +40,11 @@ struct WeekplanScreen: View {
     @State private var sheet: Sheet?
     @State private var capture: CaptureLaunch?
     @State private var pendingCapture: CaptureLaunch?
-    @State private var deleted: Entry?
+    @State private var feedback: EntryFeedback?
+    @State private var completionPulse = 0
+    @State private var completionDay = Date.now
+    @State private var showingCompletedTasks = false
+    @State private var showingCompletedIdeas = false
     @State private var seeded = false
     @State private var saveError = false
     @State private var scrollReset = 0
@@ -57,11 +66,12 @@ struct WeekplanScreen: View {
     private var week: PlanningWeek { PlanningWeek(calendar: calendar, selected: openDay) }
     private var index: TagIndex { TagIndex(tags: tags) }
     private var activeTag: WeekTag? { filter.flatMap(index.tag) }
-    private var plans: [Entry] { entries.filter { $0.kind == .plan } }
+    private var activeEntries: [Entry] { entries.filter { EntryLifecycle($0).isActive } }
+    private var plans: [Entry] { activeEntries.filter { $0.kind == .plan } }
     private var filteredPlans: [Entry] { plans.filter { index.matches($0.tagKeys, filter: activeTag?.key) } }
     private var inbox: [Entry] { filteredPlans.filter { $0.plannedDay == nil } }
     private var ideas: [Entry] {
-        entries.filter {
+        activeEntries.filter {
             $0.kind == .idea && (category == nil || $0.category == category) &&
                 index.matches($0.tagKeys, filter: activeTag?.key)
         }
@@ -72,6 +82,7 @@ struct WeekplanScreen: View {
             header
             if !tags.isEmpty { tagFilters }
             if tab == .plan { dateStrip }
+            if !waitingReviews.isEmpty { waitingReviewButton }
             ScrollViewReader { proxy in
                 ScrollView {
                     Color.clear.frame(height: 0).id("top")
@@ -80,7 +91,9 @@ struct WeekplanScreen: View {
                 .scrollIndicators(.hidden)
                 .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
             }
-            if deleted != nil { undoBar }
+            if let feedback {
+                EntryFeedbackBar(feedback: feedback, undo: undoLastAction, dismiss: { self.feedback = nil })
+            }
             bottomBar
         }
         .background(Theme.background.ignoresSafeArea())
@@ -93,17 +106,41 @@ struct WeekplanScreen: View {
         }) { destination in
             switch destination {
             case .edit(let entry):
-                EntryEditor(entry: entry, plans: plans, calendar: calendar) {
-                    pendingCapture = launch(voice: false, source: entry)
-                    sheet = nil
-                }
+                entryEditor(entry)
             case .search:
                 EntryDirectory(title: activeTag.map { "Search · \($0.name)" } ?? "Search", entries: filteredPlans, searchable: true, select: openEntry)
             case .inbox:
                 EntryDirectory(title: activeTag.map { "Unscheduled · \($0.name)" } ?? "Inbox",
                                entries: inbox, searchable: false, select: openEntry)
+            case .history:
+                HistoryScreen(entries: entries, tags: tags, calendar: calendar, initialTag: activeTag?.key,
+                              open: openEntry, restore: { _ = reopen($0) }, feedback: $feedback, undo: undoLastAction)
             case .tags:
                 TagManager(select: selectTag)
+            case .reviewQueue:
+                NavigationStack {
+                    List(waitingReviews, id: \.key) { session in
+                        Button {
+                            pendingCapture = launch(voice: false, resuming: session)
+                            sheet = nil
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("\(session.review?.waitingCount ?? 0) waiting for review")
+                                    .font(.headline)
+                                if let source = session.review?.source, !source.isEmpty {
+                                    Text(source).font(.footnote).foregroundStyle(Theme.muted).lineLimit(2)
+                                }
+                                Text(session.changedAt, format: .dateTime.month().day().hour().minute())
+                                    .font(.caption).foregroundStyle(Theme.muted)
+                            }
+                        }
+                    }
+                    .scrollContentBackground(.hidden)
+                    .background(Theme.background)
+                    .navigationTitle("Capture drafts")
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { sheet = nil } } }
+                }
+                .tint(Theme.time)
             case .settings:
                 NavigationStack {
                     Form {
@@ -114,6 +151,7 @@ struct WeekplanScreen: View {
                         }
                         .disabled(demo)
                         Button("Tags") { sheet = .tags }
+                        Button("History") { sheet = .history }
                     }
                     .scrollContentBackground(.hidden)
                     .background(Theme.background)
@@ -143,7 +181,46 @@ struct WeekplanScreen: View {
         .alert("Couldn’t save the change", isPresented: $saveError) {
             Button("OK", role: .cancel) {}
         }
+        .sensoryFeedback(.selection, trigger: completionPulse)
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            completionDay = .now
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { completionDay = .now }
+        }
         .task { seedDemo() }
+    }
+
+    private func entryEditor(_ entry: Entry) -> some View {
+        let lifecycle = EntryLifecycle(entry)
+        let activeIdea = lifecycle.isActive && entry.kind == .idea
+        return EntryEditor(entry: entry, plans: plans, calendar: calendar,
+                           planIdea: activeIdea ? { makeTask(from: entry) } : nil,
+                           links: linkedEntries(for: entry, in: entries), openLinked: openEntry,
+                           lifecycleAction: lifecycle.isActive ? { markDone(entry) } : { reopen(entry) },
+                           archiveIdea: activeIdea ? { archive(entry) } : nil)
+    }
+
+    private var waitingReviews: [ReviewSession] {
+        sessions.filter { ($0.review?.waitingCount ?? 0) > 0 }
+    }
+
+    private var waitingReviewButton: some View {
+        let total = waitingReviews.reduce(0) { $0 + ($1.review?.waitingCount ?? 0) }
+        return Button {
+            if waitingReviews.count == 1, let session = waitingReviews.first {
+                capture = launch(voice: false, resuming: session)
+            } else {
+                sheet = .reviewQueue
+            }
+        } label: {
+            Label("\(total) waiting for review", systemImage: "tray")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.time)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 20)
+                .contentShape(Rectangle())
+        }
     }
 
     private var tagFilters: some View {
@@ -242,7 +319,7 @@ struct WeekplanScreen: View {
     }
 
     private var weekActions: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
             if !calendar.isDate(openDay, inSameDayAs: today) {
                 Button { select(today) } label: {
                     Text("Today")
@@ -259,6 +336,17 @@ struct WeekplanScreen: View {
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
+            historyButton
+        }
+    }
+
+    private var historyButton: some View {
+        Button { sheet = .history } label: {
+            Text("History")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Theme.muted)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
     }
 
@@ -330,16 +418,14 @@ struct WeekplanScreen: View {
 
     private var weekStack: some View {
         let tasks = self.tasks(on: openDay)
-        let done = tasks.filter(\.completed).count
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 pageTitle(openDay.formatted(.dateTime.weekday(.wide)))
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(openDay, format: .dateTime.month(.abbreviated).day())
                     Spacer(minLength: 0)
-                    Text("\(done) of \(tasks.count)")
+                    Text(tasks.count == 1 ? "1 active task" : "\(tasks.count) active tasks")
                         .monospacedDigit()
-                        .accessibilityLabel("\(done) of \(tasks.count) tasks completed")
                 }
                 .font(.footnote)
                 .foregroundStyle(Theme.muted)
@@ -353,16 +439,17 @@ struct WeekplanScreen: View {
                     .font(.footnote).foregroundStyle(Theme.muted)
                     .padding(.vertical, 6)
             }
-            addLine("Add a task") { capture = launch(voice: false, day: openDay) }
-            if !demo, calendar.isDate(openDay, inSameDayAs: today), tasks.contains(where: { !$0.completed }) {
+            addLine("Add a task") { capture = launch(voice: false) }
+            if !demo, calendar.isDate(openDay, inSameDayAs: today), !tasks.isEmpty {
                 Button(activeTag == nil ? "Move unfinished tasks to tomorrow" : "Move visible unfinished tasks to tomorrow") {
                     guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) else { return }
-                    for entry in tasks where !entry.completed { entry.plannedDay = tomorrow }
+                    for entry in tasks { entry.plannedDay = tomorrow }
                     if commit() { select(tomorrow) }
                 }
                 .font(.footnote).foregroundStyle(Theme.muted)
                 .frame(minHeight: 44)
             }
+            completedToday(for: .plan, expanded: $showingCompletedTasks)
             closedDays
         }
         .padding(.horizontal, 20)
@@ -405,31 +492,89 @@ struct WeekplanScreen: View {
     }
 
     private func taskRow(_ entry: Entry) -> some View {
-        let action = entry.completed ? "Mark incomplete" : "Done"
-        return SwipeRow(leading: action, toggle: { toggle(entry) }, delete: { remove(entry) }) {
+        SwipeRow(leading: "Done", toggle: { _ = markDone(entry) }, delete: { remove(entry) }) {
             HStack(spacing: 0) {
-                Button { toggle(entry) } label: {
-                    ZStack {
-                        if entry.completed {
-                            Circle().fill(Theme.blue)
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(Theme.ink)
-                        } else {
-                            Circle().strokeBorder(.white.opacity(0.62), lineWidth: 1.75)
-                        }
-                    }
-                    .frame(width: 22, height: 22)
-                    .frame(width: 44, height: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel(entry.completed ? "Mark \(entry.title) incomplete" : "Complete \(entry.title)")
+                completionButton(entry)
                 Button { sheet = .edit(entry) } label: {
                     taskDetails(entry)
                 }
                 .accessibilityHint("Edit task")
                 .accessibilityAction(named: Text("Delete")) { remove(entry) }
             }
+        }
+    }
+
+    private func completionButton(_ entry: Entry) -> some View {
+        Button { _ = markDone(entry) } label: {
+            Circle()
+                .strokeBorder(Theme.muted, lineWidth: 1.75)
+                .frame(width: 22, height: 22)
+                .frame(width: 44, height: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Mark \(entry.title) done")
+    }
+
+    @ViewBuilder
+    private func completedToday(for kind: EntryKind, expanded: Binding<Bool>) -> some View {
+        let completed = entries.filter { entry in
+            entry.kind == kind && entry.archivedAt == nil &&
+                index.matches(entry.tagKeys, filter: activeTag?.key) &&
+                (kind == .plan || category == nil || category == entry.category) &&
+                entry.completedAt.map { calendar.isDate($0, inSameDayAs: completionDay) } == true
+        }
+        .sorted { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
+        if !completed.isEmpty {
+            Line()
+            DisclosureGroup(isExpanded: expanded) {
+                ForEach(completed, id: \.key) { entry in
+                    completedRow(entry)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle")
+                        .foregroundStyle(Theme.time)
+                        .accessibilityHidden(true)
+                    Text("Completed today")
+                    Spacer(minLength: 4)
+                    Text(completed.count, format: .number)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.muted)
+                }
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .tint(Theme.time)
+        }
+    }
+
+    private func completedRow(_ entry: Entry) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        return layout {
+            Button { openEntry(entry) } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.title).foregroundStyle(.white)
+                    if let date = entry.completedAt {
+                        Text(date, format: .dateTime.hour().minute())
+                            .font(.footnote)
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .accessibilityHint("Open details")
+            Button { _ = reopen(entry) } label: {
+                Text("Reopen")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.time)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Reopen \(entry.title)")
         }
     }
 
@@ -442,13 +587,17 @@ struct WeekplanScreen: View {
                 Text(entry.title)
                     .font(.body)
                     .tracking(-0.2)
-                    .foregroundStyle(entry.completed ? Theme.muted : .white)
-                    .strikethrough(entry.completed)
+                    .foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
                 let direct = index.direct(entry)
                 if let first = direct.first {
                     TagChip(title: direct.count > 1 ? "\(first.name) +\(direct.count - 1)" : first.name)
                         .accessibilityLabel(direct.map(\.name).joined(separator: ", "))
+                }
+                if let rule = entry.repeatRule.flatMap(TaskRepeatRule.init(rawValue:)) {
+                    Label(rule.title, systemImage: "repeat")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
                 }
             }
             if let minutes = entry.minutes {
@@ -497,7 +646,11 @@ struct WeekplanScreen: View {
         let ideas = self.ideas
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                pageTitle("Ideas")
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    pageTitle("Ideas")
+                    Spacer(minLength: 0)
+                    historyButton
+                }
                 Text(ideas.count == 1 ? "1 idea · No reminders" : "\(ideas.count) ideas · No reminders")
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
@@ -520,47 +673,74 @@ struct WeekplanScreen: View {
                     Line()
                 }
                 addLine("Add an idea") { capture = launch(voice: false, kind: .idea) }
+                completedToday(for: .idea, expanded: $showingCompletedIdeas)
             }
             .padding(.horizontal, 20)
         }
     }
 
     private func ideaRow(_ entry: Entry) -> some View {
+        let hasLinkedTask = !linkedEntries(for: entry, in: entries).isEmpty
+        return SwipeRow(leading: "Done", toggle: { _ = markDone(entry) }, delete: { _ = archive(entry) },
+                        trailing: "Archive", trailingColor: Theme.surface, trailingForeground: .white) {
+            HStack(spacing: 0) {
+                completionButton(entry)
+                ideaDetails(entry, hasLinkedTask: hasLinkedTask)
+                Menu {
+                    Button("Make a task", systemImage: "plus.circle") { makeTask(from: entry) }
+                    Button("Archive", systemImage: "archivebox") { _ = archive(entry) }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 44, height: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Actions for \(entry.title)")
+            }
+        }
+    }
+
+    private func ideaDetails(_ entry: Entry, hasLinkedTask: Bool) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
-        return SwipeRow(leading: nil, toggle: nil, delete: { remove(entry) }) {
-            Button { sheet = .edit(entry) } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    layout {
-                        Text(entry.title).font(.body.weight(.semibold))
-                        if category == nil {
-                            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                            Text(entry.category.rawValue)
-                                .font(.caption)
-                                .foregroundStyle(Theme.muted)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
-                    if !entry.note.isEmpty {
-                        Text(entry.note)
-                            .font(.footnote)
+        return Button { sheet = .edit(entry) } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                layout {
+                    Text(entry.title).font(.body.weight(.semibold))
+                    if category == nil {
+                        if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                        Text(entry.category.rawValue)
+                            .font(.caption)
                             .foregroundStyle(Theme.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    let direct = index.direct(entry)
-                    if let first = direct.first {
-                        TagChip(title: direct.count > 1 ? "\(first.name) +\(direct.count - 1)" : first.name)
-                            .accessibilityLabel(direct.map(\.name).joined(separator: ", "))
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
-                .padding(.vertical, 13)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+                if !entry.note.isEmpty {
+                    Text(entry.note)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                let direct = index.direct(entry)
+                if let first = direct.first {
+                    TagChip(title: direct.count > 1 ? "\(first.name) +\(direct.count - 1)" : first.name)
+                        .accessibilityLabel(direct.map(\.name).joined(separator: ", "))
+                }
+                if hasLinkedTask {
+                    Label("Planned", systemImage: "link")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.time)
+                }
             }
-            .accessibilityHint("Edit idea")
-            .accessibilityAction(named: Text("Delete")) { remove(entry) }
+            .padding(.vertical, 13)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
+        .accessibilityHint("Edit idea")
+        .accessibilityAction(named: Text("Make a task")) { makeTask(from: entry) }
+        .accessibilityAction(named: Text("Archive")) { _ = archive(entry) }
     }
 
     private func pageTitle(_ title: String) -> some View {
@@ -577,7 +757,7 @@ struct WeekplanScreen: View {
             HStack(spacing: 12) {
                 tabButton(.plan, title: "Plan", icon: "calendar")
                 Button {
-                    capture = launch(voice: true)
+                    capture = launch(voice: false)
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 22, weight: .semibold))
@@ -586,7 +766,7 @@ struct WeekplanScreen: View {
                         .contentShape(Circle())
                         .weekplanGlass(in: Circle(), tint: Theme.blue, fallback: Theme.blue)
                 }
-                .accessibilityLabel("Add a plan or an idea")
+                .accessibilityLabel("What’s on your mind?")
                 tabButton(.ideas, title: "Ideas", icon: "lightbulb")
             }
         }
@@ -595,23 +775,6 @@ struct WeekplanScreen: View {
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity)
         .background(Theme.background)
-    }
-
-    private var undoBar: some View {
-        HStack {
-            Text("Deleted").foregroundStyle(Theme.muted)
-            Spacer()
-            Button("Undo") {
-                guard let deleted else { return }
-                context.insert(deleted)
-                if commit() { self.deleted = nil }
-            }
-            .foregroundStyle(Theme.blue)
-            .frame(minWidth: 44, minHeight: 44)
-            icon("xmark", label: "Dismiss undo") { deleted = nil }
-        }
-        .font(.subheadline)
-        .padding(.leading, 20)
     }
 
     private func tabButton(_ target: Tab, title: String, icon: String) -> some View {
@@ -688,9 +851,85 @@ struct WeekplanScreen: View {
         sheet = .edit(entry)
     }
 
-    private func toggle(_ entry: Entry) {
-        entry.completed.toggle()
-        _ = commit()
+    private func makeTask(from idea: Entry) {
+        let next = launch(voice: false, source: idea)
+        if sheet != nil {
+            pendingCapture = next
+            sheet = nil
+        } else {
+            capture = next
+        }
+    }
+
+    private func markDone(_ entry: Entry) -> Bool {
+        guard EntryLifecycle(entry).isActive else { return false }
+        let now = Date.now
+        let changed = changeLifecycle(entry, to: EntryLifecycle(completed: true, completedAt: now),
+                                      message: entry.kind == .plan ? "Task completed" : "Idea marked done") {
+            insertNextOccurrence(after: entry)
+        }
+        if changed {
+            completionDay = now
+            completionPulse += 1
+        }
+        return changed
+    }
+
+    private func archive(_ entry: Entry) -> Bool {
+        guard entry.kind == .idea, EntryLifecycle(entry).isActive else { return false }
+        return changeLifecycle(entry, to: EntryLifecycle(archivedAt: .now), message: "Idea archived")
+    }
+
+    private func reopen(_ entry: Entry) -> Bool {
+        let lifecycle = EntryLifecycle(entry)
+        guard !lifecycle.isActive else { return false }
+        if lifecycle.archivedAt != nil {
+            var restored = lifecycle
+            restored.archivedAt = nil
+            return changeLifecycle(entry, to: restored, message: entry.kind == .idea ? "Idea restored" : "Task restored")
+        }
+        return changeLifecycle(entry, to: EntryLifecycle(),
+                               message: entry.kind == .plan ? "Task reopened" : "Idea reopened")
+    }
+
+    private func changeLifecycle(_ entry: Entry, to next: EntryLifecycle, message: String,
+                                 alongside: () -> Void = {}) -> Bool {
+        let before = EntryLifecycle(entry)
+        guard before != next else { return false }
+        return withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            next.apply(to: entry)
+            alongside()
+            guard commit() else { return false }
+            feedback = .lifecycle(key: entry.key, before: before, after: next, message: message)
+            return true
+        }
+    }
+
+    private func insertNextOccurrence(after entry: Entry) {
+        if let next = TaskRepeatRule.successor(after: entry, calendar: calendar) {
+            context.insert(next)
+        }
+    }
+
+    private func undoLastAction() {
+        guard let feedback else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            switch feedback {
+            case .deleted(let entry):
+                guard !entries.contains(where: { $0.key == entry.key }) else {
+                    self.feedback = nil
+                    return
+                }
+                context.insert(entry)
+            case .lifecycle(let key, let before, let after, _):
+                guard let entry = entries.first(where: { $0.key == key }), EntryLifecycle(entry) == after else {
+                    self.feedback = nil
+                    return
+                }
+                before.apply(to: entry)
+            }
+            if commit() { self.feedback = nil }
+        }
     }
 
     private func remove(_ entry: Entry) {
@@ -699,11 +938,16 @@ struct WeekplanScreen: View {
         copy.key = entry.key
         copy.deadline = entry.deadline
         copy.completed = entry.completed
+        copy.completedAt = entry.completedAt
+        copy.archivedAt = entry.archivedAt
         copy.created = entry.created
         copy.tagKeys = entry.tagKeys
         copy.tagEdits = entry.tagEdits
+        copy.repeatRule = entry.repeatRule
+        copy.seriesKey = entry.seriesKey
+        copy.nextOccurrenceKey = entry.nextOccurrenceKey
         context.delete(entry)
-        if commit() { deleted = copy }
+        if commit() { feedback = .deleted(copy) }
     }
 
     private func commit() -> Bool {
@@ -717,16 +961,18 @@ struct WeekplanScreen: View {
         }
     }
 
-    private func launch(voice: Bool, day: Date? = nil, kind: EntryKind = .plan, source: Entry? = nil) -> CaptureLaunch {
+    private func launch(voice: Bool, kind: EntryKind = .plan, source: Entry? = nil,
+                        resuming: ReviewSession? = nil) -> CaptureLaunch {
         let defaultTags = source.map { index.direct($0).map(\.name) } ?? [activeTag?.name].compactMap { $0 }
         let names = tags.flatMap { [$0.name] + $0.aliases }
         return CaptureLaunch(
-            parser: CaptureParser(calendar: calendar, today: today, week: week, defaultDay: day,
+            parser: CaptureParser(calendar: calendar, today: today, week: week, defaultDay: nil,
                                   defaultKind: kind, category: category ?? .projects,
                                   defaultTags: defaultTags, knownTags: names),
             mode: voice ? (demo ? .demo : .voice) : .type,
             sourceTitle: source?.title,
-            sourceIdea: source?.key
+            sourceIdea: source?.key,
+            resuming: resuming
         )
     }
 
@@ -759,6 +1005,9 @@ struct SwipeRow<Content: View>: View {
     let leading: String?
     let toggle: (() -> Void)?
     let delete: () -> Void
+    var trailing: String = "Delete"
+    var trailingColor: Color = Theme.red
+    var trailingForeground: Color = .black
     @ViewBuilder var content: Content
     @GestureState private var offset: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -766,13 +1015,13 @@ struct SwipeRow<Content: View>: View {
     var body: some View {
         ZStack(alignment: offset >= 0 ? .leading : .trailing) {
             if offset != 0 {
-                Text(offset > 0 ? leading ?? "" : "Delete")
+                Text(offset > 0 ? leading ?? "" : trailing)
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(offset > 0 ? Theme.ink : .black)
+                    .foregroundStyle(offset > 0 ? Theme.ink : trailingForeground)
                     .padding(.horizontal, 8)
                     .frame(width: max(96, abs(offset)))
                     .frame(maxHeight: .infinity)
-                    .background(offset > 0 ? Theme.blue : Theme.red)
+                    .background(offset > 0 ? Theme.blue : trailingColor)
                     .accessibilityHidden(true)
             }
             content

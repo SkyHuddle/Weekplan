@@ -12,6 +12,11 @@ final class Entry {
     var minutes: Int?
     var deadline: Date?
     var completed: Bool
+    var completedAt: Date?
+    var archivedAt: Date?
+    var repeatRule: String?
+    var seriesKey: UUID?
+    var nextOccurrenceKey: UUID?
     var created: Date
     var sourceIdea: UUID?
     var tagKeys: [UUID] = []
@@ -51,7 +56,7 @@ struct WeekplanApp: App {
             WeekplanScreen(demo: demo)
                 .preferredColorScheme(.dark)
         }
-        .modelContainer(for: [Entry.self, WeekTag.self, CaptureBatch.self], inMemory: demo)
+        .modelContainer(for: [Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self], inMemory: demo)
     }
 }
 
