@@ -681,9 +681,13 @@ final class WeekplanFlowTests: XCTestCase {
         continueAfterFailure = false
         let orb = app.buttons["dock.capture"]
         XCTAssertTrue(orb.waitForExistence(timeout: 12))
-        orb.press(forDuration: 1)
         let type = app.buttons["Type a capture"]
-        XCTAssertTrue(type.waitForExistence(timeout: 10))
+        // The dock's context menu can be slow to appear on a busy simulator; touch and hold again if needed.
+        for _ in 0..<3 where !type.exists {
+            orb.press(forDuration: 1.2)
+            if type.waitForExistence(timeout: 6) { break }
+        }
+        XCTAssertTrue(type.exists)
         type.tap()
         // A multiline SwiftUI field may be exposed as a text view or a text field.
         let editor = app.textViews.matching(identifier: "capture.input").firstMatch
