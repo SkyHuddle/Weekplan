@@ -10,6 +10,18 @@ enum PebbleCharacter {
     static let displayName = "Slate"
     static let tile = Color(red: 8 / 255, green: 95 / 255, blue: 246 / 255)
     static let edgeLight = Color(red: 169 / 255, green: 204 / 255, blue: 1)
+
+    // The V8f finish, shared with the app icon.
+    static let volume: [Gradient.Stop] = [
+        .init(color: Color(red: 63 / 255, green: 136 / 255, blue: 1), location: 0),
+        .init(color: Color(red: 24 / 255, green: 104 / 255, blue: 249 / 255), location: 0.36),
+        .init(color: Color(red: 8 / 255, green: 95 / 255, blue: 246 / 255), location: 0.6),
+        .init(color: Color(red: 3 / 255, green: 56 / 255, blue: 166 / 255), location: 1)
+    ]
+    static let bounce = Color(red: 94 / 255, green: 155 / 255, blue: 1)
+    static let cutLip = Color(red: 156 / 255, green: 194 / 255, blue: 1)
+    static let eyeLow = Color(red: 211 / 255, green: 226 / 255, blue: 1)
+    static let eyeShadow = Color(red: 0, green: 18 / 255, blue: 55 / 255)
 }
 
 enum PebbleMood: Equatable {
@@ -201,14 +213,39 @@ struct PebbleCharacterView: View {
         let sy = pose.scaleY * 1.03
         let sx = pose.scaleX
         let eyesOnly = size < 28
+        // The V8f finish (light from the upper left, a bounce along the bottom, shaded eyes, a lit lip under the cut).
+        // Below 28 pt the body stays flat.
+        let finished = !eyesOnly
         let tile = PebbleTileShape(exponent: pose.exponent)
         let lineScale: CGFloat = eyesOnly ? 1.1 : 1
         let minimumLine = size < 44 ? 1.5 / unit : 0
-        let face = ZStack {
+        let eyeLine = max(pose.eyeWidth * unit * lineScale, minimumLine)
+        // Eyes fall from white to a cool tone low down. Their centre sits about 11 units above the frame's middle.
+        let eyeFill = LinearGradient(stops: [.init(color: .white, location: 0), .init(color: .white, location: 0.5),
+                                             .init(color: PebbleCharacter.eyeLow, location: 1)],
+                                     startPoint: UnitPoint(x: 0.5, y: 0.29), endPoint: UnitPoint(x: 0.5, y: 0.5))
+        let eyes = ZStack {
             PebbleMarkShape(stroke: pose.leftEye)
-                .stroke(.white, style: StrokeStyle(lineWidth: max(pose.eyeWidth * unit * lineScale, minimumLine), lineCap: .round, lineJoin: .round))
+                .stroke(finished ? AnyShapeStyle(eyeFill) : AnyShapeStyle(Color.white),
+                        style: StrokeStyle(lineWidth: eyeLine, lineCap: .round, lineJoin: .round))
             PebbleMarkShape(stroke: pose.rightEye)
-                .stroke(.white, style: StrokeStyle(lineWidth: max(pose.eyeWidth * unit * lineScale, minimumLine), lineCap: .round, lineJoin: .round))
+                .stroke(finished ? AnyShapeStyle(eyeFill) : AnyShapeStyle(Color.white),
+                        style: StrokeStyle(lineWidth: eyeLine, lineCap: .round, lineJoin: .round))
+        }
+        let face = ZStack {
+            if finished {
+                // A soft shadow under the eyes.
+                ZStack {
+                    PebbleMarkShape(stroke: pose.leftEye)
+                        .stroke(PebbleCharacter.eyeShadow, style: StrokeStyle(lineWidth: eyeLine, lineCap: .round))
+                    PebbleMarkShape(stroke: pose.rightEye)
+                        .stroke(PebbleCharacter.eyeShadow, style: StrokeStyle(lineWidth: eyeLine, lineCap: .round))
+                }
+                .offset(x: 0.5 * unit, y: 1.6 * unit)
+                .blur(radius: unit)
+                .opacity(0.18)
+            }
+            eyes
             if size >= 44 {
                 PebbleMarkShape(stroke: pose.leftBrow)
                     .stroke(.white, style: StrokeStyle(lineWidth: 3.3 * unit, lineCap: .round))
@@ -219,16 +256,37 @@ struct PebbleCharacterView: View {
             }
         }
         .modifier(PebbleBlink(active: blinks))
+        let bodyFill = RadialGradient(stops: PebbleCharacter.volume, center: UnitPoint(x: 0.263, y: 0.209),
+                                  startRadius: 0, endRadius: 99.5 * unit)
         return ZStack {
-            tile.fill(PebbleCharacter.tile)
-                .overlay {
-                    // A faint light along the top edge, inside the tile.
-                    tile.stroke(PebbleCharacter.edgeLight.opacity(0.5), lineWidth: 2 * unit)
-                        .offset(y: 6 * unit)
-                        .blur(radius: 3.5 * unit)
+            Group {
+                if finished { tile.fill(bodyFill) } else { tile.fill(PebbleCharacter.tile) }
+            }
+            .overlay {
+                if finished {
+                    // Light bounced up from below, a faint lift along the bottom edge.
+                    tile.fill(LinearGradient(colors: [PebbleCharacter.bounce.opacity(0.34), PebbleCharacter.bounce.opacity(0)],
+                                             startPoint: .bottom, endPoint: UnitPoint(x: 0.5, y: 0.75)))
+                }
+            }
+            .overlay {
+                // A faint light along the top edge, inside the tile.
+                tile.stroke(PebbleCharacter.edgeLight.opacity(0.5), lineWidth: 2 * unit)
+                    .offset(y: 6 * unit)
+                    .blur(radius: 3.5 * unit)
+                    .mask(tile)
+            }
+            if !eyesOnly {
+                if finished {
+                    // The cut's lower edge catches the light: a thin lit lip just below the mouth.
+                    PebbleMarkShape(stroke: pose.mouth)
+                        .stroke(PebbleCharacter.cutLip.opacity(0.3),
+                                style: StrokeStyle(lineWidth: max(pose.mouthWidth * unit, minimumLine) + 0.8 * unit,
+                                                   lineCap: .round, lineJoin: .round))
+                        .offset(x: 3 * unit, y: (-7 + 0.4) * unit)
+                        .scaleEffect(0.92)
                         .mask(tile)
                 }
-            if !eyesOnly {
                 // The mouth is a cut: it shows whatever is behind the tile.
                 PebbleMarkShape(stroke: pose.mouth)
                     .stroke(.black, style: StrokeStyle(lineWidth: max(pose.mouthWidth * unit, minimumLine), lineCap: .round, lineJoin: .round))
