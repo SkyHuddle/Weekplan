@@ -44,6 +44,7 @@ struct WeekplanScreen: View {
     @ScaledMetric(relativeTo: .title2) private var plannerWordmarkSize: CGFloat = 26
     @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 32
     @ScaledMetric(relativeTo: .body) private var taskTitleSize: CGFloat = 17
+    @ScaledMetric(relativeTo: .body) private var tabIconSize: CGFloat = 22
     @ScaledMetric(relativeTo: .title2) private var greetingSize: CGFloat = 22.5
     @Query(sort: \Entry.created) private var entries: [Entry]
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
@@ -2470,9 +2471,9 @@ struct WeekplanScreen: View {
     private var bottomBar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 0) {
-                tabButton(.plan, icon: "calendar", selectedIcon: "calendar.circle.fill")
-                tabButton(.ideas, icon: "lightbulb", selectedIcon: "lightbulb.fill")
-                tabButton(.inbox, icon: "tray", selectedIcon: "tray.fill")
+                tabButton(.plan, icon: "TabPlan", selectedIcon: "TabPlanFill")
+                tabButton(.ideas, icon: "TabIdeas", selectedIcon: "TabIdeasFill")
+                tabButton(.inbox, icon: "TabInbox", selectedIcon: "TabInboxFill")
             }
             .padding(4)
             .weekplanGlass(in: Capsule(), interactive: false)
@@ -2585,9 +2586,15 @@ struct WeekplanScreen: View {
         let glyph = isSelected ? selectedIcon : icon
         return Button { selectDestination(target) } label: {
             VStack(spacing: 2) {
-                Image(systemName: glyph)
-                    .symbolRenderingMode(.monochrome)
-                    .font(.body.weight(isSelected ? .semibold : .regular))
+                // The X3 tab icons: template images from the asset catalog, outlined when not selected
+                // and filled with the details cut out when selected.
+                Image(glyph)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: min(tabIconSize, 30), height: min(tabIconSize, 30))
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
+                    .id(glyph)
+                    .accessibilityHidden(true)
                 Text(target.rawValue)
                     .font(.caption2.weight(isSelected ? .semibold : .medium))
             }
@@ -2608,7 +2615,7 @@ struct WeekplanScreen: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("dock.\(target.rawValue.lowercased())")
         .accessibilityShowsLargeContentViewer {
-            Label(target.rawValue, systemImage: glyph)
+            Label(target.rawValue, image: glyph)
         }
     }
 
