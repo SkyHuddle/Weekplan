@@ -78,22 +78,19 @@ struct RoutineDaySection: View {
         let single = occurrences.count == 1 ? occurrences.first : nil
         let partial = RoutineOccurrence.resumeCandidate(in: occurrences, today: today)
         let featured = partial ?? single
+        let relevant = occurrences.filter { $0.skippedAt == nil }
+        let title = featured?.spec.title ?? "Daily routines"
         let quickCheck = single?.spec.steps.isEmpty == true
-        let title = partial.map { "Resume \($0.spec.title)" } ?? single?.spec.title ?? "Daily routines"
+        let finished = featured.map { $0.completedAt != nil || $0.skippedAt != nil }
+            ?? relevant.allSatisfy { $0.completedAt != nil }
+        let steps = featured?.spec.steps.count ?? 0
         let count = featured.map { occurrence in
             if occurrence.skippedAt != nil { return "Skipped" }
-            if occurrence.spec.steps.isEmpty { return occurrence.status(asOf: today).rawValue }
-            return "\(occurrence.completedStepCount) of \(occurrence.spec.steps.count) steps"
+            if steps == 0 { return occurrence.status(asOf: today).rawValue }
+            return "\(occurrence.completedStepCount) of \(steps) steps"
         } ?? progressText(occurrences)
-        let visualCount = partial.map { "\($0.completedStepCount)/\($0.spec.steps.count) steps" } ?? count
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
-        let stacksActions = dynamicTypeSize.isAccessibilitySize && partial != nil && single == nil
-        let actions = stacksActions ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
-        let outline = RoundedRectangle(cornerRadius: 14, style: .continuous)
-
-        return actions {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return HStack(spacing: 0) {
             if quickCheck, let single {
                 Button {
                     do {
@@ -111,65 +108,87 @@ struct RoutineDaySection: View {
                 .accessibilityLabel(single.completedAt == nil ? "Complete \(title)" : "Reopen \(title)")
                 .accessibilityValue(count)
             }
+
             Button {
                 if let partial { resume(partial) } else { openFocus() }
             } label: {
                 HStack(spacing: 0) {
                     if !quickCheck {
-                        Image(systemName: featured?.spec.symbol ?? "repeat")
+                        Image(systemName: finished ? "checkmark.circle" : featured?.spec.symbol ?? "repeat")
                             .font(.body.weight(.medium))
-                            .foregroundStyle(featured.map { RoutineAppearance.accent($0.spec.color) } ?? Theme.muted)
                             .frame(width: 44)
+                            .foregroundStyle(finished ? Theme.muted : .white)
                             .accessibilityHidden(true)
                     }
-                    layout {
-                        VStack(alignment: .leading, spacing: 2) {
-                            if featured != nil {
-                                Text("Routine")
-                                    .textCase(.uppercase)
-                                    .font(.caption2.weight(.semibold))
-                                    .tracking(0.7)
-                                    .foregroundStyle(Theme.muted)
-                            }
-                            Text(title).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                        }
-                        if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 2) }
-                        Text(visualCount).font(.caption.monospacedDigit()).foregroundStyle(Theme.muted)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(finished ? Theme.muted : .white)
+                        Text(count)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(Theme.muted)
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.right")
+                    if !dynamicTypeSize.isAccessibilitySize && !quickCheck {
+                        RoutineProgressMeter(completed: featured?.completedStepCount ?? relevant.filter { $0.completedAt != nil }.count,
+                                             total: featured == nil ? relevant.count : steps, quiet: finished)
+                            .padding(.leading, 8)
+                    }
+                    Image(systemName: "chevron.forward")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Theme.muted)
-                        .padding(.leading, 8)
+                        .padding(.leading, 10)
                         .accessibilityHidden(true)
                 }
                 .padding(.trailing, 12)
                 .padding(.vertical, 5)
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(partial != nil || single == nil ? title : "\(title), routine")
+            .accessibilityLabel(partial != nil ? "Resume \(title)" : single != nil ? "\(title), routine" : title)
             .accessibilityValue(count)
             .accessibilityHint(partial != nil ? "Opens the next unchecked step" :
                 single == nil ? "Opens routines for the selected day" : "Opens the routine details")
             .accessibilityIdentifier("plan.routines.disclosure")
-            if partial != nil, single == nil {
-                if stacksActions { Divider() } else { Divider().frame(height: 24) }
-                Button(action: openFocus) {
-                    Text("All \(occurrences.count)")
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Show all \(occurrences.count) routines")
-                .accessibilityIdentifier("plan.routines.all")
-            }
         }
-        .foregroundStyle(.white)
-        .background(Theme.raised, in: outline)
-        .overlay { outline.strokeBorder(.white.opacity(contrast == .increased ? 0.50 : 0.10)).allowsHitTesting(false) }
+        .background(Theme.surface, in: shape)
+        .overlay { shape.strokeBorder(.white.opacity(contrast == .increased ? 0.55 : 0.11)).allowsHitTesting(false) }
+    }
+}
+
+/// Small checklists show one segment per step. Longer lists use their exact fraction.
+private struct RoutineProgressMeter: View {
+    let completed: Int
+    let total: Int
+    let quiet: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if total > 0 {
+            let accent = quiet ? Theme.muted : Color(red: 0.39, green: 0.71, blue: 1)
+            Group {
+                if total <= 6 {
+                    HStack(spacing: 3) {
+                        ForEach(0..<total, id: \.self) { index in
+                            Capsule().fill(index < completed ? accent : Theme.line)
+                        }
+                    }
+                } else {
+                    GeometryReader { geometry in
+                        Capsule().fill(Theme.line)
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(accent)
+                                    .frame(width: geometry.size.width * CGFloat(completed) / CGFloat(total))
+                            }
+                    }
+                }
+            }
+            .frame(width: 52, height: 5)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: completed)
+            .accessibilityHidden(true)
+        }
     }
 }
 
@@ -190,6 +209,7 @@ struct RoutineFocusView: View {
     @Query private var records: [RoutineOccurrenceRecord]
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
     @State private var editing: RoutineEditorSelection?
+    @State private var browsingDay = false
     @State private var completedHidden = false
     @State private var selectedChecklist: String?
     @AppStorage("routinePlannerDisplay") private var display = RoutinePlannerDisplay.automatic.rawValue
@@ -213,41 +233,49 @@ struct RoutineFocusView: View {
     private var day: RoutineDay { RoutineDay(date, calendar: calendar) }
     private var today: RoutineDay { RoutineDay(referenceToday, calendar: calendar) }
 
-    private var projected: Result<([RoutineOccurrence], hasOverlap: Bool), Error> {
+    private var focusedOccurrence: RoutineOccurrence? { browsingDay ? nil : initialOccurrence }
+    private typealias DayProjection = Result<(rows: [RoutineOccurrence], hasOverlap: Bool, canBrowse: Bool), Error>
+
+    private var projected: DayProjection {
         _ = (definitions.count, revisions.count, records.map(\.mutationID))
         return Result {
             let projected = try store.occurrences(on: day)
-            if let initialOccurrence {
-                return (projected.filter { $0.id == initialOccurrence.id && (!isResuming || $0.isScheduled) }, false)
+            if let focusedOccurrence, !isResuming {
+                return (projected.filter { $0.id == focusedOccurrence.id }, false, false)
             }
             let rows = projected.filter(\.isScheduled)
             let catalog = TagIndex(tags: tags)
             let visible = rows.filter { catalog.matches($0.spec.tagKeys, filter: filter) }
+            if let focusedOccurrence {
+                let focus = visible.filter { $0.id == focusedOccurrence.id }
+                return (focus, false, visible.count > focus.count)
+            }
             let allTimed = rows.compactMap { RoutineAvailability.interval(for: $0, calendar: calendar) }
             let visibleTimed = visible.compactMap { RoutineAvailability.interval(for: $0, calendar: calendar) }
             let hasOverlap = day >= today && visibleTimed.contains {
                 !RoutineAvailability.conflicts(for: $0, among: allTimed).isEmpty
             }
-            return (visible, hasOverlap)
+            return (visible, hasOverlap, false)
         }
     }
 
     var body: some View {
-        NavigationStack {
+        let result: DayProjection = startInLibrary ? .success(([], false, false)) : projected
+        return NavigationStack {
             Group {
                 if startInLibrary {
                     RoutineLibraryView(store: store, calendar: calendar)
                 } else {
-                    dayPage
+                    dayPage(result)
                 }
             }
             .navigationDestination(item: $selectedChecklist) { id in
                 ScrollView {
-                    switch projected {
+                    switch result {
                     case .failure(let error):
                         Text(error.localizedDescription)
                     case .success(let projection):
-                        let rows = projection.0.filter { $0.id == id }
+                        let rows = projection.rows.filter { $0.id == id }
                         if rows.isEmpty { Text("This occurrence is no longer scheduled for this day.") }
                         RoutineOccurrenceList(store: store, calendar: calendar, occurrences: rows,
                                               grouped: false, startExpanded: true, today: today,
@@ -257,7 +285,6 @@ struct RoutineFocusView: View {
                 }
                 .padding(.horizontal, 20)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.background.ignoresSafeArea())
                 .navigationTitle("Routine")
                 .navigationBarTitleDisplayMode(.inline)
             }
@@ -266,7 +293,12 @@ struct RoutineFocusView: View {
                     Button("Done", action: { dismiss() })
                         .accessibilityIdentifier("routine.done")
                 }
-                if !startInLibrary && initialOccurrence == nil {
+                if case .success(let snapshot) = result, snapshot.canBrowse {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("All routines") { browsingDay = true }
+                            .accessibilityIdentifier("plan.routines.all")
+                    }
+                } else if !startInLibrary && focusedOccurrence == nil {
                     ToolbarItem(placement: .confirmationAction) {
                         Button {
                             if let addRoutine { addRoutine() }
@@ -287,23 +319,22 @@ struct RoutineFocusView: View {
         .tint(.white)
     }
 
-    private var dayPage: some View {
+    private func dayPage(_ result: DayProjection) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    dayContents
+                    dayContents(result)
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
             }
             .task {
-                guard isResuming, case .success(let projection) = projected,
-                      let next = projection.0.first?.nextUncheckedStep else { return }
+                guard isResuming, focusedOccurrence != nil, case .success(let projection) = result,
+                      let next = projection.rows.first?.nextUncheckedStep else { return }
                 await Task.yield()
                 proxy.scrollTo(next.id)
             }
         }
-        .background(Theme.background.ignoresSafeArea())
         .navigationTitle("Routines")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -328,7 +359,7 @@ struct RoutineFocusView: View {
             Text(date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            if initialOccurrence == nil, let filter, let tag = TagIndex(tags: tags).tag(filter) {
+            if focusedOccurrence == nil, let filter, let tag = TagIndex(tags: tags).tag(filter) {
                 Text("Showing \(tag.name) routines")
                     .font(Theme.rowMetadata)
                     .foregroundStyle(Theme.muted)
@@ -346,21 +377,21 @@ struct RoutineFocusView: View {
     }
 
     @ViewBuilder
-    private var dayContents: some View {
-        switch projected {
+    private func dayContents(_ result: DayProjection) -> some View {
+        switch result {
         case .failure(let error):
             Text(error.localizedDescription)
                 .font(.subheadline)
                 .foregroundStyle(Theme.muted)
         case .success(let projection):
-            let occurrences = projection.0
-            let focused = initialOccurrence != nil || occurrences.count == 1
+            let occurrences = projection.rows
+            let focused = focusedOccurrence != nil || occurrences.count == 1
             if !focused { dayHeader }
             if occurrences.isEmpty {
-                Text(initialOccurrence == nil ? "No routines scheduled for this day." : "This occurrence is no longer scheduled for this day.")
+                Text(focusedOccurrence == nil ? "No routines scheduled for this day." : "This occurrence is no longer scheduled for this day.")
                     .font(.subheadline)
                     .foregroundStyle(Theme.muted)
-                if initialOccurrence == nil {
+                if focusedOccurrence == nil {
                     Button { editing = .new(filter: filter) } label: {
                         RoutineUtilityLabel(title: "Create a routine", symbol: "plus")
                     }
@@ -387,11 +418,11 @@ struct RoutineFocusView: View {
                                   today: today, canRecord: day <= today,
                                   initialGroup: customGroups ? nil : routineDayparts.first { part in
                                       occurrences.contains { $0.slot.daypart == part && $0.completedAt == nil && $0.skippedAt == nil }
-                                  }, showsNextStep: (initialOccurrence == nil || isResuming) && day == today,
+                                  }, showsNextStep: (focusedOccurrence == nil || isResuming) && day == today,
                                   hideCompleted: !focused && completedHidden,
                                   focusedDetail: focused, focusedTags: focused ? tagNames(for: occurrences.first) : [],
-                                  focusNextOnOpen: isResuming, openChecklist: { selectedChecklist = $0.id })
-            if focused && (initialOccurrence == nil || isResuming) { libraryLink }
+                                  focusNextOnOpen: isResuming && focusedOccurrence != nil, openChecklist: { selectedChecklist = $0.id })
+            if focused && (focusedOccurrence == nil || isResuming) { libraryLink }
         }
     }
 
@@ -403,7 +434,7 @@ struct RoutineFocusView: View {
 
     @ViewBuilder
     private func progressHeader(for occurrences: [RoutineOccurrence]) -> some View {
-        if initialOccurrence == nil {
+        if focusedOccurrence == nil {
             let hasCompleted = occurrences.contains { $0.completedAt != nil }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
@@ -565,6 +596,7 @@ private struct RoutineOccurrenceList: View {
         }
         .task { resetDisclosure() }
         .onChange(of: display) { _, _ in resetDisclosure() }
+        .onChange(of: focusedDetail) { _, _ in resetDisclosure() }
         .sensoryFeedback(.selection, trigger: feedback)
         .sheet(item: $moveSelection) { selection in
             RoutineMoveSheet(store: store, calendar: calendar, occurrence: selection.occurrence) { receipt in
@@ -649,9 +681,15 @@ private struct RoutineOccurrenceList: View {
                     .accessibilityAddTraits(.isHeader)
                 occurrenceMenu(occurrence, hasSteps: hasSteps)
             }
-            Text(occurrenceMetadata(occurrence))
-                .font(Theme.rowMetadata.monospacedDigit())
-                .foregroundStyle(Theme.muted)
+            HStack(spacing: 12) {
+                Text(occurrenceMetadata(occurrence))
+                    .font(Theme.rowMetadata.monospacedDigit())
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                RoutineProgressMeter(completed: occurrence.completedStepCount, total: occurrence.spec.steps.count,
+                                     quiet: occurrence.completedAt != nil || occurrence.skippedAt != nil)
+            }
             if !focusedTags.isEmpty {
                 Text(focusedTags.joined(separator: " · "))
                     .font(Theme.rowMetadata)

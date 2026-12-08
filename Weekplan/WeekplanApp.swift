@@ -348,27 +348,34 @@ struct CompletionMark: View {
     let completed: Bool
 
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let checkGreen = Color(red: 154 / 255, green: 1, blue: 170 / 255)
-    private let emerald = Color(red: 0, green: 128 / 255, blue: 71 / 255)
+    private let vividGreen = Color(red: 18 / 255, green: 215 / 255, blue: 121 / 255)
+    private let contrastGreen = Color(red: 0, green: 112 / 255, blue: 65 / 255)
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-        let outline = contrast == .increased ? Color.white : Theme.muted
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let check = Path { path in
+            path.move(to: CGPoint(x: 5.8, y: 12.4))
+            path.addLine(to: CGPoint(x: 10.1, y: 16.5))
+            path.addLine(to: CGPoint(x: 18.3, y: 7.5))
+        }
         ZStack {
             if completed {
-                shape.fill(emerald)
-                if contrast == .increased {
-                    shape.strokeBorder(checkGreen, lineWidth: 2)
-                }
-                Image(systemName: "checkmark")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(checkGreen)
+                shape.fill(contrast == .increased ? contrastGreen : vividGreen)
             } else {
-                shape.strokeBorder(outline, lineWidth: contrast == .increased ? 2 : 1.5)
+                shape.strokeBorder(contrast == .increased ? Color.white : Theme.muted,
+                                   lineWidth: contrast == .increased ? 2 : 1.5)
             }
+            ZStack {
+                check.stroke(contrastGreen, style: StrokeStyle(lineWidth: 4.0, lineCap: .round, lineJoin: .round))
+                check.stroke(.white, style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
+            }
+            .scaleEffect(completed ? 1 : 0.72)
+            .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.18), value: completed)
+            .opacity(completed ? 1 : 0)
         }
-        .frame(width: 22, height: 22)
+        .frame(width: 24, height: 24)
         .transaction { $0.animation = nil }
         .accessibilityHidden(true)
     }

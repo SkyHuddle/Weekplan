@@ -23,10 +23,10 @@ SWIFT
 xcrun --sdk macosx swiftc "$work/read-screen.swift" -o "$work/read-screen"
 
 capture() {
-  local name="$1" option="$2" title="$3" detail="$4"
-  local args=(--demo --preview-blue-hour -AppleLanguages '(en)' -AppleLocale en_US)
-  if [[ -n "$option" ]]; then args+=("$option"); fi
-  xcrun simctl launch --terminate-running-process "$simulator" "$bundle_id" "${args[@]}"
+  local name="$1" title="$2" detail="$3"
+  shift 3
+  xcrun simctl launch --terminate-running-process "$simulator" "$bundle_id" \
+    --demo -AppleLanguages '(en)' -AppleLocale en_US "$@"
   local stop=$((SECONDS + 90))
   while (( SECONDS < stop )); do
     sleep 2
@@ -40,7 +40,9 @@ capture() {
   return 1
 }
 
-capture 14-blue-hour-light --preview-blue-light "the new logo" "Piano lesson"
-capture 15-blue-hour-busy "" "the homepage" "Call the printer"
-capture 16-blue-hour-routine --preview-blue-checklist "Drink a glass of water" "Make the bed"
+capture 14-blue-hour-light "the new logo" "Piano lesson" --preview-blue-hour --preview-blue-light
+capture 15-blue-hour-busy "the homepage" "Call the printer" --preview-blue-hour
+capture 16-blue-hour-routine "Drink a glass of water" "Make the bed" --preview-blue-hour --preview-blue-checklist
+capture 17-premium-today "Review design brief" "Morning reset" --preview-premium-day
+capture 18-premium-routine "Drink a glass of water" "Make the bed" --preview-premium-day --preview-premium-checklist
 xcrun simctl terminate "$simulator" "$bundle_id"

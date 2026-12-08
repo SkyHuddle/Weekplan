@@ -393,6 +393,89 @@ final class WeekplanFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testPremiumDailyPlannerShowsRealCompletionAndRoutineStates() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--preview-premium-day", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let review = app.buttons["Mark Review design brief done"]
+        let progress = app.descendants(matching: .any)["plan.openDay.progress"].firstMatch
+        let routine = app.buttons["plan.routines.disclosure"]
+        let dock = app.buttons["dock.plan"]
+        XCTAssertTrue(review.waitForExistence(timeout: 25))
+        XCTAssertEqual(progress.value as? String, "3 of 8 tasks completed")
+        XCTAssertEqual(routine.value as? String, "2 of 4 steps")
+        XCTAssertGreaterThanOrEqual(review.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(review.frame.height, 44)
+        let morningDone = app.buttons["plan.agenda.completed.morning"]
+        XCTAssertEqual(morningDone.value as? String, "Collapsed")
+        let evening = app.buttons["plan.agenda.group.evening"]
+        if app.frame.width >= 390 && app.frame.height >= 844 {
+            XCTAssertTrue(evening.isHittable)
+            XCTAssertLessThanOrEqual(evening.frame.maxY, dock.frame.minY)
+        }
+        attachPlan(app, named: "Premium Today 01 - Main daily planner")
+
+        routine.tap()
+        let close = app.buttons["routine.done"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        let steps = ["Drink a glass of water", "Stretch for five minutes", "Make the bed", "Review today’s schedule"]
+        for (index, title) in steps.enumerated() {
+            let step = app.buttons[title]
+            XCTAssertTrue(step.exists)
+            XCTAssertEqual(step.value as? String == "Done", index < 2)
+        }
+        attachPlan(app, named: "Premium Today 02 - Active routine sheet")
+        close.tap()
+
+        review.tap()
+        let undo = app.buttons["Undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.value as? String, "4 of 8 tasks completed")
+        attachPlan(app, named: "Premium Today 03 - Newly completed task")
+        undo.tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.value as? String, "3 of 8 tasks completed")
+
+        morningDone.tap()
+        XCTAssertTrue(app.buttons["Reopen Wake up on time"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Reopen Gym / workout"].exists)
+        XCTAssertTrue(review.exists)
+        XCTAssertEqual(progress.value as? String, "3 of 8 tasks completed")
+        XCTAssertEqual(morningDone.value as? String, "Expanded")
+        attachPlan(app, named: "Premium Today 04 - Expanded completed tasks")
+        morningDone.tap()
+        XCTAssertFalse(app.buttons["Reopen Gym / workout"].exists)
+    }
+
+    @MainActor
+    func testPremiumBusyDayCollapsesHeaderAndKeepsLastRowAboveDock() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--preview-premium-day", "--preview-premium-busy",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let progress = app.descendants(matching: .any)["plan.openDay.progress"].firstMatch
+        let longTitle = "Review the accessibility notes and share the changes with the design team"
+        XCTAssertTrue(app.buttons["Mark Review design brief done"].waitForExistence(timeout: 25))
+        XCTAssertEqual(progress.value as? String, "3 of 14 tasks completed")
+        let dock = app.buttons["dock.plan"]
+        let finalRow = app.buttons["Mark Choose a book for next week done"]
+        let compact = app.descendants(matching: .any)["plan.collapsedHeader"].firstMatch
+        XCTAssertTrue(app.buttons["Mark \(longTitle) done"].exists)
+        for _ in 0..<5 {
+            if finalRow.isHittable && finalRow.frame.maxY <= dock.frame.minY { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(compact.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["plan.addTask"].isHittable)
+        XCTAssertTrue(finalRow.isHittable)
+        XCTAssertLessThanOrEqual(finalRow.frame.maxY, dock.frame.minY)
+        XCTAssertGreaterThanOrEqual(finalRow.frame.height, 44)
+        attachPlan(app, named: "Premium Today 05 - Scrolled busy day")
+    }
+
+    @MainActor
     func testLargeRoutineCollectionLeavesTheThreeScheduledTasksVisible() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "--preview-routines"]
