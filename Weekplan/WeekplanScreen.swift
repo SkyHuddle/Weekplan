@@ -65,6 +65,7 @@ struct WeekplanScreen: View {
     @State private var earlierTimeProposal: EarlierTimeProposal?
     @AccessibilityFocusState(for: .voiceOver) private var earlierFocus: EarlierFocus?
     @State private var completionPulse = 0
+    @State private var finishingRows: [UUID: Date] = [:]
     @State private var completionDay = Date.now
     @State private var showingCompletedTasks = false
     @State private var showingCompletedIdeas = false
@@ -853,7 +854,11 @@ struct WeekplanScreen: View {
     }
 
     private func openDayBody(for date: Date, entries: [Entry]) -> some View {
-        let tasks = entries.filter { EntryLifecycle($0).isActive }
+        let tasks = entries.filter { entry in
+            if EntryLifecycle(entry).isActive { return true }
+            guard calendar.isDate(date, inSameDayAs: openDay), let stamp = finishingRows[entry.key] else { return false }
+            return entry.completedAt == stamp
+        }
             .sorted { ($0.minutes ?? 1440, $0.created) < ($1.minutes ?? 1440, $1.created) }
         let grouped = Dictionary(grouping: tasks) { entry in
             guard let minutes = entry.minutes else { return "Anytime" }
@@ -872,14 +877,17 @@ struct WeekplanScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(["Morning", "Afternoon", "Evening", "Anytime"], id: \.self) { label in
                     if let items = grouped[label] {
-                        AgendaSection(label: label, count: items.count,
-                                      scheduledMinutes: items.compactMap(\.minutes), day: date, calendar: calendar,
+                        let active = items.filter { EntryLifecycle($0).isActive }
+                        AgendaSection(label: label, count: active.count,
+                                      scheduledMinutes: active.compactMap(\.minutes), day: date, calendar: calendar,
                                       previewTime: demo ? earlierTimeNow : nil, panelInset: dayPanelInset) {
                             ForEach(items, id: \.key) { entry in
                                 if entry.key != items.first?.key {
                                     Line().padding(.leading, leadingColumnWidth)
                                 }
                                 taskRow(entry)
+                                    .allowsHitTesting(EntryLifecycle(entry).isActive)
+                                    .accessibilityHidden(!EntryLifecycle(entry).isActive)
                                     .transition(.opacity)
                             }
                         }
@@ -962,7 +970,7 @@ struct WeekplanScreen: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
         return VStack(alignment: .leading, spacing: 0) {
-            SwipeRow(leading: "Done", toggle: { _ = markDone(entry) }, delete: { _ = remove(entry) },
+            SwipeRow(leading: "Done", toggle: { finishTaskRow(entry) }, delete: { _ = remove(entry) },
                      rowBackground: Theme.surface) {
                 HStack(alignment: .top, spacing: 0) {
                     completionButton(entry)
@@ -1119,13 +1127,30 @@ struct WeekplanScreen: View {
     }
 
     private func completionButton(_ entry: Entry) -> some View {
-        Button { _ = markDone(entry) } label: {
-            CompletionMark(completed: false)
+        Button { finishTaskRow(entry) } label: {
+            CompletionMark(completed: EntryLifecycle(entry).isComplete)
                 .padding(.leading, dayPanelInset)
                 .frame(width: leadingColumnWidth, height: 44, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("Mark \(entry.title) done")
+    }
+
+    private func finishTaskRow(_ entry: Entry) {
+        guard markDone(entry), tab == .plan, let day = entry.plannedDay,
+              calendar.isDate(day, inSameDayAs: openDay), let stamp = entry.completedAt else { return }
+
+        // Keep the saved row in place just long enough to see the check. Each tap
+        // owns its own timestamp so rapid completions and reopens stay independent.
+        let key = entry.key
+        finishingRows[key] = stamp
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard finishingRows[key] == stamp else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                _ = finishingRows.removeValue(forKey: key)
+            }
+        }
     }
 
     @ViewBuilder
