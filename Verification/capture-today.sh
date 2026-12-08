@@ -61,6 +61,11 @@ capture() {
   return 1
 }
 
+# The launch screen: one frame taken as soon as the app starts. On a fast runner it may already show Today.
+xcrun simctl terminate "$simulator" "$bundle_id" >/dev/null 2>&1 || true
+xcrun simctl launch "$simulator" "$bundle_id" --demo --preview-today --preview-clock 08:42 >/dev/null || true
+xcrun simctl io "$simulator" screenshot "$output/19-launch.png" >/dev/null 2>&1 || true
+
 failures=0
 capture 20-today-morning 08:42 "Good morning" "Make the bed" || failures=$((failures + 1))
 capture 21-today-scrolled 08:42 "Afternoon" "garage" --preview-scroll Afternoon || failures=$((failures + 1))

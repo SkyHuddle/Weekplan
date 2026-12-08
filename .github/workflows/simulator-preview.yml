@@ -100,7 +100,11 @@ jobs:
             -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- ONLY_ACTIVE_ARCH=YES \
             OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" build-for-testing -quiet
           plist="$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app/Info.plist"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :UILaunchScreen:UIColorName' "$plist")" = WeekplanBackground
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UILaunchScreen:UIColorName' "$plist")" = LaunchCobalt
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UILaunchScreen:UIImageName' "$plist")" = LaunchFace
+          # The asset catalog compiler records the app icon it built.
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons' "$plist" || echo "::warning::No CFBundleIcons in the built app"
+          ls "$(dirname "$plist")" | grep -i appicon || echo "::warning::No AppIcon files in the built app"
 
       - name: Diagnose a direct Plan launch on the booted iPhone
         if: ${{ env.PLAN_DIAGNOSTIC == 'true' }}
