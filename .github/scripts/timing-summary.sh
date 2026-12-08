@@ -8,7 +8,7 @@ set -uo pipefail
 title="${1:-Job}"
 marks="${RUNNER_TEMP:-/tmp}/ci-fast-marks"
 facts="${RUNNER_TEMP:-/tmp}/ci-fast-facts"
-out="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+out="$(mktemp)"
 echo "summary $(date +%s)" >> "$marks"
 
 queue=""
@@ -56,3 +56,8 @@ fi
   fi
   echo
 } >> "$out"
+
+# Same table in the log and in the job summary.
+cat "$out"
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then cat "$out" >> "$GITHUB_STEP_SUMMARY"; fi
+rm -f "$out"

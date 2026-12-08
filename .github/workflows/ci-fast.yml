@@ -23,10 +23,10 @@ on:
         type: boolean
         default: false
       mac_runners:
-        description: macOS runner(s) for the compile job
+        description: macOS runner for the compile job ("both" measures arm64 against Intel)
         type: choice
-        options: [macos-26, macos-26-intel, both]
-        default: macos-26
+        options: [default, macos-26, macos-26-intel, both]
+        default: default
 
 concurrency:
   group: ci-fast-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
@@ -84,11 +84,14 @@ jobs:
         run: bash .github/scripts/timing-summary.sh "Linux timings"
 
   macos:
-    name: macOS · compile (${{ matrix.runner }})
+    # The check name stays "macOS · compile" whichever runner is used, so branch protection can require it.
+    name: macOS · compile${{ inputs.mac_runners == 'both' && format(' ({0})', matrix.runner) || '' }}
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(inputs.mac_runners == 'macos-26' && '["macos-26"]' || inputs.mac_runners == 'macos-26-intel' && '["macos-26-intel"]' || '["macos-26","macos-26-intel"]') }}
+        # Default runner: macos-26 (arm64). If the arm64 pool queues for long, set the repository
+        # variable CI_FAST_MAC_RUNNER to macos-26-intel; no commit needed. See docs/ci.md.
+        runner: ${{ fromJSON(inputs.mac_runners == 'both' && '["macos-26","macos-26-intel"]' || format('["{0}"]', (inputs.mac_runners != 'default' && inputs.mac_runners) || vars.CI_FAST_MAC_RUNNER || 'macos-26')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
