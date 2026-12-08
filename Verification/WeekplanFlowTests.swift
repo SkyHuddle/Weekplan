@@ -14,7 +14,7 @@ final class WeekplanFlowTests: XCTestCase {
         let monday = app.buttons["plan.date.2"]
         let sunday = app.buttons["plan.date.1"]
         let thursday = app.buttons["plan.date.5"]
-        let dock = app.buttons["Start voice capture"]
+        let dock = app.buttons["dock.capture"]
         let header = app.descendants(matching: .any)["plan.openDay.header"].firstMatch
         let returnToday = app.buttons["plan.returnToday"]
         let dateRail = app.descendants(matching: .any)["plan.dateRail"].firstMatch
@@ -158,7 +158,10 @@ final class WeekplanFlowTests: XCTestCase {
         for _ in 0..<6 {
             guard element.exists else { app.swipeUp(); continue }
             let frame = element.frame
-            let floor = dock.exists ? dock.frame.minY - 4 : app.frame.maxY
+            // The Undo receipt and the Back to today pill float above the dock.
+            let floaters = [dock, app.buttons["Undo"], app.buttons["plan.returnToday"]].filter(\.exists)
+            // Keep clear of the dark fade above the dock as well.
+            let floor = min((floaters.map(\.frame.minY).min() ?? app.frame.maxY) - 4, app.frame.maxY - 170)
             if element.isHittable && frame.minY >= 180 && frame.maxY <= floor { return }
             if frame.minY < 180 { app.swipeDown() } else { app.swipeUp() }
         }
@@ -299,7 +302,7 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertTrue(plan.isSelected)
         XCTAssertTrue(app.buttons["Add a task"].waitForExistence(timeout: 5))
 
-        app.buttons["Start voice capture"].tap()
+        app.buttons["dock.capture"].tap()
         XCTAssertTrue(app.staticTexts["Review 2 items"].waitForExistence(timeout: 12))
     }
 
@@ -570,6 +573,8 @@ final class WeekplanFlowTests: XCTestCase {
         let done = app.buttons["plan.done"]
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         XCTAssertFalse(complete.exists)
+        let dismissUndo = app.buttons["Dismiss undo"]
+        if dismissUndo.exists { dismissUndo.tap() }
         reveal(done, in: app)
         done.tap()
         XCTAssertTrue(app.buttons["Reopen Skincare"].waitForExistence(timeout: 5))
@@ -674,7 +679,7 @@ final class WeekplanFlowTests: XCTestCase {
     @MainActor
     private func openTypedCapture(in app: XCUIApplication) -> XCUIElement {
         continueAfterFailure = false
-        let orb = app.buttons["Start voice capture"]
+        let orb = app.buttons["dock.capture"]
         XCTAssertTrue(orb.waitForExistence(timeout: 12))
         orb.press(forDuration: 1)
         let type = app.buttons["Type a capture"]

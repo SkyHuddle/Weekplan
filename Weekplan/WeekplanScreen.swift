@@ -76,6 +76,9 @@ struct WeekplanScreen: View {
     @State private var tickingRoutines: Set<String> = []
     /// The greeting rises and its counts roll up from zero on the first open of each day.
     @AppStorage("todayGreetingRevealDay") private var greetingRevealDay = 0
+    @AppStorage("pebbleProudDay") private var pebbleProudDay = 0
+    @State private var pebbleReaction: PebbleMood?
+    @State private var lastPebbleReaction = Date.distantPast
     @State private var greetingRevealed = true
     @State private var showingCompletedIdeas = false
     @State private var seeded = false
@@ -328,6 +331,9 @@ struct WeekplanScreen: View {
             guard demo else { return }
             let arguments = ProcessInfo.processInfo.arguments
             if usesTodayPreview {
+                if let mood = previewArgument("--preview-pebble") {
+                    pebbleReaction = ["happy": .happy, "proud": .proud, "asleep": .asleep, "glance": .glance][mood]
+                }
                 if let name = previewArgument("--preview-filter") {
                     filter = try? TagStore(context: context).index().resolve(name)?.key
                 }
@@ -807,7 +813,8 @@ struct WeekplanScreen: View {
                                 todayAgenda(for: date, schedule: schedule)
                             }
                         }
-                        .padding(.bottom, dockHeight + 24)
+                        // Room for the last row to clear the dock and its fade.
+                        .padding(.bottom, dockHeight + 64)
                     }
                     .coordinateSpace(name: "planViewport")
                     .scrollIndicators(.hidden)
@@ -816,7 +823,8 @@ struct WeekplanScreen: View {
                         if let key { proxy.scrollTo(EarlierFocus.proposal(key)) }
                     }
                     .onChange(of: previewScroll) { _, target in
-                        if let target { proxy.scrollTo("daypart.\(target)", anchor: .top) }
+                        // Puts the card's top just under the pinned header (about 114 pt into the viewport).
+                        if let target { proxy.scrollTo("daypart.\(target)", anchor: UnitPoint(x: 0.5, y: 0.147)) }
                     }
                 }
                 if isDayHeaderScrolledAway {
@@ -1293,8 +1301,7 @@ struct WeekplanScreen: View {
     /// Lets a screenshot scroll a card to just below the pinned header.
     private func scrollMarker(_ id: String) -> some View {
         Color.clear
-            .frame(height: 114)
-            .alignmentGuide(.top) { $0[.bottom] }
+            .frame(height: 1)
             .id(id)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -1868,6 +1875,7 @@ struct WeekplanScreen: View {
             }
             withAnimation(TodayMotion.standard(reduceMotion)) { feedback = .routine(receipt, message: message) }
             completionPulse += 1
+            reactToTick()
             let id = occurrence.id
             withAnimation(TodayMotion.tap(reduceMotion)) { _ = tickingRoutines.insert(id) }
             Task { @MainActor in
@@ -2135,7 +2143,9 @@ struct WeekplanScreen: View {
     }
 
     private func finishTaskRow(_ entry: Entry) {
-        guard markDone(entry), tab == .plan, let day = entry.plannedDay,
+        guard markDone(entry) else { return }
+        if tab == .plan { reactToTick() }
+        guard tab == .plan, let day = entry.plannedDay,
               calendar.isDate(day, inSameDayAs: openDay), let stamp = entry.completedAt else { return }
 
         // Keep the saved row in place just long enough to see the check. Each tap
@@ -2460,16 +2470,17 @@ struct WeekplanScreen: View {
 
             Button { openDockCapture(voice: true) } label: {
                 dockPebble
-                    .frame(width: 56, height: 56)
+                    .frame(width: usesPebbleCharacter ? 65 : 56, height: usesPebbleCharacter ? 65 : 56)
                     .contentShape(Rectangle())
             }
             .buttonStyle(DockCaptureButtonStyle(reduceMotion: reduceMotion))
             .contextMenu {
                 Button("Type a capture", systemImage: "keyboard") { openDockCapture(voice: false) }
             }
-            .accessibilityLabel("Start voice capture")
-            .accessibilityHint("You can switch to typing in capture")
+            .accessibilityLabel(PebbleCharacter.displayName)
+            .accessibilityHint("Speak or type tasks to add")
             .accessibilityAction(named: Text("Type a capture")) { openDockCapture(voice: false) }
+            .accessibilityIdentifier("dock.capture")
         }
         .frame(maxWidth: 400)
         .padding(.horizontal, 14)
@@ -2480,9 +2491,51 @@ struct WeekplanScreen: View {
         .accessibilityLabel("Weekplan navigation")
     }
 
+    /// The dock uses the redesigned Pebble character. Set to false to bring back the glass Pebble.
+    private let usesPebbleCharacter = true
+
+    /// Pebble rests, sleeps late at night, and reacts briefly when something is ticked.
+    private var pebbleMood: PebbleMood {
+        if let pebbleReaction { return pebbleReaction }
+        let hour = calendar.component(.hour, from: todayNow(.now))
+        return hour >= 23 || hour < 5 ? .asleep : .neutral
+    }
+
+    /// A tick: a glance toward the row, then a happy nod, at most once every 12 seconds.
+    /// The tick that empties today makes Pebble proud, once a day.
+    private func reactToTick() {
+        let day = RoutineDay(today, calendar: calendar).rawValue
+        let openRoutines = ((try? routineResult(on: today).get()) ?? []).filter { $0.completedAt == nil && $0.skippedAt == nil }
+        if tasks(on: today).isEmpty, openRoutines.isEmpty, pebbleProudDay != day {
+            pebbleProudDay = day
+            playPebble([(.proud, 1.2), (.happy, 0.9)])
+            return
+        }
+        let now = Date.now
+        guard now.timeIntervalSince(lastPebbleReaction) >= 12 else {
+            playPebble([(.glance, 0.38)])
+            return
+        }
+        lastPebbleReaction = now
+        playPebble([(.glance, 0.38), (.happy, 0.9)])
+    }
+
+    private func playPebble(_ steps: [(PebbleMood, Double)]) {
+        Task { @MainActor in
+            for (mood, seconds) in steps {
+                pebbleReaction = mood
+                try? await Task.sleep(for: .seconds(seconds))
+            }
+            pebbleReaction = nil
+        }
+    }
+
     @ViewBuilder
     private var dockPebble: some View {
-        if reduceMotion || scenePhase != .active || capture != nil || sheet != nil {
+        let covered = scenePhase != .active || capture != nil || sheet != nil
+        if usesPebbleCharacter {
+            PebbleCharacterView(mood: pebbleMood, size: 65, isActive: !covered)
+        } else if reduceMotion || covered {
             Pebble(width: 49)
         } else {
             Pebble(width: 49)
@@ -2493,7 +2546,6 @@ struct WeekplanScreen: View {
                 } animation: { _ in .easeInOut(duration: 2.6) }
         }
     }
-
     private struct DockCaptureButtonStyle: ButtonStyle {
         let reduceMotion: Bool
 
