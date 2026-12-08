@@ -6,8 +6,8 @@ Weekplan opens one day at a time. The weekly date rail selects one daily agenda.
 
 | Role | Treatment |
 | --- | --- |
-| Page | Neutral near-black `#080808` from the system launch screen through Plan, Review, and History. Keep contained reading surfaces graphite. |
-| Contained content | Graphite `#161616` for reading surfaces, with raised controls at `#222222`. Use these surfaces for a transcript, an expanded checklist, an inline proposal, or a selected control. |
+| Page | Neutral graphite `#202020` from the system launch screen through Plan, Review, and History. Keep contained reading surfaces graphite. |
+| Contained content | Charcoal `#292929` for reading surfaces, with raised controls at `#353535`. Use these surfaces for a transcript, an expanded checklist, an inline proposal, or a selected control. |
 | Reading | White titles, neutral white supporting text, and light dividers. Times stay distinct through placement, weight, and tabular figures. Keep conflict explanations and recovery text legible at reading size. |
 | Accent | Use flat cobalt `#085FF6` for the date header and Pebble. Give the selected date a raised graphite tile, today a bright dot, and other days with scheduled tasks a quieter dot. Offer a Today shortcut while browsing another date. Pair state cues with a recognizable shape, a label, or both. |
 | Approval | One solid light action per decision. A batch approval can lead while the draft row actions remain available. If a row is the only way to approve, give its action visible emphasis. |

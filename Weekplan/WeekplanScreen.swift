@@ -1444,7 +1444,7 @@ struct WeekplanScreen: View {
                 tabButton(.inbox, icon: "tray", selectedIcon: "tray.fill")
             }
             .padding(4)
-            .weekplanGlass(in: Capsule(), interactive: false, fallback: Color(white: 0.15))
+            .weekplanGlass(in: Capsule(), interactive: false)
             .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: tab)
 
             Button { openDockCapture(voice: true) } label: {
