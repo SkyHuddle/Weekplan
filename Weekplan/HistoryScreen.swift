@@ -114,6 +114,7 @@ struct HistoryScreen: View {
     let tags: [WeekTag]
     let calendar: Calendar
     let backTitle: String
+    let dockHeight: CGFloat
     let back: () -> Void
     let open: (Entry) -> Void
     let restore: (Entry) -> Void
@@ -135,7 +136,7 @@ struct HistoryScreen: View {
     @State private var routineSnapshot: RoutineSnapshot?
     @State private var routineRetry = 0
 
-    init(entries: [Entry], tags: [WeekTag], calendar: Calendar, initialTag: UUID?,
+    init(entries: [Entry], tags: [WeekTag], calendar: Calendar, initialTag: UUID?, dockHeight: CGFloat = 0,
          backTitle: String = "Plan", back: @escaping () -> Void, open: @escaping (Entry) -> Void,
          restore: @escaping (Entry) -> Void,
          routineHistory: ((RoutineSource) throws -> [RoutineOccurrence])? = nil,
@@ -144,6 +145,7 @@ struct HistoryScreen: View {
         self.entries = entries
         self.tags = tags
         self.calendar = calendar
+        self.dockHeight = dockHeight
         self.backTitle = backTitle
         self.back = back
         self.open = open
@@ -272,7 +274,7 @@ struct HistoryScreen: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 9)
-                .padding(.bottom, 14)
+                .padding(.bottom, 14 + dockHeight)
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)

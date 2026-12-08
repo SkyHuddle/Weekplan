@@ -37,7 +37,6 @@ struct WeekplanScreen: View {
     let demo: Bool
     @Environment(\.modelContext) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.layoutDirection) private var weekNavigationDirection
@@ -71,6 +70,7 @@ struct WeekplanScreen: View {
     @State private var showingCompletedIdeas = false
     @State private var seeded = false
     @State private var saveError = false
+    @State private var dockHeight: CGFloat = 0
     @State private var plannerWidth: CGFloat = 0
     @State private var scrollReset = 0
     @State private var showingWeekJump = false
@@ -128,7 +128,7 @@ struct WeekplanScreen: View {
                 .allowsHitTesting(!showingHistory)
                 .accessibilityHidden(showingHistory)
             if showingHistory {
-                HistoryScreen(entries: entries, tags: tags, calendar: calendar, initialTag: activeTag?.key,
+                HistoryScreen(entries: entries, tags: tags, calendar: calendar, initialTag: activeTag?.key, dockHeight: dockHeight,
                               backTitle: tab.rawValue, back: { showingHistory = false },
                               open: { sheet = .edit($0) }, restore: { _ = reopen($0) },
                               routineHistory: { source in
@@ -142,7 +142,7 @@ struct WeekplanScreen: View {
                               openRoutineOccurrence: { sheet = .routineOccurrence($0) })
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .overlay(alignment: .bottom) {
             VStack(spacing: 6) {
                 if let feedback {
                     EntryFeedbackBar(feedback: feedback, undo: undoLastAction, dismiss: { self.feedback = nil })
@@ -152,6 +152,7 @@ struct WeekplanScreen: View {
                 }
                 bottomBar
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
         }
         .background(Theme.background.ignoresSafeArea())
         .buttonStyle(.plain)
@@ -334,17 +335,16 @@ struct WeekplanScreen: View {
             if tab != .plan, !tags.isEmpty { tagFilters }
             if tab != .plan, !waitingReviews.isEmpty { waitingReviewButton }
             ScrollViewReader { proxy in
-                plannerScrollEdge {
-                    ScrollView {
-                        VStack(spacing: tab == .plan ? 0 : nil) {
-                            Color.clear.frame(height: 0).id("top")
-                            switch tab {
-                            case .plan: weekStack
-                            case .ideas: ideaList
-                            case .inbox: inboxList
-                            }
+                ScrollView {
+                    VStack(spacing: tab == .plan ? 0 : nil) {
+                        Color.clear.frame(height: 0).id("top")
+                        switch tab {
+                        case .plan: weekStack
+                        case .ideas: ideaList
+                        case .inbox: inboxList
                         }
                     }
+                    .padding(.bottom, dockHeight)
                 }
                 .scrollIndicators(.hidden)
                 .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
@@ -359,19 +359,6 @@ struct WeekplanScreen: View {
                     .onChange(of: proxy.size.width, initial: true) { _, width in plannerWidth = width }
             }
         }
-    }
-
-    @ViewBuilder
-    private func plannerScrollEdge<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26, *), !reduceTransparency, contrast == .standard {
-            content().scrollEdgeEffectStyle(.soft, for: .bottom)
-        } else {
-            content()
-        }
-        #else
-        content()
-        #endif
     }
 
     private func quickAddTask(on day: Date?) {
@@ -989,9 +976,7 @@ struct WeekplanScreen: View {
                         ZStack(alignment: .trailing) {
                             if usesTaskColumns {
                                 // Reserve the localized time width even on untimed rows.
-                                Text(clockLabel(23 * 60 + 59, on: openDay, calendar: calendar))
-                                    .font(.footnote.monospacedDigit())
-                                    .padding(.trailing, 15)
+                                timeActionLabel(clockLabel(23 * 60 + 59, on: openDay, calendar: calendar))
                                     .fixedSize()
                                     .hidden()
                                     .accessibilityHidden(true)
@@ -1021,30 +1006,16 @@ struct WeekplanScreen: View {
             missedTaskTime(entry, label: time)
         } else if RoutineAvailability.canSuggestEarlierStart(for: entry) {
             Button { toggleEarlierTime(for: entry) } label: {
-                HStack(spacing: 5) {
-                    Text(time)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(Theme.muted)
-                        .frame(width: 10)
-                        .accessibilityHidden(true)
-                }
-                .foregroundStyle(expanded ? .white : .white.opacity(0.88))
-                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                .contentShape(Rectangle())
+                timeActionLabel(time, expanded: expanded)
             }
             .accessibilityLabel("Suggest earlier time for \(entry.title)")
             .accessibilityValue(time)
             .accessibilityHint(expanded ? "Close the earlier time options" : "Check for an earlier time in Weekplan")
             .accessibilityIdentifier("plan.task.time.\(entry.key.uuidString)")
             .accessibilityFocused($earlierFocus, equals: .time(entry.key))
-            .font(.footnote.monospacedDigit())
             .fixedSize()
         } else {
-            Text(time)
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.84))
-                .padding(.trailing, 15)
+            agendaTimeText(time)
                 .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? 30 : 44)
                 .fixedSize()
         }
@@ -1079,21 +1050,31 @@ struct WeekplanScreen: View {
         .task(id: proposal.entryKey) { earlierFocus = .proposal(proposal.entryKey) }
     }
 
+    private func agendaTimeText(_ label: String) -> some View {
+        // Widen existing locale separators while preserving 24-hour times and day-period order.
+        Text(verbatim: label.split(whereSeparator: \.isWhitespace).joined(separator: "\u{2002}"))
+            .font(.footnote.monospacedDigit())
+            .foregroundStyle(.white)
+    }
+
+    private func timeActionLabel(_ label: String, expanded: Bool = false) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 10)
+                .accessibilityHidden(true)
+            agendaTimeText(label)
+        }
+        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+        .contentShape(Rectangle())
+    }
+
     private func missedTaskTime(_ entry: Entry, label: String) -> some View {
         Menu {
             missedTaskActions(entry)
         } label: {
-            HStack(spacing: 5) {
-                Text(label)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(Theme.muted)
-                    .frame(width: 10)
-            }
-            .font(.footnote.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.88))
-            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-            .contentShape(Rectangle())
+            timeActionLabel(label)
         }
         .accessibilityLabel("Replan \(entry.title)")
         .accessibilityValue(entry.minutes == nil ? "No start time" : label)
