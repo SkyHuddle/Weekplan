@@ -167,6 +167,13 @@ final class WeekplanFlowTests: XCTestCase {
         }
     }
 
+    /// Waits out the first-open greeting and other settling motion before a tap.
+    @MainActor
+    private func waitUntilHittable(_ element: XCUIElement, timeout: TimeInterval = 8) {
+        let hittable = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: element)
+        wait(for: [hittable], timeout: timeout)
+    }
+
     /// The arrow button of a routine row on Today.
     @MainActor
     private func routineButton(_ title: String, in app: XCUIApplication) -> XCUIElement {
@@ -389,14 +396,17 @@ final class WeekplanFlowTests: XCTestCase {
         let morningGroup = app.buttons["plan.agenda.group.morning"]
         let morningTask = app.buttons["Mark Review the homepage done"]
         XCTAssertEqual(app.buttons.matching(identifier: "plan.agenda.group.morning").count, 1)
+        waitUntilHittable(morningGroup)
         morningGroup.tap()
         XCTAssertFalse(morningTask.exists)
         XCTAssertTrue((morningGroup.value as? String)?.contains("3") == true)
         XCTAssertTrue(app.buttons["Mark School pickup done"].exists)
         XCTAssertEqual(progress.value as? String, "0 of 10 tasks completed")
+        waitUntilHittable(morningGroup)
         morningGroup.tap()
         XCTAssertTrue(morningTask.waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons.matching(identifier: "Mark Review the homepage done").count, 1)
+        waitUntilHittable(morningGroup)
         morningGroup.tap()
 
 
