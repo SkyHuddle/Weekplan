@@ -78,6 +78,7 @@ struct WeekplanScreen: View {
     private let leadingColumnWidth: CGFloat = 44
     private let planStackInset: CGFloat = 16
     private let dayPanelInset: CGFloat = 14
+    @ScaledMetric(relativeTo: .body) private var planGlowHeight: CGFloat = 300
     private var dayBlue: Color { contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue }
     private let dayPanelAccent = Color(red: 0.30, green: 0.73, blue: 0.98)
 
@@ -354,11 +355,39 @@ struct WeekplanScreen: View {
             }
         }
         .background {
+            if tab == .plan {
+                planBackdrop
+            }
             GeometryReader { proxy in
                 Color.clear
                     .onChange(of: proxy.size.width, initial: true) { _, width in plannerWidth = width }
             }
         }
+    }
+
+    private var planBackdrop: some View {
+        GeometryReader { geometry in
+            let height = min(planGlowHeight, geometry.size.height * 0.53)
+            let radius = min(geometry.size.width * 0.88, height * 1.5)
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.05, green: 0.09, blue: 0.32), Theme.background],
+                               startPoint: .top, endPoint: .bottom)
+                RadialGradient(stops: [
+                    .init(color: dayBlue, location: 0),
+                    .init(color: dayBlue.opacity(0.83), location: 0.32),
+                    .init(color: .clear, location: 1)
+                ], center: UnitPoint(x: 0.58, y: 0.16), startRadius: 0, endRadius: radius)
+            }
+            .frame(height: height)
+            .mask(LinearGradient(stops: [
+                .init(color: .white, location: 0),
+                .init(color: .white, location: 0.46),
+                .init(color: .clear, location: 1)
+            ], startPoint: .top, endPoint: .bottom))
+        }
+        .ignoresSafeArea(edges: .top)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func quickAddTask(on day: Date?) {
@@ -502,7 +531,6 @@ struct WeekplanScreen: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 18)
         .padding(.bottom, 5)
-        .background { if tab == .plan { dayBlue.ignoresSafeArea(edges: .top) } }
         .sheet(isPresented: $showingWeekJump) { weekJumpSheet }
     }
 
@@ -591,7 +619,6 @@ struct WeekplanScreen: View {
         content()
             .padding(.horizontal, 2)
             .padding(.vertical, 3)
-            .overlay(alignment: .bottom) { Line().allowsHitTesting(false) }
     }
 
     private var weekPagingGesture: some Gesture {
@@ -895,8 +922,6 @@ struct WeekplanScreen: View {
             addLine("Add a task", iconInset: dayPanelInset) { quickAddTask(on: date) }
         }
         .padding(.bottom, 4)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private func emptyScheduleMessage(hasPlannedTasks: Bool) -> String {
@@ -943,12 +968,11 @@ struct WeekplanScreen: View {
         .padding(.bottom, 17)
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(dayBlue, in: UnevenRoundedRectangle(bottomLeadingRadius: 22, bottomTrailingRadius: 22))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("plan.openDay.header")
     }
 
-    private var usesTaskColumns: Bool {
+    private var reservesTimeColumn: Bool {
         tab == .plan && plannerWidth >= 350 && dynamicTypeSize <= .xLarge
     }
 
@@ -958,7 +982,7 @@ struct WeekplanScreen: View {
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
         return VStack(alignment: .leading, spacing: 0) {
             SwipeRow(leading: "Done", toggle: { finishTaskRow(entry) }, delete: { _ = remove(entry) },
-                     rowBackground: Theme.surface) {
+                     rowBackground: tab == .plan ? Theme.background : Theme.surface) {
                 HStack(alignment: .top, spacing: 0) {
                     completionButton(entry)
                     layout {
@@ -974,7 +998,7 @@ struct WeekplanScreen: View {
                         .accessibilityAction(named: Text("Delete")) { _ = remove(entry) }
 
                         ZStack(alignment: .trailing) {
-                            if usesTaskColumns {
+                            if reservesTimeColumn {
                                 // Reserve the localized time width even on untimed rows.
                                 timeActionLabel(clockLabel(23 * 60 + 59, on: openDay, calendar: calendar))
                                     .fixedSize()
@@ -1227,7 +1251,7 @@ struct WeekplanScreen: View {
                         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 3 }
                         .accessibilityHidden(true)
                     Text(first.name)
-                        .lineLimit(usesTaskColumns ? 1 : nil)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     if direct.count > 1 {
                         Text("+\(direct.count - 1)").fixedSize()
                     }
@@ -1239,15 +1263,8 @@ struct WeekplanScreen: View {
             }
         }
         return VStack(alignment: .leading, spacing: 3) {
-            if usesTaskColumns {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    title.frame(maxWidth: .infinity, alignment: .leading)
-                    tags.frame(width: 64, alignment: .leading)
-                }
-            } else {
-                title
-                tags
-            }
+            title
+            tags
             if let rule = entry.repeatRule.flatMap(TaskRepeatRule.init(rawValue:)) {
                 Label(rule.title, systemImage: "repeat")
                     .font(Theme.rowMetadata)
