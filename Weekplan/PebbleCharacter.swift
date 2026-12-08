@@ -188,38 +188,18 @@ struct PebbleCharacterView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if reduceMotion || !isActive {
-            figure(breath: 0, blink: 1)
-        } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-                let time = context.date.timeIntervalSinceReferenceDate
-                figure(breath: breath(at: time), blink: mood.blinks ? blink(at: time) : 1)
-            }
-        }
+        // Breathing and blinking run as SwiftUI animations rather than a per-frame timeline,
+        // so the idle character costs the main thread almost nothing.
+        let moving = !reduceMotion && isActive
+        figure(blinks: moving && mood.blinks)
+            .modifier(PebbleBreathing(active: moving, asleep: mood == .asleep))
     }
 
-    private func breath(at time: Double) -> CGFloat {
-        let period = mood == .asleep ? 6.5 : 4.8
-        return CGFloat(sin(time / period * 2 * .pi))
-    }
-
-    /// Eye height: closes at 2.30, 5.98 and 6.42 s of a 9.7 s cycle, 70 ms down and 120 ms up, to 8%.
-    private func blink(at time: Double) -> CGFloat {
-        let phase = time.truncatingRemainder(dividingBy: 9.7)
-        for start in [2.30, 5.98, 6.42] {
-            let t = phase - start
-            if t >= 0 && t < 0.07 { return CGFloat(1 - 0.92 * (t / 0.07)) }
-            if t >= 0.07 && t < 0.19 { return CGFloat(0.08 + 0.92 * ((t - 0.07) / 0.12)) }
-        }
-        return 1
-    }
-
-    private func figure(breath: CGFloat, blink: CGFloat) -> some View {
+    private func figure(blinks: Bool) -> some View {
         let pose = PebblePose.of(mood)
         let unit = size / 100
-        let amplitude: CGFloat = mood == .asleep ? 0.025 : 0.011
-        let sy = pose.scaleY * 1.03 * (1 + amplitude * breath)
-        let sx = pose.scaleX * (1 - amplitude * 0.45 * breath)
+        let sy = pose.scaleY * 1.03
+        let sx = pose.scaleX
         let eyesOnly = size < 28
         let tile = PebbleTileShape(exponent: pose.exponent)
         let lineScale: CGFloat = eyesOnly ? 1.1 : 1
@@ -238,7 +218,7 @@ struct PebbleCharacterView: View {
                     .opacity(pose.browOpacity)
             }
         }
-        .scaleEffect(x: 1, y: blink, anchor: UnitPoint(x: 0.5, y: 0.46))
+        .modifier(PebbleBlink(active: blinks))
         return ZStack {
             tile.fill(PebbleCharacter.tile)
                 .overlay {
@@ -269,5 +249,63 @@ struct PebbleCharacterView: View {
         .shadow(color: .black.opacity(0.5), radius: 5 * unit, y: 5 * unit)
         .animation(reduceMotion ? .easeInOut(duration: 0.25) : .spring(duration: 0.44, bounce: 0.28), value: mood)
         .accessibilityHidden(true)
+    }
+}
+
+/// Breathing: the tile swells about 1.1% tall (2.5% asleep) on a 4.8 s cycle (6.5 s asleep),
+/// narrowing by under half as much, anchored at the bottom.
+private struct PebbleBreathing: ViewModifier {
+    let active: Bool
+    let asleep: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if active {
+            let amplitude: CGFloat = asleep ? 0.025 : 0.011
+            let half = (asleep ? 6.5 : 4.8) / 2
+            content.phaseAnimator([false, true]) { view, inhaled in
+                view.scaleEffect(x: inhaled ? 1 - amplitude * 0.45 : 1 + amplitude * 0.45,
+                                 y: inhaled ? 1 + amplitude : 1 - amplitude, anchor: .bottom)
+            } animation: { _ in .easeInOut(duration: half) }
+        } else {
+            content
+        }
+    }
+}
+
+/// Blinking: an uneven cycle of about 9.7 s with a quick double blink. Each blink closes in 70 ms
+/// and opens in 120 ms, to 8% of the eye height.
+private struct PebbleBlink: ViewModifier {
+    let active: Bool
+
+    private enum Phase: CaseIterable {
+        case open, shut, reopened, shutAgain, between, shutQuick
+
+        var height: CGFloat {
+            switch self {
+            case .shut, .shutAgain, .shutQuick: return 0.08
+            default: return 1
+            }
+        }
+
+        var animation: Animation {
+            switch self {
+            case .shut: return .easeIn(duration: 0.07).delay(5.39)
+            case .shutAgain: return .easeIn(duration: 0.07).delay(3.49)
+            case .shutQuick: return .easeIn(duration: 0.07).delay(0.25)
+            default: return .easeOut(duration: 0.12)
+            }
+        }
+    }
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if active {
+            content.phaseAnimator(Phase.allCases) { view, phase in
+                view.scaleEffect(x: 1, y: phase.height, anchor: UnitPoint(x: 0.5, y: 0.46))
+            } animation: { $0.animation }
+        } else {
+            content
+        }
     }
 }

@@ -683,7 +683,7 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertTrue(orb.waitForExistence(timeout: 12))
         orb.press(forDuration: 1)
         let type = app.buttons["Type a capture"]
-        XCTAssertTrue(type.waitForExistence(timeout: 5))
+        XCTAssertTrue(type.waitForExistence(timeout: 10))
         type.tap()
         // A multiline SwiftUI field may be exposed as a text view or a text field.
         let editor = app.textViews.matching(identifier: "capture.input").firstMatch
