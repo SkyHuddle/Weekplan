@@ -126,25 +126,36 @@ jobs:
           fi
           echo "Metal toolchain $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
 
+      # Every run saves under its own key (commit plus run id), and restores the newest entry that matches
+      # the Xcode build and project hash, then the newest for the Xcode build. Because no key is ever reused,
+      # a clean run's fresh DerivedData becomes the newest entry and replaces a stale one for later runs.
+      - name: DerivedData cache key
+        run: |
+          base="ci-fast-dd-v1-${{ runner.os }}-${{ runner.arch }}-$XCODE_BUILD"
+          project="$base-${{ hashFiles('Weekplan.xcodeproj/project.pbxproj', '**/Package.swift', '**/Package.resolved') }}"
+          {
+            echo "DD_CACHE_BASE=$base"
+            echo "DD_CACHE_PROJECT=$project"
+            echo "DD_CACHE_KEY=$project-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}"
+          } >> "$GITHUB_ENV"
+
       - name: Restore DerivedData
         id: restore
         if: ${{ !inputs.clean }}
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/weekplan-dd
-          key: ci-fast-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('Weekplan.xcodeproj/project.pbxproj', '**/Package.swift', '**/Package.resolved') }}-${{ github.sha }}
+          key: ${{ env.DD_CACHE_KEY }}
           restore-keys: |
-            ci-fast-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('Weekplan.xcodeproj/project.pbxproj', '**/Package.swift', '**/Package.resolved') }}-
-            ci-fast-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_BUILD }}-
+            ${{ env.DD_CACHE_PROJECT }}-
+            ${{ env.DD_CACHE_BASE }}-
 
       - name: Record cache state
         env:
           CLEAN: ${{ inputs.clean }}
-          HIT: ${{ steps.restore.outputs.cache-hit }}
           MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
         run: |
           if [[ "$CLEAN" == true ]]; then state="skipped (clean run)"
-          elif [[ "$HIT" == true ]]; then state="exact hit"
           elif [[ -n "$MATCHED" ]]; then state="restored from $MATCHED"
           else state="miss (cold build)"; fi
           echo "DerivedData cache: $state" >> "$RUNNER_TEMP/ci-fast-facts"
@@ -169,11 +180,10 @@ jobs:
         run: echo "upload products $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
 
       - name: Save DerivedData
-        if: ${{ steps.restore.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/weekplan-dd
-          key: ci-fast-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('Weekplan.xcodeproj/project.pbxproj', '**/Package.swift', '**/Package.resolved') }}-${{ github.sha }}
+          key: ${{ env.DD_CACHE_KEY }}
 
       - name: Mark cache save
         run: echo "cache save $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"

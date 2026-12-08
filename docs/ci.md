@@ -64,10 +64,11 @@ gh run watch <run-id> ; gh run view <run-id> --log-failed
    with the list of installed Xcodes if the image drops it. Not "the last `Xcode_26*`" as the old workflow does.
 3. **Metal toolchain**: compile `PebbleMorph.metal` once; download the component only if that fails. Both images
    already have it (3 s on arm64, 12 s on Intel).
-4. **Restore DerivedData** with `actions/cache/restore`. Key:
-   `ci-fast-dd-v1-<os>-<arch>-<Xcode build>-<hash of project.pbxproj, Package.swift, Package.resolved>-<commit>`,
-   falling back to the same prefix without the commit, then without the project hash. Skipped when the dispatch
-   input `clean` is true.
+4. **Restore DerivedData** with `actions/cache/restore`. Each run saves under its own key,
+   `ci-fast-dd-v1-<os>-<arch>-<Xcode build>-<hash of project.pbxproj, Package.swift, Package.resolved>-<commit>-<run id>-<attempt>`,
+   so the restore never hits exactly: it takes the newest entry with the same Xcode build and project hash, then
+   the newest with the same Xcode build. Skipped when the dispatch input `clean` is true. Because keys are never
+   reused, a clean run's DerivedData becomes the newest entry and replaces a stale one for every later run.
 5. **Build for testing** (`macos-build-for-testing.sh`): scheme `Weekplan`, Debug,
    `-destination 'generic/platform=iOS Simulator'`, `ARCHS=<runner arch>`, fixed
    `-derivedDataPath $RUNNER_TEMP/weekplan-dd`, `COMPILATION_CACHE_ENABLE_CACHING=YES`,
@@ -77,7 +78,8 @@ gh run watch <run-id> ; gh run view <run-id> --log-failed
    `Weekplan_iphonesimulator26.5-arm64.xctestrun`) packed with `tar` so executable bits and symlinks survive, as
    artifact `weekplan-build-products-<runner>` (about 13 MB, kept 3 days). F04 can download it and run
    `xcodebuild test-without-building -xctestrun ...` on the same runner type.
-7. **Save DerivedData** under the commit's key, unless the restore was an exact hit. About 108 MB per entry.
+7. **Save DerivedData** under the run's key after a successful build. About 108 MB compressed per entry
+   (342 MB on disk, of which 184 MB is the compilation cache).
 8. **Timing summary**: phase timings and facts (runner, image, Xcode, cache state, build seconds, products size)
    in the job summary and in the log, plus the time the job waited for a runner.
 
