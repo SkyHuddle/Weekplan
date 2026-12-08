@@ -1415,9 +1415,9 @@ struct WeekplanScreen: View {
     private var bottomBar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 0) {
-                tabButton(.plan, icon: "calendar")
-                tabButton(.ideas, icon: "lightbulb")
-                tabButton(.inbox, icon: "tray")
+                tabButton(.plan, icon: "calendar", selectedIcon: "calendar.circle.fill")
+                tabButton(.ideas, icon: "lightbulb", selectedIcon: "lightbulb.fill")
+                tabButton(.inbox, icon: "tray", selectedIcon: "tray.fill")
             }
             .padding(4)
             .weekplanGlass(in: Capsule(), interactive: false, fallback: Color(white: 0.15))
@@ -1483,12 +1483,13 @@ struct WeekplanScreen: View {
         capture = launch(voice: voice, useActiveTag: !showingHistory)
     }
 
-    private func tabButton(_ target: Tab, icon: String) -> some View {
+    private func tabButton(_ target: Tab, icon: String, selectedIcon: String) -> some View {
         let isSelected = tab == target && !showingHistory
+        let glyph = isSelected ? selectedIcon : icon
         return Button { selectDestination(target) } label: {
             VStack(spacing: 2) {
-                Image(systemName: icon)
-                    .symbolVariant(isSelected && target != .plan ? .fill : .none)
+                Image(systemName: glyph)
+                    .symbolRenderingMode(.monochrome)
                     .font(.body.weight(isSelected ? .semibold : .regular))
                 Text(target.rawValue)
                     .font(.caption2.weight(isSelected ? .semibold : .medium))
@@ -1510,7 +1511,7 @@ struct WeekplanScreen: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("dock.\(target.rawValue.lowercased())")
         .accessibilityShowsLargeContentViewer {
-            Label(target.rawValue, systemImage: icon)
+            Label(target.rawValue, systemImage: glyph)
         }
     }
 
