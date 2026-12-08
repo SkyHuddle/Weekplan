@@ -210,6 +210,22 @@ struct RoutineOccurrence: Identifiable, Equatable {
 
     var completedStepCount: Int { spec.steps.filter { completedSteps[$0.id] != nil }.count }
 
+    var nextUncheckedStep: RoutineStep? {
+        spec.steps.first { completedSteps[$0.id] == nil }
+    }
+
+    /// Step timestamps survive relaunch. The occurrence key breaks ties between simultaneous updates.
+    static func resumeCandidate(in visibleOccurrences: [Self], today: RoutineDay) -> Self? {
+        visibleOccurrences.compactMap { occurrence -> (Self, Date)? in
+            guard occurrence.isScheduled, occurrence.scheduledDay == today,
+                  occurrence.completedAt == nil, occurrence.skippedAt == nil,
+                  occurrence.nextUncheckedStep != nil,
+                  let lastCheck = occurrence.spec.steps.compactMap({ occurrence.completedSteps[$0.id] }).max()
+            else { return nil }
+            return (occurrence, lastCheck)
+        }.max { ($0.1, $0.0.id) < ($1.1, $1.0.id) }?.0
+    }
+
     func status(asOf day: RoutineDay) -> RoutineOccurrenceStatus {
         if skippedAt != nil { return .skipped }
         if completedAt != nil { return .completed }

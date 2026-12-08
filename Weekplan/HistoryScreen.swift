@@ -27,11 +27,25 @@ struct EntryLifecycle: Equatable {
     }
 }
 
+/// Only the planning fields touched by a single-task move participate in its Undo.
+struct TaskPlanPosition: Equatable {
+    let day: Date?
+    let minutes: Int?
+    let priorityDay: Int?
+
+    init(_ entry: Entry) {
+        day = entry.plannedDay
+        minutes = entry.minutes
+        priorityDay = entry.priorityDay
+    }
+}
+
 enum EntryFeedback {
     case deleted(Entry)
     case lifecycle(key: UUID, before: EntryLifecycle, after: EntryLifecycle, message: String)
     case rescheduled(from: [UUID: Date], into: Date, priorityDays: [UUID: Int])
     case retimed(key: UUID, day: Date, prior: Int, updated: Int, message: String)
+    case replanned(key: UUID, before: TaskPlanPosition, after: TaskPlanPosition, message: String)
 
     var message: String {
         switch self {
@@ -39,6 +53,7 @@ enum EntryFeedback {
         case .lifecycle(_, _, _, let message): return message
         case .rescheduled(let from, _, _): return from.count == 1 ? "Moved 1 task" : "Moved \(from.count) tasks"
         case .retimed(_, _, _, _, let message): return message
+        case .replanned(_, _, _, let message): return message
         }
     }
 }
@@ -56,6 +71,9 @@ struct EntryFeedbackBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
+            if completedAt != nil {
+                CompletionMark(completed: true)
+            }
             Text(feedback.message)
                 .foregroundStyle(Theme.muted)
                 .accessibilityAddTraits(.updatesFrequently)

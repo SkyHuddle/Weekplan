@@ -344,6 +344,34 @@ private struct WeekplanGlassEffect<S: Shape>: ViewModifier {
     }
 }
 
+struct CompletionMark: View {
+    let completed: Bool
+
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let mint = Color(red: 114 / 255, green: 244 / 255, blue: 172 / 255)
+    private let evergreen = Color(red: 20 / 255, green: 58 / 255, blue: 42 / 255)
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let outline = contrast == .increased ? Color.white : Theme.muted
+        ZStack {
+            shape.fill(completed ? evergreen : .clear)
+            shape.strokeBorder(completed ? mint.opacity(contrast == .increased ? 1 : 0.72) : outline,
+                               lineWidth: contrast == .increased ? 2 : 1.5)
+            Image(systemName: "checkmark")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(mint)
+                .scaleEffect(reduceMotion || completed ? 1 : 0.78)
+                .opacity(completed ? 1 : 0)
+        }
+        .frame(width: 22, height: 22)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: completed)
+        .accessibilityHidden(true)
+    }
+}
+
 struct Line: View {
     var body: some View { Rectangle().fill(Theme.line).frame(height: 0.5).accessibilityHidden(true) }
 }

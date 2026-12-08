@@ -73,8 +73,24 @@ private func verifyRoutineExamples() throws {
                        "Logging the AM slot must leave the PM slot untouched.")
     try requireRoutine(try store.occurrences(on: tuesday).allSatisfy { $0.completedStepCount == 0 }, "The next day starts fresh.")
 
+    let resumable = RoutineOccurrence.resumeCandidate(in: savedMonday, today: monday)
+    try requireRoutine(resumable?.id == first.id && resumable?.nextUncheckedStep?.id == moisturize.id,
+                       "Resume opens the partial occurrence at its first unchecked step.")
+    try requireRoutine(RoutineOccurrence.resumeCandidate(in: savedMonday, today: tuesday) == nil,
+                       "Yesterday’s partial occurrence must not take over today’s resume action.")
+    let eveningCheck = try store.toggle(second, stepID: moisturize.id, now: mondayAtNoon.addingTimeInterval(60))
+    let twoPartial = try store.occurrences(on: monday)
+    let latest = RoutineOccurrence.resumeCandidate(in: twoPartial, today: monday)
+    try requireRoutine(latest?.id == second.id && latest?.nextUncheckedStep?.id == cleanse.id,
+                       "The latest checked slot wins even when its steps were completed out of order.")
+    try requireRoutine(RoutineOccurrence.resumeCandidate(in: twoPartial.filter { $0.id == first.id }, today: monday)?.id == first.id,
+                       "Only visible occurrences are eligible for resume.")
+    try store.undo(eveningCheck)
+
     let completion = try store.markAllDone(partial, now: tuesdayAtNoon)
     let recorded = try store.occurrences(on: monday).first { $0.id == first.id }!
+    try requireRoutine(RoutineOccurrence.resumeCandidate(in: [recorded], today: monday) == nil,
+                       "A completed occurrence has no resume action.")
     try requireRoutine(recorded.completedAt == tuesdayAtNoon && recorded.completedSteps[cleanse.id] == mondayAtNoon,
                        "Late completion preserves the original scheduled day and each recording timestamp.")
     let reopened = try store.reopen(recorded, now: tuesdayAtNoon)

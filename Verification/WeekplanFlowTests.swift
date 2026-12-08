@@ -177,9 +177,18 @@ final class WeekplanFlowTests: XCTestCase {
         app.launch()
 
         let complete = app.buttons["Mark Pick up groceries done"]
+        let progress = app.descendants(matching: .any)["plan.openDay.progress"].firstMatch
         XCTAssertTrue(complete.waitForExistence(timeout: 12))
         complete.tap()
+        let undo = app.buttons["Undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.value as? String, "1 of 3 tasks completed")
         XCTAssertFalse(complete.exists)
+        undo.tap()
+        XCTAssertTrue(complete.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
+        complete.tap()
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
         app.buttons["plan.weekRange"].tap()
         app.buttons["History"].tap()
 
@@ -189,6 +198,40 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["history.empty"].waitForExistence(timeout: 5))
         app.buttons["Back to Plan"].tap()
         XCTAssertTrue(complete.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
+    }
+
+    @MainActor
+    func testMissedTaskCanMoveToInboxAndUndoRestoresItsOriginalTime() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let thursday = app.buttons["plan.date.5"]
+        XCTAssertTrue(thursday.waitForExistence(timeout: 15))
+        thursday.tap()
+        let title = app.buttons["Bins"]
+        let completion = app.buttons["Mark Bins done"]
+        let time = app.buttons["Replan Bins"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        let originalTime = time.value as? String
+        XCTAssertNotNil(originalTime)
+        time.tap()
+        let move = app.buttons["Move to Inbox"]
+        XCTAssertTrue(move.waitForExistence(timeout: 5))
+        move.tap()
+        let undo = app.buttons["Undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertFalse(completion.exists)
+        XCTAssertTrue(app.buttons["Mark Dentist done"].exists)
+        app.buttons["dock.inbox"].tap()
+        XCTAssertEqual(app.buttons.matching(identifier: "Bins").count, 1)
+        undo.tap()
+        XCTAssertFalse(title.exists)
+        app.buttons["dock.plan"].tap()
+        thursday.tap()
+        XCTAssertTrue(completion.waitForExistence(timeout: 5))
+        XCTAssertEqual(time.value as? String, originalTime)
     }
 
     @MainActor
@@ -324,6 +367,7 @@ final class WeekplanFlowTests: XCTestCase {
 
         app.buttons["plan.date.2"].tap()
         XCTAssertTrue(app.buttons["Mark Review the homepage done"].waitForExistence(timeout: 5))
+        XCTAssertEqual(routine.label, "Resume Morning reset")
         XCTAssertEqual(routine.value as? String, "2 of 4 steps")
         routine.tap()
         XCTAssertTrue(app.buttons["routine.done"].waitForExistence(timeout: 5))
@@ -334,6 +378,18 @@ final class WeekplanFlowTests: XCTestCase {
             XCTAssertEqual(step.value as? String == "Done", index < 2)
         }
         attachPlan(app, named: "Blue Hour - Routine sheet")
+        let nextStep = app.buttons["Make the bed"]
+        XCTAssertTrue(nextStep.isHittable)
+        XCTAssertEqual(nextStep.value as? String, "Next. Not checked off")
+        nextStep.tap()
+        XCTAssertEqual(nextStep.value as? String, "Done")
+        app.buttons["routine.done"].tap()
+        XCTAssertEqual(routine.value as? String, "3 of 4 steps")
+        routine.tap()
+        let lastStep = app.buttons["Review today’s schedule"]
+        XCTAssertTrue(lastStep.waitForExistence(timeout: 5))
+        XCTAssertEqual(lastStep.value as? String, "Next. Not checked off")
+        XCTAssertTrue(lastStep.isHittable)
     }
 
     @MainActor
