@@ -125,6 +125,20 @@ green; only the old timing-summary script failed), warm
 [48176741652](https://github.com/SkyHuddle/Weekplan/actions/runs/48176741652) (all green). Linux has no cache, so
 both of its runs are "cold"; most of its time is pulling the Swift container.
 
+Then the final configuration (arm64 only, one cache entry per run), four more runs:
+
+| Run | Kind | Waited for a runner | `build-for-testing` (SwiftCompile) | macOS job | Linux job |
+|---|---|---:|---:|---:|---:|
+| [48178534112](https://github.com/SkyHuddle/Weekplan/actions/runs/48178534112) | push, warm | **5 min 3 s** | 39 s (0.4 s) | 1 min 21 s | 51 s |
+| [48179768333](https://github.com/SkyHuddle/Weekplan/actions/runs/48179768333) | dispatch `clean=true`, cold | 3 s | 52 s (49.3 s) | 1 min 17 s | 45 s |
+| [48180250207](https://github.com/SkyHuddle/Weekplan/actions/runs/48180250207) | push, warm | 2 s | 41 s (0.5 s) | 1 min 24 s | 43 s |
+| [48180603733](https://github.com/SkyHuddle/Weekplan/actions/runs/48180603733) | push, warm | 2 s | 35 s (0.3 s) | 1 min 23 s | 42 s |
+
+Summary for the chosen setup: **macOS cold about 1 min 15 s to 1 min 55 s, warm about 1 min 20 s** of job time
+(the cold build itself varies between 50 and 78 s from one virtual machine to the next). **Linux about 45 s**, of
+which about 37 s is starting the container. Each job's summary page shows the same table of phases, the cache
+state, the Xcode and Swift versions, and how long the job waited for a runner.
+
 The plan's target was a warm run of 10 to 15 minutes on macOS and under 5 on Linux. Both lanes come in far below
 that. The old workflow's 14 to 15 minute "build" step (15 min 7 s in run 48171178646 on Intel) compiles the same
 code; the difference is most likely that it builds while a freshly booted iOS 26 simulator is still settling on a
@@ -157,11 +171,12 @@ Why arm64:
 - The iOS 27 SDK is already arm64-only: Xcode 27 ships on a separate `xcode-27` label (arm64 only). The plan's
   "unverified" guess is confirmed.
 
-The cost of arm64 is queueing. Measured: 2 s in run 1, but **5 min 5 s** in run 2 while the Intel job of the
-same run started in 4 s, with only two other macOS jobs running in this repository (well under the cap,
-unless other repositories of the same account were using it). On 7 December a `macos-26`
-job got no runner for 15 minutes before it was cancelled, which is why the screenshot workflow moved to Intel.
-Intel queues were 2 to 5 s whenever this repository was not already running several macOS jobs.
+The cost of arm64 is queueing. Six `macos-26` jobs today waited 2 s, **5 min 5 s**, **5 min 3 s**, 3 s, 2 s and
+2 s for a runner. During the first long wait the Intel job of the same run started in 4 s, with only two other
+macOS jobs running in this repository, so it was the arm64 pool and not the concurrency cap (unless other
+repositories of the same account were using it). On 7 December a `macos-26` job got no runner for 15 minutes
+before it was cancelled, which is why the screenshot workflow moved to Intel. Intel queues were 2 to 5 s whenever
+this repository was not already running several macOS jobs.
 
 So the queue, not the build, decides how quickly feedback arrives. If arm64 queueing keeps costing minutes, switch
 the fast lane to Intel **without a commit**: set the repository variable `CI_FAST_MAC_RUNNER` to
