@@ -26,6 +26,9 @@
 		100000000000000000000020 /* RoutineCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000020; };
 		100000000000000000000021 /* PlanningPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000021; };
 		100000000000000000000022 /* RoutineAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000022; };
+		100000000000000000000023 /* TodayViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000024; };
+		100000000000000000000024 /* Archivo-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000025; };
+		100000000000000000000025 /* Archivo-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000026; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -62,6 +65,9 @@
 		200000000000000000000021 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanningPreferences.swift; sourceTree = "<group>"; };
 		200000000000000000000022 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutineAvailability.swift; sourceTree = "<group>"; };
 		200000000000000000000023 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		200000000000000000000024 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayViews.swift; sourceTree = "<group>"; };
+		200000000000000000000025 = {isa = PBXFileReference; lastKnownFileType = file; path = "Fonts/Archivo-Variable.ttf"; sourceTree = "<group>"; };
+		200000000000000000000026 = {isa = PBXFileReference; lastKnownFileType = text; path = "Fonts/Archivo-OFL.txt"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -87,6 +93,9 @@
 				200000000000000000000021,
 				200000000000000000000022,
 				200000000000000000000023,
+				200000000000000000000024,
+				200000000000000000000025,
+				200000000000000000000026,
 				200000000000000000000010,
 			);
 			path = Weekplan;
@@ -165,6 +174,7 @@
 				100000000000000000000020,
 				100000000000000000000021,
 				100000000000000000000022,
+				100000000000000000000023,
 				100000000000000000000010,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -181,7 +191,7 @@
 		500000000000000000000002 = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (100000000000000000000008);
+			files = (100000000000000000000008, 100000000000000000000024, 100000000000000000000025);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */

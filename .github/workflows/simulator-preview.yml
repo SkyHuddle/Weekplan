@@ -4,6 +4,11 @@ on:
   push:
     branches: [simulator-preview]
   workflow_dispatch:
+    inputs:
+      skip_tests:
+        description: Build and capture screens only, without the iPhone interaction tests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(contains(github.event.head_commit.message, '[plan only]') && '["preview"]' || '["preview","typed-capture"]') }}
+        shard: ${{ fromJSON((inputs.skip_tests || contains(github.event.head_commit.message, '[plan only]')) && '["preview"]' || '["preview","typed-capture"]') }}
     runs-on: macos-26-intel
     timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || 55 }}
     env:
@@ -169,6 +174,13 @@ jobs:
             --batteryState discharging --batteryLevel 100 || true
           xcrun simctl install "$simulator" "$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app"
           mkdir -p screenshots
+          # Today in the mock's states: fixed sample week and clock, kept only once the expected text is on screen.
+          bash Verification/capture-today.sh "$simulator" "$app" screenshots ||
+            echo "::warning::Some Today screens were not captured; see the -unmatched frames"
+          xcrun simctl ui "$simulator" appearance light
+          xcrun simctl status_bar "$simulator" override --time '9:41' --dataNetwork wifi \
+            --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
+            --batteryState discharging --batteryLevel 100 || true
           bash Verification/capture-blue-hour.sh "$simulator" "$app" screenshots
 
           xcrun simctl io "$simulator" recordVideo --codec=h264 --force screenshots/13-cold-launch.mov &
@@ -246,6 +258,7 @@ jobs:
           retention-days: 14
 
       - name: Run iPhone interaction checks
+        if: ${{ !inputs.skip_tests }}
         timeout-minutes: 32
         env:
           SHARD: ${{ matrix.shard }}

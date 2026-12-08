@@ -104,6 +104,10 @@ struct WeekplanApp: App {
             WeekplanScreen(demo: demo)
                 .tint(.white)
                 .preferredColorScheme(.dark)
+                #if DEBUG
+                // Screenshots of the Reduce Transparency fallback without changing simulator settings.
+                .environment(\.weekplanSolidGlass, demo && ProcessInfo.processInfo.arguments.contains("--preview-solid-glass"))
+                #endif
         }
         .modelContainer(for: [Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self,
                               RoutineDefinition.self, RoutineRevision.self, RoutineOccurrenceRecord.self,
@@ -124,6 +128,20 @@ enum Theme {
     static let line = Color.white.opacity(0.10)
     static let rowTitle = Font.subheadline.weight(.semibold)
     static let rowMetadata = Font.footnote
+
+    // Today
+    static let todayCanvas = Color.black
+    static let todayCard = Color(red: 19 / 255, green: 19 / 255, blue: 22 / 255)
+    static let todaySolidControl = Color(red: 28 / 255, green: 28 / 255, blue: 31 / 255)
+    static let nextBlue = Color(red: 127 / 255, green: 178 / 255, blue: 1)
+    static let overdueRed = Color(red: 1, green: 69 / 255, blue: 58 / 255)
+    static let todayDim = Color.white.opacity(0.62)
+
+    /// The typeface of the date line on Today, and nothing else. Archivo ExtraBold at width 112;
+    /// the system bold face is used when the bundled font cannot be loaded.
+    static func dateTitle(size: CGFloat) -> Font {
+        DisplayFace.archivo(weight: 800, width: 112, size: size) ?? .system(size: size, weight: .bold)
+    }
 }
 
 struct Pebble: View {
@@ -319,11 +337,12 @@ private struct WeekplanGlassEffect<S: Shape>: ViewModifier {
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.weekplanSolidGlass) private var forcedSolid
 
     @ViewBuilder
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
-        if #available(iOS 26, *), !reduceTransparency, contrast == .standard {
+        if #available(iOS 26, *), !reduceTransparency, !forcedSolid, contrast == .standard {
             let material = tint.map { Glass.regular.tint($0) } ?? Glass.regular
             content.glassEffect(material.interactive(interactive), in: shape)
         } else {

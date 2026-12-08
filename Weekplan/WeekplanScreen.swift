@@ -43,15 +43,19 @@ struct WeekplanScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .title2) private var plannerWordmarkSize: CGFloat = 26
     @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 32
-    @ScaledMetric(relativeTo: .body) private var dateNumberSize: CGFloat = 18
     @ScaledMetric(relativeTo: .body) private var taskTitleSize: CGFloat = 17
+    @ScaledMetric(relativeTo: .largeTitle) private var dateTitleSize: CGFloat = 26.25
+    @ScaledMetric(relativeTo: .title2) private var greetingSize: CGFloat = 22.5
     @Query(sort: \Entry.created) private var entries: [Entry]
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
     @Query(sort: \ReviewSession.changedAt, order: .reverse) private var sessions: [ReviewSession]
+    // Routine rows on Today read through RoutineStore; these queries only make the view refresh when routines change.
+    @Query private var routineDefinitions: [RoutineDefinition]
+    @Query private var routineRevisions: [RoutineRevision]
+    @Query private var routineRecords: [RoutineOccurrenceRecord]
     @AppStorage("weekStartsOn") private var firstWeekday = 2
     @State private var tab: Tab = .plan
     @Namespace private var dockSelection
-    @Namespace private var railSelection
     @State private var showingHistory = false
     @State private var historyRoutineRefresh = 0
     @State private var filter: UUID?
@@ -66,7 +70,10 @@ struct WeekplanScreen: View {
     @State private var completionPulse = 0
     @State private var finishingRows: [UUID: Date] = [:]
     @State private var completionDay = Date.now
-    @State private var showingCompletedTasks = false
+    @State private var showingDone = false
+    @State private var foldedParts: Set<String> = []
+    @State private var routineIssue: String?
+    @State private var previewScroll: String?
     @State private var showingCompletedIdeas = false
     @State private var seeded = false
     @State private var saveError = false
@@ -76,12 +83,8 @@ struct WeekplanScreen: View {
     @State private var showingWeekJump = false
     @State private var weekJumpDate = Date.now
     private let leadingColumnWidth: CGFloat = 44
-    private let planStackInset: CGFloat = 16
     private let dayPanelInset: CGFloat = 14
     private let planCanvas = Theme.background
-    private var dayBlue: Color { contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue }
-    @ScaledMetric(relativeTo: .body) private var planGlowHeight: CGFloat = 300
-
     private let dayPanelAccent = Color(red: 0.30, green: 0.73, blue: 0.98)
 
     private var calendar: Calendar {
@@ -98,12 +101,31 @@ struct WeekplanScreen: View {
     private var usesPremiumDayPreview: Bool {
         demo && ProcessInfo.processInfo.arguments.contains("--preview-premium-day")
     }
+
+    /// The Today design's sample week: Monday, December 7, 2026.
+    private var usesTodayPreview: Bool {
+        demo && ProcessInfo.processInfo.arguments.contains("--preview-today")
+    }
+
+    private func previewArgument(_ name: String) -> String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard demo, let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }
+        return arguments[index + 1]
+    }
+
+    /// `--preview-clock 08:42` fixes the demo's clock for screenshots.
+    private var previewClockMinutes: Int? {
+        guard let value = previewArgument("--preview-clock") else { return nil }
+        let parts = value.split(separator: ":").compactMap { Int($0) }
+        guard parts.count == 2, (0..<24).contains(parts[0]), (0..<60).contains(parts[1]) else { return nil }
+        return parts[0] * 60 + parts[1]
+    }
     #endif
 
     private var today: Date {
         if demo {
             #if DEBUG
-            if usesBlueHourPreview {
+            if usesBlueHourPreview || usesTodayPreview {
                 return calendar.date(from: DateComponents(year: 2026, month: 12, day: 7)) ?? .now
             }
             if usesPremiumDayPreview {
@@ -261,6 +283,7 @@ struct WeekplanScreen: View {
                 .tint(.white)
             }
         }
+        .sheet(isPresented: $showingWeekJump) { weekJumpSheet }
         .fullScreenCover(item: $capture) { launch in
             CaptureScreen(
                 launch: launch,
@@ -278,6 +301,9 @@ struct WeekplanScreen: View {
         .alert("Couldn’t save the change", isPresented: $saveError) {
             Button("OK", role: .cancel) {}
         }
+        .alert("Couldn’t update routine", isPresented: Binding(
+            get: { routineIssue != nil }, set: { if !$0 { routineIssue = nil } }
+        )) { Button("OK", role: .cancel) {} } message: { Text(routineIssue ?? "") }
         .sensoryFeedback(.impact(weight: .light, intensity: 0.65), trigger: completionPulse)
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             completionDay = .now
@@ -285,12 +311,30 @@ struct WeekplanScreen: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { completionDay = .now }
         }
+        // Each day and filter opens with every part of the day unfolded.
+        .onChange(of: selected) { _, _ in foldedParts = [] }
+        .onChange(of: filter) { _, _ in foldedParts = [] }
         .task {
             seedDemo()
             #if DEBUG
             guard demo else { return }
             let arguments = ProcessInfo.processInfo.arguments
-            if usesPremiumDayPreview, arguments.contains("--preview-premium-checklist") {
+            if usesTodayPreview {
+                if let name = previewArgument("--preview-filter") {
+                    filter = try? TagStore(context: context).index().resolve(name)?.key
+                }
+                if let text = previewArgument("--preview-day") {
+                    let parts = text.split(separator: "-").compactMap { Int($0) }
+                    if parts.count == 3,
+                       let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) {
+                        select(date)
+                    }
+                }
+                if let target = previewArgument("--preview-scroll") {
+                    try? await Task.sleep(for: .milliseconds(700))
+                    previewScroll = target
+                }
+            } else if usesPremiumDayPreview, arguments.contains("--preview-premium-checklist") {
                 sheet = .routineFocus(today)
             } else if usesBlueHourPreview, arguments.contains("--preview-blue-light"),
                let tuesday = calendar.date(byAdding: .day, value: 1, to: today) {
@@ -342,59 +386,31 @@ struct WeekplanScreen: View {
         }
     }
 
+    @ViewBuilder
     private var plannerPage: some View {
-        VStack(spacing: 0) {
-            header
-            if tab != .plan, !tags.isEmpty { tagFilters }
-            if tab != .plan, !waitingReviews.isEmpty { waitingReviewButton }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: tab == .plan ? 0 : nil) {
-                        Color.clear.frame(height: 0).id("top")
-                        switch tab {
-                        case .plan: weekStack
-                        case .ideas: ideaList
-                        case .inbox: inboxList
+        if tab == .plan {
+            todayPage
+        } else {
+            VStack(spacing: 0) {
+                header
+                if !tags.isEmpty { tagFilters }
+                if !waitingReviews.isEmpty { waitingReviewButton }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack {
+                            Color.clear.frame(height: 0).id("top")
+                            if tab == .ideas { ideaList } else { inboxList }
                         }
+                        .padding(.bottom, dockHeight)
                     }
-                    .padding(.bottom, dockHeight)
-                }
-                .coordinateSpace(name: "planViewport")
-                .scrollIndicators(.hidden)
-                .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
-                .onChange(of: earlierTimeProposal?.entryKey) { _, key in
-                    if let key { proxy.scrollTo(EarlierFocus.proposal(key)) }
+                    .scrollIndicators(.hidden)
+                    .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
+                    .onChange(of: earlierTimeProposal?.entryKey) { _, key in
+                        if let key { proxy.scrollTo(EarlierFocus.proposal(key)) }
+                    }
                 }
             }
         }
-        .background {
-            if tab == .plan { planBackdrop }
-        }
-    }
-
-    private var planBackdrop: some View {
-        GeometryReader { geometry in
-            let height = isDayHeaderScrolledAway ? geometry.safeAreaInsets.top + 68 : min(planGlowHeight, geometry.size.height * 0.53)
-            let radius = min(geometry.size.width * 0.88, height * 1.5)
-            ZStack {
-                LinearGradient(colors: [Color(red: 0.05, green: 0.09, blue: 0.32), Theme.background],
-                               startPoint: .top, endPoint: .bottom)
-                RadialGradient(stops: [
-                    .init(color: dayBlue, location: 0),
-                    .init(color: dayBlue.opacity(0.83), location: 0.32),
-                    .init(color: .clear, location: 1)
-                ], center: UnitPoint(x: 0.58, y: 0.16), startRadius: 0, endRadius: radius)
-            }
-            .frame(height: height)
-            .mask(LinearGradient(stops: [
-                .init(color: .white, location: 0),
-                .init(color: .white, location: 0.46),
-                .init(color: .clear, location: 1)
-            ], startPoint: .top, endPoint: .bottom))
-        }
-        .ignoresSafeArea(edges: .top)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     private func quickAddTask(on day: Date?) {
@@ -575,60 +591,12 @@ struct WeekplanScreen: View {
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
-        .sheet(isPresented: $showingWeekJump) { weekJumpSheet }
     }
 
     private func addDayTask(_ date: Date) -> some View {
         icon("plus", label: "Add a task") { quickAddTask(on: date) }
             .accessibilityHint("Adds a task to the selected date")
             .accessibilityIdentifier("plan.addTask")
-    }
-
-    private var todayShortcut: some View {
-        Button { select(today) } label: {
-            Text("Today")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 3)
-                .background(Color(white: 0.17), in: Capsule())
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .accessibilityLabel("Return to today")
-        .accessibilityIdentifier("plan.returnToday")
-    }
-
-    private func dateStrip(for day: Date, schedule: [Date: [Entry]]) -> some View {
-        ViewThatFits(in: .horizontal) {
-            railSurface { dateCells(for: day, schedule: schedule, selectionID: "inset").simultaneousGesture(weekPagingGesture) }
-                .padding(.horizontal, planStackInset)
-            railSurface { dateCells(for: day, schedule: schedule, selectionID: "compact").simultaneousGesture(weekPagingGesture) }
-                .padding(.horizontal, 3)
-            railSurface {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal) {
-                        dateCells(for: day, schedule: schedule, selectionID: "scrolling").fixedSize(horizontal: true, vertical: false)
-                    }
-                    .scrollIndicators(.hidden)
-                    .onChange(of: day, initial: true) {
-                        proxy.scrollTo(calendar.startOfDay(for: day), anchor: .center)
-                    }
-                }
-            }
-            .padding(.horizontal, 3)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Week dates")
-        .accessibilityIdentifier("plan.dateRail")
-        .accessibilityAction(named: Text("Previous week")) { moveWeek(-1) }
-        .accessibilityAction(named: Text("Next week")) { moveWeek(1) }
-    }
-
-    private func railSurface<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        content()
-            .padding(.horizontal, 2)
-            .padding(.vertical, 3)
     }
 
     private var weekPagingGesture: some Gesture {
@@ -642,36 +610,39 @@ struct WeekplanScreen: View {
         }
     }
 
-    private var weekRange: some View {
-        Menu {
-            Section {
-                Button("Today", systemImage: "calendar") { select(today) }
-                Button("Jump to date", systemImage: "calendar.badge.clock") {
-                    weekJumpDate = openDay
-                    showingWeekJump = true
-                }
-                Button("Previous week", systemImage: "chevron.backward") { moveWeek(-1) }
-                Button("Next week", systemImage: "chevron.forward") { moveWeek(1) }
+    /// The date line opens the planner's week, filter and routine shortcuts.
+    @ViewBuilder
+    private var dateMenuItems: some View {
+        Section {
+            if !calendar.isDate(openDay, inSameDayAs: today) {
+                Button("Today", systemImage: "arrow.uturn.backward") { select(today) }
             }
-            weekActions
-            planTools
-        } label: {
-            HStack(spacing: 6) {
-                Text(weekLabel)
-                    .font(.caption.weight(.semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.55)
-                    .fixedSize(horizontal: false, vertical: true)
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.medium))
-                    .accessibilityHidden(true)
+            Button("Jump to date", systemImage: "calendar.badge.clock") {
+                weekJumpDate = openDay
+                showingWeekJump = true
             }
-            .foregroundStyle(Theme.muted)
-            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
+            Button("Previous week", systemImage: "chevron.backward") { moveWeek(-1) }
+            Button("Next week", systemImage: "chevron.forward") { moveWeek(1) }
         }
-        .accessibilityIdentifier("plan.weekRange")
-        .accessibilityHint("Browse weeks and planner shortcuts")
+        if !tags.isEmpty {
+            Section("Filter") {
+                tagMenuButton(nil)
+                ForEach(tags, id: \.key) { tagMenuButton($0) }
+                Button("Manage tags", systemImage: "tag") { sheet = .tags }
+            }
+        }
+        weekActions
+        planTools
+    }
+
+    private func tagMenuButton(_ tag: WeekTag?) -> some View {
+        let selected = tag?.key == activeTag?.key
+        let name = tag?.name ?? "All tags"
+        return Button { selectTag(tag?.key) } label: {
+            if selected { Label(name, systemImage: "checkmark") } else { Text(name) }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("plan.tag.\(tag?.key.uuidString ?? "all")")
     }
 
     private var weekJumpSheet: some View {
@@ -753,86 +724,6 @@ struct WeekplanScreen: View {
         }
     }
 
-    private func dateCells(for selectedDay: Date, schedule: [Date: [Entry]], selectionID: String) -> some View {
-        return HStack(spacing: 0) {
-            ForEach(PlanningWeek(calendar: calendar, selected: selectedDay).days, id: \.self) { day in
-                let isSelected = calendar.isDate(day, inSameDayAs: selectedDay)
-                let isToday = calendar.isDate(day, inSameDayAs: today)
-                let taskCount = schedule[day]?.count ?? 0
-                let spokenDate = day.formatted(date: .complete, time: .omitted)
-                Button { select(day) } label: {
-                    dateLabel(day, selected: isSelected, isToday: isToday, hasTasks: taskCount > 0,
-                              selectionID: selectionID)
-                }
-                .accessibilityLabel(isToday ? "Today, \(spokenDate)" : spokenDate)
-                .accessibilityValue(taskCount == 1 ? "1 scheduled task" : "\(taskCount) scheduled tasks")
-                .accessibilityIdentifier("plan.date.\(calendar.component(.weekday, from: day))")
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-                .id(day)
-            }
-        }
-    }
-
-    private func dateLabel(_ day: Date, selected: Bool, isToday: Bool, hasTasks: Bool,
-                           selectionID: String) -> some View {
-        VStack(spacing: 1) {
-            Text(day.formatted(.dateTime.weekday(.abbreviated)))
-                .font(.caption2.weight(.semibold))
-                .tracking(0.45)
-                .foregroundStyle(selected ? .white : Theme.muted)
-            Text(day, format: .dateTime.day())
-                .font(.system(size: dateNumberSize, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 3)
-        .padding(.bottom, 6)
-        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 48)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-            Group {
-                if selected {
-                    shape.fill(Theme.raised)
-                        .overlay { shape.strokeBorder(.white.opacity(contrast == .increased ? 0.65 : 0.16)) }
-                        .matchedGeometryEffect(id: selectionID, in: railSelection,
-                                               isSource: calendar.isDate(day, inSameDayAs: openDay))
-                }
-            }
-            .padding(.horizontal, 2)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-        .overlay(alignment: .bottom) {
-            Group {
-                if isToday {
-                    Circle().strokeBorder(.white, lineWidth: 1.2).frame(width: 5, height: 5)
-                } else if hasTasks, !selected {
-                    Circle().fill(.white.opacity(0.48)).frame(width: 3, height: 3)
-                }
-            }
-            .frame(height: 4)
-            .padding(.bottom, 3)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-        .contentShape(Rectangle())
-    }
-
-    private var weekLabel: String {
-        guard let start = week.days.first, let end = week.days.last else { return "" }
-        if !calendar.isDate(start, equalTo: end, toGranularity: .year) {
-            let style = Date.FormatStyle.dateTime.month(.abbreviated).day().year()
-            return "\(start.formatted(style)) – \(end.formatted(style))"
-        }
-        let first = start.formatted(.dateTime.month(.abbreviated).day())
-        let last = calendar.isDate(start, equalTo: end, toGranularity: .month)
-            ? end.formatted(.dateTime.day()) : end.formatted(.dateTime.month(.abbreviated).day())
-        let year = calendar.isDate(end, equalTo: today, toGranularity: .year)
-            ? "" : ", \(end.formatted(.dateTime.year()))"
-        return "\(first) – \(last)\(year)"
-    }
-
     private var weekSchedule: [Date: [Entry]] {
         let calendar = self.calendar
         let tagIndex = index
@@ -857,149 +748,1137 @@ struct WeekplanScreen: View {
         return schedule
     }
 
-    private var weekStack: some View {
+    // MARK: - Today
+
+    private struct TodayDaypart {
+        let label: String
+        var tasks: [Entry] = []
+        /// Routines still open in this part of the day.
+        var routines: [RoutineOccurrence] = []
+        var routineTotal = 0
+        var routineDone = 0
+    }
+
+    private enum DoneItem: Identifiable {
+        case task(Entry)
+        case routine(RoutineOccurrence)
+
+        var id: String {
+            switch self {
+            case .task(let entry): return "task-\(entry.key.uuidString)"
+            case .routine(let occurrence): return "routine-\(occurrence.id)"
+            }
+        }
+    }
+
+    private typealias NextStart = (key: UUID, minutes: Int)
+
+    /// Space from the top of the scroll view to the bottom of the slim week strip pinned under the top bar.
+    private var compactHeaderHeight: CGFloat {
+        TodayMetrics.controlSize - TodayMetrics.topBarLift + TodayMetrics.slimStripGap + TodayMetrics.slimStripHeight
+            + (activeTag == nil ? 0 : 52)
+    }
+
+    private var todayPage: some View {
         let schedule = weekSchedule
-        return VStack(alignment: .leading, spacing: 0) {
-            BlueHourPager(day: calendar.startOfDay(for: openDay), calendar: calendar, select: select) { date in
-                let planned = schedule[date, default: []]
-                let completed = planned.filter { EntryLifecycle($0).isComplete }.count
-                openDayHeader(for: date, completed: completed, total: planned.count)
-            } agenda: { date in
-                VStack(spacing: 0) {
-                    dateStrip(for: date, schedule: schedule)
-                    if !waitingReviews.isEmpty { waitingReviewButton }
-                    openDayBody(for: date, entries: schedule[date, default: []])
-                        .padding(.horizontal, planStackInset)
-                        .padding(.top, 6)
-                }
-            }
-            if calendar.isDate(openDay, inSameDayAs: today) {
-                completedToday(for: .plan, expanded: $showingCompletedTasks)
-                    .padding(.horizontal, 20)
-            }
-        }
-    }
-
-    private func openDayBody(for date: Date, entries: [Entry]) -> some View {
-        let tasks = entries.sorted { ($0.minutes ?? 1440, $0.created) < ($1.minutes ?? 1440, $1.created) }
-        let grouped = Dictionary(grouping: tasks) { entry in
-            guard let minutes = entry.minutes else { return "Anytime" }
-            if minutes < 12 * 60 { return "Morning" }
-            if minutes < 17 * 60 { return "Afternoon" }
-            return "Evening"
-        }
-        return VStack(alignment: .leading, spacing: 0) {
-            tagFilters
-            RoutineDaySection(store: routineStore, date: date, calendar: calendar, filter: activeTag?.key,
-                              referenceToday: today, resume: { sheet = .routineOccurrence($0, resuming: true) }) {
-                sheet = .routineFocus(date)
-            }
-            .padding(.horizontal, dayPanelInset)
-
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(["Morning", "Afternoon", "Evening", "Anytime"], id: \.self) { label in
-                    if let items = grouped[label] {
-                        daypart(label, items: items, on: date)
-                        .padding(.trailing, dayPanelInset)
+        return GeometryReader { geometry in
+            let safeTop = geometry.safeAreaInsets.top
+            ZStack(alignment: .top) {
+                Theme.todayCanvas.ignoresSafeArea()
+                TodayBleed()
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .ignoresSafeArea()
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            Color.clear.frame(height: 0).id("top")
+                            Color.clear.frame(height: TodayMetrics.controlSize - TodayMetrics.topBarLift)
+                            BlueHourPager(day: calendar.startOfDay(for: openDay), calendar: calendar, select: select) { date in
+                                todayHeader(for: date, schedule: schedule)
+                            } agenda: { date in
+                                todayAgenda(for: date, schedule: schedule)
+                            }
+                        }
+                        .padding(.bottom, dockHeight + 24)
+                    }
+                    .coordinateSpace(name: "planViewport")
+                    .scrollIndicators(.hidden)
+                    .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
+                    .onChange(of: earlierTimeProposal?.entryKey) { _, key in
+                        if let key { proxy.scrollTo(EarlierFocus.proposal(key)) }
+                    }
+                    .onChange(of: previewScroll) { _, target in
+                        if let target { proxy.scrollTo("daypart.\(target)", anchor: .top) }
                     }
                 }
+                if isDayHeaderScrolledAway {
+                    TodayCompactBand(height: safeTop + compactHeaderHeight)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .ignoresSafeArea()
+                        .transition(.opacity)
+                }
+                todayTopChrome(schedule: schedule)
+                    .accessibilitySortPriority(1)
             }
-            .id(AgendaScope(day: date, tag: activeTag?.key))
-            if tasks.isEmpty {
-                Text(activeTag.map { "No \($0.name) tasks scheduled." } ?? "No tasks scheduled.")
-                    .font(Theme.rowMetadata)
-                    .foregroundStyle(Theme.muted)
-                    .padding(.horizontal, dayPanelInset)
-                    .padding(.vertical, 8)
-                    .accessibilityIdentifier("plan.openDay.empty")
+            .overlay(alignment: .bottom) {
+                TodayDockScrim().ignoresSafeArea(edges: .bottom)
             }
         }
-        .padding(.bottom, 4)
     }
 
-    private func daypart(_ label: String, items: [Entry], on date: Date) -> some View {
-        let active = items.filter { EntryLifecycle($0).isActive }
-        // A just-saved task keeps its original place until the check has settled.
-        let isFinishing: (Entry) -> Bool = { entry in
-            guard let stamp = finishingRows[entry.key] else { return false }
-            return entry.completedAt == stamp
-        }
-        let visible = items.filter { EntryLifecycle($0).isActive || isFinishing($0) }
-        let completed = items.filter { EntryLifecycle($0).isComplete && !isFinishing($0) }
-        return AgendaSection(label: label, count: active.count, hasCompleted: active.count < items.count,
-                             scheduledMinutes: active.compactMap(\.minutes), day: date, calendar: calendar,
-                             previewTime: demo ? earlierTimeNow : nil, panelInset: dayPanelInset) {
-            ForEach(visible, id: \.key) { entry in
-                if entry.key != visible.first?.key { Line().padding(.leading, leadingColumnWidth) }
-                taskRow(entry)
-                    .allowsHitTesting(EntryLifecycle(entry).isActive)
-                    .accessibilityHidden(!EntryLifecycle(entry).isActive)
+    private func todayTopChrome(schedule: [Date: [Entry]]) -> some View {
+        let compact = isDayHeaderScrolledAway
+        return VStack(alignment: .leading, spacing: 0) {
+            todayTopBar(compact: compact)
+            if compact {
+                todayStrip(for: openDay, schedule: schedule, slim: true)
+                    .padding(.top, TodayMetrics.slimStripGap)
+                    .padding(.horizontal, TodayMetrics.sideInset)
                     .transition(.opacity)
-            }
-            if !completed.isEmpty {
-                AgendaCompletedDisclosure(section: label, count: completed.count, inset: dayPanelInset) {
-                    ForEach(completed, id: \.key) { entry in
-                        Line().padding(.leading, leadingColumnWidth)
-                        completedAgendaRow(entry)
-                    }
+                if let activeTag {
+                    filterChip(activeTag)
+                        .padding(.top, 8)
+                        .padding(.horizontal, TodayMetrics.sideInset)
+                        .transition(.opacity)
                 }
             }
+        }
+        .padding(.top, -TodayMetrics.topBarLift)
+    }
+
+    private func todayTopBar(compact: Bool) -> some View {
+        let side: CGFloat = compact ? TodayMetrics.controlSize * 2 + 7.5 : TodayMetrics.controlSize
+        let onToday = calendar.isDate(openDay, inSameDayAs: today)
+        return WeekplanGlassGroup(spacing: 8) {
+            HStack(spacing: 8) {
+                TodayGlassButton(systemImage: "magnifyingglass", label: "Search tasks") { sheet = .search }
+                    .frame(width: side, alignment: .leading)
+                Group {
+                    if compact {
+                        compactTitle
+                    } else if onToday {
+                        Text("Weekplan")
+                            .font(.system(size: 17, weight: .semibold))
+                            .tracking(-0.25)
+                            .foregroundStyle(.white)
+                            .accessibilityAddTraits(.isHeader)
+                    } else {
+                        todayPill
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                HStack(spacing: 7.5) {
+                    if compact {
+                        TodayGlassButton(systemImage: "plus", label: "Add a task") { quickAddTask(on: openDay) }
+                            .accessibilityHint("Adds a task to the selected date")
+                            .accessibilityIdentifier("plan.addTask")
+                    }
+                    TodayGlassButton(systemImage: "gearshape", label: "Settings") { sheet = .settings }
+                }
+                .frame(width: side, alignment: .trailing)
+            }
+        }
+        .frame(height: TodayMetrics.controlSize)
+        .padding(.horizontal, TodayMetrics.sideInset)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    private var todayPill: some View {
+        Button { select(today) } label: {
+            HStack(spacing: 7.5) {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 14, weight: .semibold))
+                Text("Today")
+                    .font(.system(size: 15.6, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.leading, 15)
+            .padding(.trailing, 19)
+            .frame(height: TodayMetrics.controlSize)
+            .contentShape(Capsule())
+            .weekplanGlass(in: Capsule(), fallback: Theme.todaySolidControl)
+        }
+        .accessibilityLabel("Return to today")
+        .accessibilityIdentifier("plan.returnToday")
+        .accessibilityShowsLargeContentViewer { Label("Today", systemImage: "arrow.uturn.backward") }
+    }
+
+    private var compactTitle: some View {
+        let remaining = tasks(on: openDay).count
+        return Button { scrollReset += 1 } label: {
+            VStack(spacing: 1) {
+                Text(openDay, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
+                    .font(.system(size: 17, weight: .semibold))
+                Text(remaining == 1 ? "1 task left" : "\(remaining) tasks left")
+                    .font(.system(size: 14, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(openDay.formatted(date: .complete, time: .omitted))
+        .accessibilityValue(remaining == 1 ? "1 task left" : "\(remaining) tasks left")
+        .accessibilityHint("Returns to the top of the day")
+        .accessibilityIdentifier("plan.collapsedHeader")
+    }
+
+    private func todayStrip(for date: Date, schedule: [Date: [Entry]], slim: Bool) -> some View {
+        TodayWeekStrip(days: weekDays(for: date, schedule: schedule), slim: slim, select: select)
+            .simultaneousGesture(weekPagingGesture)
+            .accessibilityLabel("Week dates")
+            .accessibilityIdentifier("plan.dateRail")
+            .accessibilityAction(named: Text("Previous week")) { moveWeek(-1) }
+            .accessibilityAction(named: Text("Next week")) { moveWeek(1) }
+    }
+
+    private func weekDays(for date: Date, schedule: [Date: [Entry]]) -> [TodayWeekDay] {
+        PlanningWeek(calendar: calendar, selected: date).days.map { day in
+            TodayWeekDay(date: day, planned: schedule[day]?.count ?? 0,
+                         isToday: calendar.isDate(day, inSameDayAs: today),
+                         isSelected: calendar.isDate(day, inSameDayAs: date))
         }
     }
 
-    private func openDayHeader(for date: Date, completed: Int, total: Int) -> some View {
-        let isToday = calendar.isDate(date, inSameDayAs: today)
-        let fullDate = date.formatted(date: .complete, time: .omitted)
-        let remaining = total - completed
-        let summary = remaining == 1 ? String(localized: "1 task left") : String(localized: "\(remaining) tasks left")
-
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                weekRange
-                if !isToday { todayShortcut }
-                Spacer(minLength: 0)
-                if !isDayHeaderScrolledAway { addDayTask(date) }
+    private func filterChip(_ tag: WeekTag) -> some View {
+        Button { selectTag(nil) } label: {
+            HStack(spacing: 10) {
+                Text(tag.name)
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(1)
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.8))
             }
-            Text(date, format: .dateTime.weekday(.abbreviated).month(.wide).day())
-                .font(.system(size: pageTitleSize, weight: .semibold))
-                .tracking(-1.1)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityLabel(date.formatted(.dateTime.weekday(.wide)))
-                .accessibilityValue(isToday ? "Today, \(fullDate)" : fullDate)
-                .accessibilityIdentifier("plan.openDay.title")
-                .onGeometryChange(for: Bool.self) { geometry in
-                    geometry.frame(in: .named("planViewport")).maxY < 0
-                } action: { scrolledAway in
-                    guard calendar.isDate(date, inSameDayAs: openDay) else { return }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                        isDayHeaderScrolledAway = scrolledAway
-                    }
-                }
-            if total > 0 {
-                Group {
-                    if isToday {
-                        Text("Today · \(summary) · \(completed) done")
-                    } else {
-                        Text("\(summary) · \(completed) done")
-                    }
-                }
-                .font(.subheadline.weight(.medium).monospacedDigit())
-                .fixedSize(horizontal: false, vertical: true)
-                .contentTransition(reduceMotion ? .identity : .numericText(value: Double(completed)))
-                .accessibilityLabel("Task progress")
-                .accessibilityValue(total == 1 ? "\(completed) of 1 task completed" : "\(completed) of \(total) tasks completed")
-                .accessibilityIdentifier("plan.openDay.progress")
-            } else if isToday {
-                Text("Today").font(.subheadline.weight(.medium))
-            }
+            .foregroundStyle(.white)
+            .padding(.leading, 19)
+            .padding(.trailing, 14)
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+            .weekplanGlass(in: Capsule(), fallback: Theme.todaySolidControl)
         }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 12)
-        .foregroundStyle(.white)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .accessibilityLabel("Filtered by \(tag.name)")
+        .accessibilityHint("Removes the filter")
+        .accessibilityIdentifier("plan.tag.clear")
+    }
+
+    private func todayHeader(for date: Date, schedule: [Date: [Entry]]) -> some View {
+        TimelineView(.everyMinute) { context in
+            VStack(alignment: .leading, spacing: 0) {
+                dateLine(for: date)
+                    .padding(.top, 12)
+                greeting(for: date, planned: schedule[date, default: []], now: todayNow(context.date))
+                    .padding(.top, 8)
+            }
+            .padding(.horizontal, TodayMetrics.sideInset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("plan.openDay.header")
+    }
+
+    private func dateLine(for date: Date) -> some View {
+        let large = dynamicTypeSize.isAccessibilitySize
+        let full = date.formatted(date: .complete, time: .omitted)
+        let isToday = calendar.isDate(date, inSameDayAs: today)
+        return Menu { dateMenuItems } label: {
+            Text(date, format: .dateTime.weekday(.wide).month(.wide).day())
+                .font(Theme.dateTitle(size: dateTitleSize))
+                .tracking(-0.3)
+                .foregroundStyle(.white)
+                .lineLimit(large ? nil : 1)
+                .minimumScaleFactor(large ? 1 : 0.8)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(isToday ? "Today, \(full)" : full)
+        .accessibilityHint("Shows week, filter and routine shortcuts")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("plan.openDay.title")
+    }
+
+    private func greeting(for date: Date, planned: [Entry], now: Date) -> some View {
+        let occurrences = (try? routineResult(on: date).get()) ?? []
+        let pieces = greetingPieces(for: date, planned: planned, routines: occurrences, now: now)
+        let done = planned.filter { EntryLifecycle($0).isComplete }.count
+        let total = planned.count
+        let progress = total == 0 ? "No tasks"
+            : total == 1 ? "\(done) of 1 task completed" : "\(done) of \(total) tasks completed"
+        return TodayText.greeting(pieces, wraps: dynamicTypeSize.isAccessibilitySize)
+            .font(.system(size: greetingSize, weight: .semibold))
+            .tracking(-0.5)
+            .lineSpacing(1)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(TodayText.plain(pieces))
+            .accessibilityValue(progress)
+            .accessibilityIdentifier("plan.openDay.progress")
+    }
+
+    private func greetingPieces(for date: Date, planned: [Entry], routines: [RoutineOccurrence],
+                                now: Date) -> [GreetingPiece] {
+        let start = calendar.startOfDay(for: today)
+        let offset = calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: date)).day ?? 0
+        let openTasks = planned.filter { EntryLifecycle($0).isActive }.count
+        let doneTasks = planned.count - openTasks
+        let openRoutines = routines.filter { $0.completedAt == nil && $0.skippedAt == nil }.count
+        let doneRoutines = routines.filter { $0.completedAt != nil }.count
+        let overdue = offset == 0 ? overdueTasks.count : 0
+        let anyDone = doneTasks + doneRoutines > 0
+        let past = offset < 0
+
+        var items: [GreetingPiece] = []
+        if openTasks > 0 {
+            let noun = openTasks == 1 ? "task" : "tasks"
+            items.append(.strong(activeTag.map { "\(openTasks) \($0.name) \(noun)" } ?? "\(openTasks) \(noun)", symbol: "circle"))
+        }
+        if openRoutines > 0 {
+            items.append(.strong(openRoutines == 1 ? "1 routine" : "\(openRoutines) routines", symbol: "repeat"))
+        }
+
+        let lead: String
+        switch offset {
+        case 0:
+            let hour = calendar.component(.hour, from: now)
+            lead = hour < 12 ? "Good morning." : hour < 17 ? "Good afternoon." : "Good evening."
+        case 1: lead = "Tomorrow."
+        case -1: lead = "Yesterday."
+        case 2...: lead = "In \(TodayText.spelled(offset)) days."
+        default:
+            let words = TodayText.spelled(-offset)
+            lead = words.prefix(1).uppercased() + words.dropFirst() + " days ago."
+        }
+
+        if items.isEmpty && overdue == 0 {
+            if anyDone {
+                return [.quiet(lead), .lineBreak, .strong(past ? "Everything was done." : "Everything is done.")]
+            }
+            return [.quiet(lead + " "), .strong(past ? "Nothing was planned." : "Nothing planned yet.")]
+        }
+        var pieces: [GreetingPiece] = [.quiet(lead + (past ? " You had" : " You have")), .lineBreak]
+        if overdue > 0 {
+            for (position, item) in items.enumerated() {
+                if position > 0 { pieces.append(.quiet(", ")) }
+                pieces.append(item)
+            }
+            if !items.isEmpty { pieces += [.lineBreak, .quiet("and ")] }
+            pieces += [.overdue("\(overdue) overdue"), .quiet(".")]
+            return pieces
+        }
+        for (position, item) in items.enumerated() {
+            if position > 0 { pieces.append(.quiet(" and ")) }
+            pieces.append(item)
+        }
+        let suffix: String
+        if past {
+            suffix = " left."
+        } else if offset > 0 {
+            suffix = " planned."
+        } else if anyDone {
+            suffix = openRoutines > 0 ? " left." : " left today."
+        } else {
+            suffix = " today."
+        }
+        pieces.append(.quiet(suffix))
+        return pieces
+    }
+
+    private func todayAgenda(for date: Date, schedule: [Date: [Entry]]) -> some View {
+        let compact = isDayHeaderScrolledAway && calendar.isDate(date, inSameDayAs: openDay)
+        let pinLine = TodayMetrics.controlSize - TodayMetrics.topBarLift + TodayMetrics.slimStripGap
+        return VStack(alignment: .leading, spacing: 0) {
+            todayStrip(for: date, schedule: schedule, slim: false)
+                .onGeometryChange(for: Bool.self) { geometry in
+                    geometry.frame(in: .named("planViewport")).minY < pinLine
+                } action: { scrolledAway in
+                    guard calendar.isDate(date, inSameDayAs: openDay) else { return }
+                    withAnimation(TodayMotion.header(reduceMotion)) { isDayHeaderScrolledAway = scrolledAway }
+                }
+                .padding(.horizontal, TodayMetrics.sideInset)
+                .padding(.top, 16)
+                .accessibilityHidden(compact)
+            if let activeTag {
+                filterChip(activeTag)
+                    .padding(.horizontal, TodayMetrics.sideInset)
+                    .padding(.top, 14)
+                    .accessibilityHidden(compact)
+            }
+            TimelineView(.everyMinute) { context in
+                todayList(for: date, planned: schedule[date, default: []], now: todayNow(context.date))
+            }
+            .padding(.horizontal, TodayMetrics.sideInset)
+            .padding(.top, activeTag == nil ? 20 : 16)
+        }
+    }
+
+    @ViewBuilder
+    private func todayList(for date: Date, planned: [Entry], now: Date) -> some View {
+        let isToday = calendar.isDate(date, inSameDayAs: today)
+        let routines = routineResult(on: date)
+        let occurrences = (try? routines.get()) ?? []
+        let routinesFailed = (try? routines.get()) == nil
+        let parts = dayparts(on: date, planned: planned, routines: occurrences)
+        let overdue = isToday ? overdueTasks : []
+        let done = doneItems(on: date, planned: planned, routines: occurrences)
+        let next = nextStart(in: planned, on: date, now: now)
+        VStack(alignment: .leading, spacing: TodayMetrics.cardSpacing) {
+            if !waitingReviews.isEmpty {
+                TodayCard { waitingReviewButton }
+            }
+            if routinesFailed {
+                TodayCard { routineErrorRow(on: date) }
+            }
+            if !overdue.isEmpty {
+                fromEarlierCard(overdue, on: date)
+            }
+            ForEach(Array(parts.enumerated()), id: \.element.label) { position, part in
+                daypartCard(part, on: date, next: next, addsTask: position == 0)
+            }
+            if parts.isEmpty {
+                TodayCard { todayAddRow(on: date) }
+            }
+            if planned.isEmpty && occurrences.isEmpty && overdue.isEmpty {
+                emptyHint
+            }
+            if !done.isEmpty {
+                doneCard(done, on: date)
+            }
+        }
+    }
+
+    private var emptyHint: some View {
+        Text(activeTag.map { "No \($0.name) tasks on this day." } ?? "Or tell Pebble what’s coming up.")
+            .font(.subheadline)
+            .foregroundStyle(Theme.todayDim)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, TodayMetrics.leadingColumn)
+            .padding(.trailing, TodayMetrics.rowInset)
+            .padding(.top, 2)
+            .accessibilityIdentifier("plan.openDay.empty")
+    }
+
+    private func routineResult(on date: Date) -> Result<[RoutineOccurrence], Error> {
+        // Reading each record's mutation marker makes routine edits refresh Today.
+        _ = (routineDefinitions.count, routineRevisions.map(\.key), routineRecords.map(\.mutationID))
+        let catalog = index
+        let filterKey = activeTag?.key
+        return Result {
+            try routineStore.occurrences(on: RoutineDay(date, calendar: calendar)).filter {
+                $0.isScheduled && catalog.matches($0.spec.tagKeys, filter: filterKey)
+            }
+        }
+    }
+
+    private var overdueTasks: [Entry] {
+        let start = calendar.startOfDay(for: today)
+        return filteredPlans
+            .filter { entry in entry.plannedDay.map { calendar.startOfDay(for: $0) < start } ?? false }
+            .sorted { first, second in
+                let a = calendar.startOfDay(for: first.plannedDay ?? start)
+                let b = calendar.startOfDay(for: second.plannedDay ?? start)
+                if a != b { return a > b }
+                return (first.minutes ?? 1440, first.created) < (second.minutes ?? 1440, second.created)
+            }
+    }
+
+    private func isFinishing(_ entry: Entry) -> Bool {
+        guard let stamp = finishingRows[entry.key] else { return false }
+        return entry.completedAt == stamp
+    }
+
+    private func daypartLabel(minutes: Int?) -> String {
+        guard let minutes else { return "Anytime" }
+        if minutes < 12 * 60 { return "Morning" }
+        if minutes < 17 * 60 { return "Afternoon" }
+        return "Evening"
+    }
+
+    private func daypartLabel(_ occurrence: RoutineOccurrence) -> String {
+        if let minutes = occurrence.slot.minutes { return daypartLabel(minutes: minutes) }
+        switch occurrence.slot.daypart {
+        case .morning: return "Morning"
+        case .afternoon: return "Afternoon"
+        case .evening, .beforeBed: return "Evening"
+        case .anytime: return "Anytime"
+        }
+    }
+
+    private func dayparts(on date: Date, planned: [Entry], routines: [RoutineOccurrence]) -> [TodayDaypart] {
+        let order = ["Morning", "Afternoon", "Evening", "Anytime"]
+        var parts = Dictionary(uniqueKeysWithValues: order.map { ($0, TodayDaypart(label: $0)) })
+        // A task that was just checked keeps its place until the check has settled.
+        let visible = planned
+            .filter { EntryLifecycle($0).isActive || isFinishing($0) }
+            .sorted { ($0.minutes ?? 1440, $0.created) < ($1.minutes ?? 1440, $1.created) }
+        for entry in visible { parts[daypartLabel(minutes: entry.minutes)]?.tasks.append(entry) }
+        for occurrence in routines where occurrence.skippedAt == nil {
+            let label = daypartLabel(occurrence)
+            parts[label]?.routineTotal += 1
+            if occurrence.completedAt == nil {
+                parts[label]?.routines.append(occurrence)
+            } else {
+                parts[label]?.routineDone += 1
+            }
+        }
+        // A part of the day with nothing left disappears.
+        return order.compactMap { parts[$0] }.filter { !$0.tasks.isEmpty || !$0.routines.isEmpty }
+    }
+
+    private func doneItems(on date: Date, planned: [Entry], routines: [RoutineOccurrence]) -> [DoneItem] {
+        var tasks = planned.filter { EntryLifecycle($0).isComplete && !isFinishing($0) }
+        if calendar.isDate(date, inSameDayAs: today) {
+            // Tasks from other days that were finished today join Done today.
+            tasks += entries.filter { entry in
+                entry.kind == .plan && entry.archivedAt == nil &&
+                    entry.plannedDay.map { calendar.isDate($0, inSameDayAs: date) } != true &&
+                    index.matches(entry.tagKeys, filter: activeTag?.key) &&
+                    entry.completedAt.map { calendar.isDate($0, inSameDayAs: completionDay) } == true
+            }
+        }
+        tasks.sort { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
+        return tasks.map(DoneItem.task) + routines.filter { $0.completedAt != nil }.map(DoneItem.routine)
+    }
+
+    /// The next timed task on today, and how many minutes until it starts.
+    private func nextStart(in planned: [Entry], on date: Date, now: Date) -> NextStart? {
+        guard calendar.isDate(date, inSameDayAs: today) else { return nil }
+        let day = RoutineDay(date, calendar: calendar)
+        return planned.compactMap { entry -> (UUID, Date)? in
+            guard EntryLifecycle(entry).isActive, let minutes = entry.minutes,
+                  let start = day.instant(at: minutes, in: calendar), start > now else { return nil }
+            return (entry.key, start)
+        }
+        .min { $0.1 < $1.1 }
+        .map { (key: $0.0, minutes: Int(($0.1.timeIntervalSince(now) / 60).rounded(.up))) }
+    }
+
+    private func foldKey(_ label: String, on date: Date) -> String {
+        "\(RoutineDay(date, calendar: calendar).rawValue)|\(activeTag?.key.uuidString ?? "all")|\(label)"
+    }
+
+    /// Lets a screenshot scroll a card to just below the pinned header.
+    private func scrollMarker(_ id: String) -> some View {
+        Color.clear
+            .frame(height: 114)
+            .alignmentGuide(.top) { $0[.bottom] }
+            .id(id)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private func cardHeader(_ label: String, key: String, tasks: Int, routines: Int) -> some View {
+        let folded = foldedParts.contains(key)
+        var counts: [String] = []
+        if tasks > 0 || routines == 0 { counts.append(tasks == 1 ? "1 task" : "\(tasks) tasks") }
+        if routines > 0 { counts.append(routines == 1 ? "1 routine" : "\(routines) routines") }
+        let summary = counts.joined(separator: ", ")
+        return Button {
+            withAnimation(TodayMotion.standard(reduceMotion)) {
+                if folded { foldedParts.remove(key) } else { foldedParts.insert(key) }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(LocalizedStringKey(label))
+                    .font(.headline)
+                    .foregroundStyle(.white.opacity(0.92))
+                Spacer(minLength: 4)
+                if folded {
+                    Text("\(tasks + routines)")
+                        .font(.subheadline.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.todayDim)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.todayDim)
+                    .rotationEffect(.degrees(folded ? -90 : 0))
+            }
+            .padding(.horizontal, TodayMetrics.rowInset)
+            .frame(minHeight: TodayMetrics.rowHeight)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(LocalizedStringKey(label)))
+        .accessibilityValue(folded ? "Collapsed, \(summary)" : "Expanded, \(summary)")
+        .accessibilityHint(folded ? Text("Shows this part of the day") : Text("Hides this part of the day"))
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("plan.agenda.group.\(label.lowercased().replacingOccurrences(of: " ", with: "."))")
+    }
+
+    private func daypartCard(_ part: TodayDaypart, on date: Date, next: NextStart?, addsTask: Bool) -> some View {
+        let key = foldKey(part.label, on: date)
+        let folded = foldedParts.contains(key)
+        let aggregate = part.routineTotal > 3
+        let leadsWithRoutines = aggregate || !part.routines.isEmpty
+        let openTasks = part.tasks.filter { EntryLifecycle($0).isActive }.count
+        return TodayCard {
+            cardHeader(part.label, key: key, tasks: openTasks, routines: part.routines.count)
+            if !folded {
+                if aggregate {
+                    routineSummaryRow(part, on: date)
+                } else {
+                    ForEach(Array(part.routines.enumerated()), id: \.element.id) { position, occurrence in
+                        routineRow(occurrence, on: date, separated: position > 0)
+                    }
+                }
+                ForEach(Array(part.tasks.enumerated()), id: \.element.key) { position, entry in
+                    todayTaskRow(entry, next: next, separated: position > 0 || leadsWithRoutines)
+                        .allowsHitTesting(EntryLifecycle(entry).isActive)
+                        .accessibilityHidden(!EntryLifecycle(entry).isActive)
+                        .transition(.opacity)
+                }
+                if addsTask {
+                    Line().padding(.leading, TodayMetrics.leadingColumn)
+                    todayAddRow(on: date)
+                }
+            }
+        }
+        .background(alignment: .top) { scrollMarker("daypart.\(part.label)") }
+    }
+
+    private func leadingCircle(completed: Bool) -> some View {
+        let size: CGFloat = dynamicTypeSize.isAccessibilitySize ? 30 : 25
+        return TodayCircle(completed: completed, size: size)
+            .frame(width: max(27.5, size))
+            .padding(.leading, TodayMetrics.rowInset)
+            .frame(width: TodayMetrics.leadingColumn, alignment: .leading)
+            .frame(minHeight: TodayMetrics.rowHeight)
+            .contentShape(Rectangle())
+    }
+
+    private func todayCompletionButton(_ entry: Entry) -> some View {
+        Button { finishTaskRow(entry) } label: {
+            leadingCircle(completed: EntryLifecycle(entry).isComplete)
+        }
+        .accessibilityLabel("Mark \(entry.title) done")
+    }
+
+    private func todayTaskRow(_ entry: Entry, next: NextStart?, separated: Bool) -> some View {
+        let large = dynamicTypeSize.isAccessibilitySize
+        let startsIn = next?.key == entry.key ? next?.minutes : nil
+        let layout = large
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+        return VStack(alignment: .leading, spacing: 0) {
+            if separated { Line().padding(.leading, TodayMetrics.leadingColumn) }
+            SwipeRow(leading: "Done", toggle: { finishTaskRow(entry) }, delete: { _ = remove(entry) },
+                     rowBackground: Theme.todayCard) {
+                HStack(alignment: large ? .top : .center, spacing: 0) {
+                    todayCompletionButton(entry)
+                    layout {
+                        Button {
+                            earlierTimeProposal = nil
+                            sheet = .edit(entry)
+                        } label: {
+                            todayTaskDetails(entry, startsIn: startsIn)
+                        }
+                        .accessibilityLabel(entry.title)
+                        .accessibilityValue(spokenDetails(entry, startsIn: startsIn))
+                        .accessibilityHint("Edit task")
+                        .contextMenu { missedTaskActions(entry) }
+                        .accessibilityActions { missedTaskActions(entry) }
+                        .accessibilityAction(named: Text("Delete")) { _ = remove(entry) }
+
+                        if let minutes = entry.minutes {
+                            todayTaskTime(entry, minutes: minutes, isNext: startsIn != nil)
+                        } else if isMissedTask(entry) {
+                            todayMissedTime(entry, label: "Replan", isNext: false)
+                        }
+                    }
+                    .padding(.trailing, TodayMetrics.rowInset)
+                }
+            }
+            if let proposal = earlierTimeProposal, proposal.entryKey == entry.key {
+                earlierTimePanel(proposal, leading: TodayMetrics.leadingColumn)
+                    .padding(.trailing, TodayMetrics.rowInset)
+                    .id(EarlierFocus.proposal(entry.key))
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private func todayTaskDetails(_ entry: Entry, startsIn: Int?) -> some View {
+        let large = dynamicTypeSize.isAccessibilitySize
+        let complete = EntryLifecycle(entry).isComplete
+        return VStack(alignment: .leading, spacing: 1.5) {
+            Text(entry.title)
+                .font(.body)
+                .tracking(-0.2)
+                .foregroundStyle(complete ? Theme.todayDim : Color.white)
+                .lineLimit(large ? nil : 1)
+                .fixedSize(horizontal: false, vertical: large)
+            if let meta = taskMeta(entry, startsIn: startsIn) {
+                meta
+                    .font(.footnote)
+                    .lineLimit(large ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: large)
+            }
+        }
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, minHeight: TodayMetrics.rowHeight, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    /// Tag word, repeat and, for the next task, "in N min". Tags the active filter already states are left out.
+    private func taskMeta(_ entry: Entry, startsIn: Int?) -> Text? {
+        var words: [Text] = []
+        let shown = index.direct(entry).filter { $0.key != activeTag?.key }
+        if let first = shown.first {
+            let name = shown.count > 1 ? "\(first.name) +\(shown.count - 1)" : first.name
+            words.append(Text(verbatim: name).foregroundStyle(Theme.todayDim))
+        }
+        if let rule = entry.repeatRule.flatMap(TaskRepeatRule.init(rawValue:)) {
+            words.append(Text(verbatim: rule.title).foregroundStyle(Theme.todayDim))
+        }
+        if let startsIn {
+            words.append(Text(verbatim: TodayText.startsIn(startsIn)).fontWeight(.semibold)
+                .foregroundStyle(.white.opacity(0.92)))
+        }
+        guard let first = words.first else { return nil }
+        return words.dropFirst().reduce(first) { $0 + Text(verbatim: " · ").foregroundStyle(Theme.todayDim) + $1 }
+    }
+
+    private func spokenDetails(_ entry: Entry, startsIn: Int?) -> String {
+        var parts: [String] = []
+        if let minutes = entry.minutes {
+            parts.append(clockLabel(minutes, on: entry.plannedDay ?? openDay, calendar: calendar))
+        }
+        if let startsIn { parts.append(TodayText.spokenStartsIn(startsIn) + ", next") }
+        let names = index.direct(entry).map(\.name)
+        if !names.isEmpty { parts.append(names.joined(separator: ", ")) }
+        if let rule = entry.repeatRule.flatMap(TaskRepeatRule.init(rawValue:)) { parts.append("Repeats \(rule.title)") }
+        if entry.isDailyPriority(calendar: calendar) { parts.append("Priority") }
+        return parts.joined(separator: ". ")
+    }
+
+    @ViewBuilder
+    private func todayTaskTime(_ entry: Entry, minutes: Int, isNext: Bool) -> some View {
+        let time = clockLabel(minutes, on: entry.plannedDay ?? openDay, calendar: calendar)
+        let expanded = earlierTimeProposal?.entryKey == entry.key
+        if isMissedTask(entry) {
+            todayMissedTime(entry, label: time, isNext: isNext)
+        } else if RoutineAvailability.canSuggestEarlierStart(for: entry) {
+            Button { toggleEarlierTime(for: entry) } label: {
+                todayTimeLabel(time, isNext: isNext)
+            }
+            .accessibilityLabel("Suggest earlier time for \(entry.title)")
+            .accessibilityValue(time)
+            .accessibilityHint(expanded ? "Close the earlier time options" : "Check for an earlier time in Weekplan")
+            .accessibilityIdentifier("plan.task.time.\(entry.key.uuidString)")
+            .accessibilityFocused($earlierFocus, equals: .time(entry.key))
+            .fixedSize()
+        } else {
+            todayTimeLabel(time, isNext: isNext)
+                .fixedSize()
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func todayTimeLabel(_ time: String, isNext: Bool) -> some View {
+        let large = dynamicTypeSize.isAccessibilitySize
+        return Text(verbatim: time)
+            .font(isNext ? .subheadline.weight(.semibold) : .subheadline)
+            .monospacedDigit()
+            .foregroundStyle(isNext ? Theme.nextBlue : Theme.todayDim)
+            .lineLimit(1)
+            .frame(minWidth: 44, minHeight: large ? 30 : 44, alignment: large ? .leading : .trailing)
+            .contentShape(Rectangle())
+    }
+
+    private func todayMissedTime(_ entry: Entry, label: String, isNext: Bool) -> some View {
+        Menu {
+            missedTaskActions(entry)
+        } label: {
+            todayTimeLabel(label, isNext: isNext)
+        }
+        .fixedSize()
+        .accessibilityLabel("Replan \(entry.title)")
+        .accessibilityValue(entry.minutes == nil ? "No start time" : label)
+        .accessibilityHint("Choose a new start time or move this task to Inbox")
+        .accessibilityIdentifier("plan.task.replan.\(entry.key.uuidString)")
+    }
+
+    private func todayAddRow(on date: Date) -> some View {
+        Button { quickAddTask(on: date) } label: {
+            HStack(spacing: 0) {
+                Image(systemName: "plus")
+                    .font(.system(size: 18, weight: .regular))
+                    .frame(width: 27.5)
+                    .padding(.leading, TodayMetrics.rowInset)
+                    .frame(width: TodayMetrics.leadingColumn, alignment: .leading)
+                    .accessibilityHidden(true)
+                Text("Add task")
+                    .font(.callout.weight(.medium))
+            }
+            .foregroundStyle(.white.opacity(0.66))
+            .frame(maxWidth: .infinity, minHeight: TodayMetrics.rowHeight, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Add a task")
+        .accessibilityHint("Adds a task to \(date.formatted(.dateTime.weekday(.wide).month(.wide).day()))")
+    }
+
+    private func routineErrorRow(on date: Date) -> some View {
+        Button { sheet = .routineFocus(date) } label: {
+            Label("Couldn’t load routines. Try again.", systemImage: "exclamationmark.circle")
+                .font(.subheadline)
+                .foregroundStyle(.white)
+                .padding(.horizontal, TodayMetrics.rowInset)
+                .frame(maxWidth: .infinity, minHeight: TodayMetrics.rowHeight, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+    }
+
+    // MARK: From earlier
+
+    private func fromEarlierCard(_ tasks: [Entry], on date: Date) -> some View {
+        let key = foldKey("From earlier", on: date)
+        return TodayCard {
+            cardHeader("From earlier", key: key, tasks: tasks.count, routines: 0)
+            if !foldedParts.contains(key) {
+                ForEach(Array(tasks.enumerated()), id: \.element.key) { position, entry in
+                    overdueRow(entry, separated: position > 0)
+                }
+            }
+        }
+    }
+
+    private func overdueRow(_ entry: Entry, separated: Bool) -> some View {
+        let large = dynamicTypeSize.isAccessibilitySize
+        let layout = large
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+        let due = entry.plannedDay.map(overdueDayLabel) ?? ""
+        return VStack(alignment: .leading, spacing: 0) {
+            if separated { Line().padding(.leading, TodayMetrics.leadingColumn) }
+            SwipeRow(leading: "Done", toggle: { finishTaskRow(entry) }, delete: { _ = remove(entry) },
+                     rowBackground: Theme.todayCard) {
+                HStack(alignment: large ? .top : .center, spacing: 0) {
+                    todayCompletionButton(entry)
+                    layout {
+                        Button {
+                            earlierTimeProposal = nil
+                            sheet = .edit(entry)
+                        } label: {
+                            overdueDetails(entry, due: due)
+                        }
+                        .accessibilityLabel(entry.title)
+                        .accessibilityValue(([index.direct(entry).map(\.name).joined(separator: ", "), "From \(due)"]
+                            .filter { !$0.isEmpty }).joined(separator: ". "))
+                        .accessibilityHint("Edit task")
+                        .accessibilityActions { missedTaskActions(entry) }
+                        rescheduleControl(entry)
+                    }
+                    .padding(.trailing, 10)
+                }
+            }
+        }
+    }
+
+    private func overdueDetails(_ entry: Entry, due: String) -> some View {
+        let large = dynamicTypeSize.isAccessibilitySize
+        let shown = index.direct(entry).filter { $0.key != activeTag?.key }
+        let dueText = Text(verbatim: due).foregroundStyle(Theme.overdueRed)
+        let meta = shown.first.map { first in
+            Text(verbatim: shown.count > 1 ? "\(first.name) +\(shown.count - 1)" : first.name).foregroundStyle(Theme.todayDim)
+                + Text(verbatim: " · ").foregroundStyle(Theme.todayDim) + dueText
+        } ?? dueText
+        return VStack(alignment: .leading, spacing: 1.5) {
+            Text(entry.title)
+                .font(.body)
+                .tracking(-0.2)
+                .foregroundStyle(.white)
+                .lineLimit(large ? nil : 1)
+                .fixedSize(horizontal: false, vertical: large)
+            meta
+                .font(.footnote)
+                .lineLimit(large ? nil : 1)
+        }
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, minHeight: TodayMetrics.rowHeight, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private func overdueDayLabel(_ day: Date) -> String {
+        let start = calendar.startOfDay(for: today)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: day), to: start).day ?? 0
+        if days == 1 { return "Yesterday" }
+        if days < 7 { return day.formatted(.dateTime.weekday(.wide)) }
+        if calendar.isDate(day, equalTo: today, toGranularity: .year) {
+            return day.formatted(.dateTime.month(.abbreviated).day())
+        }
+        return day.formatted(.dateTime.month(.abbreviated).day().year())
+    }
+
+    @ViewBuilder
+    private func rescheduleControl(_ entry: Entry) -> some View {
+        let label = Text("Reschedule")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white.opacity(0.92))
+            .lineLimit(1)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 35)
+            .background(.white.opacity(0.1), in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        Group {
+            if isMissedTask(entry) {
+                Menu {
+                    Button("Today", systemImage: "sun.max") {
+                        _ = replan(entry, day: today, minutes: nil, message: "Moved to today")
+                    }
+                    missedTaskActions(entry)
+                    Button("Pick a date…", systemImage: "calendar") { sheet = .edit(entry) }
+                } label: { label }
+            } else {
+                // Repeating tasks move in their editor.
+                Button { sheet = .edit(entry) } label: { label }
+            }
+        }
+        .fixedSize()
+        .accessibilityLabel("Reschedule \(entry.title)")
+        .accessibilityIdentifier("plan.earlier.reschedule.\(entry.key.uuidString)")
+    }
+
+    // MARK: Routines
+
+    private func routineMeta(_ occurrence: RoutineOccurrence) -> String {
+        let steps = occurrence.spec.steps
+        if let next = occurrence.nextUncheckedStep, occurrence.completedStepCount > 0 {
+            return "Next: \(next.title) · \(occurrence.completedStepCount) of \(steps.count) done"
+        }
+        if let first = steps.first {
+            return steps.count == 1 ? "1 step · \(first.title)" : "\(steps.count) steps · starts with \(first.title)"
+        }
+        if let minutes = occurrence.slot.minutes {
+            return "\(occurrence.spec.rule.title) · \(clockLabel(minutes, calendar: calendar))"
+        }
+        return occurrence.spec.rule.title
+    }
+
+    private func routineRow(_ occurrence: RoutineOccurrence, on date: Date, separated: Bool) -> some View {
+        let large = dynamicTypeSize.isAccessibilitySize
+        let title = occurrence.spec.title
+        let steps = occurrence.spec.steps
+        let next = occurrence.nextUncheckedStep
+        let partial = occurrence.completedStepCount > 0 && next != nil
+        let meta = routineMeta(occurrence)
+        let canRecord = RoutineDay(date, calendar: calendar) <= RoutineDay(today, calendar: calendar)
+        let progress = steps.isEmpty
+            ? occurrence.status(asOf: RoutineDay(today, calendar: calendar)).rawValue
+            : "\(occurrence.completedStepCount) of \(steps.count) steps"
+        let open = { sheet = .routineOccurrence(occurrence, resuming: partial) }
+        return VStack(alignment: .leading, spacing: 0) {
+            if separated { Line().padding(.leading, TodayMetrics.leadingColumn) }
+            HStack(alignment: large ? .top : .center, spacing: 0) {
+                Button { tickRoutine(occurrence) } label: { leadingCircle(completed: false) }
+                    .disabled(!canRecord)
+                    .accessibilityLabel(steps.isEmpty || next == nil ? "Complete \(title)" : "Check off \(next?.title ?? title)")
+                    .accessibilityHint(steps.isEmpty ? Text("") : Text("Next step of \(title)"))
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(verbatim: title)
+                            .font(.body)
+                            .tracking(-0.2)
+                            .foregroundStyle(.white)
+                            .lineLimit(large ? nil : 1)
+                        Image(systemName: "repeat")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.58))
+                    }
+                    Text(verbatim: meta)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.todayDim)
+                        .lineLimit(large ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: large)
+                }
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, minHeight: TodayMetrics.rowHeight, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: open)
+                .accessibilityHidden(true)
+                routineArrow(action: open)
+                    .accessibilityLabel(partial ? "Resume \(title)" : "Open \(title)")
+                    .accessibilityValue(progress)
+                    .accessibilityHint(meta)
+                    .accessibilityIdentifier("plan.routine.open")
+                    .padding(.trailing, 10)
+            }
+        }
+    }
+
+    private func routineArrow(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "chevron.forward")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 35, height: 35)
+                .background(.white.opacity(0.09), in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+    }
+
+    /// Several routines in one part of the day share a single row that opens the checklist sheet.
+    private func routineSummaryRow(_ part: TodayDaypart, on date: Date) -> some View {
+        let value = "\(part.routineDone) of \(part.routineTotal) done"
+        return Button { sheet = .routineFocus(date) } label: {
+            HStack(spacing: 0) {
+                Image(systemName: "repeat")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(width: 27.5)
+                    .padding(.leading, TodayMetrics.rowInset)
+                    .frame(width: TodayMetrics.leadingColumn, alignment: .leading)
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text("\(part.routineTotal) routines")
+                        .font(.body)
+                        .foregroundStyle(.white)
+                    Text(value)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.todayDim)
+                }
+                .padding(.vertical, 7)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.forward")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 35, height: 35)
+                    .background(.white.opacity(0.09), in: Circle())
+                    .padding(.trailing, 14.5)
+            }
+            .frame(minHeight: TodayMetrics.rowHeight)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("\(part.label) routines")
+        .accessibilityValue(value)
+        .accessibilityHint("Opens routines for this day")
+        .accessibilityIdentifier("plan.routines.\(part.label.lowercased())")
+    }
+
+    private func tickRoutine(_ occurrence: RoutineOccurrence) {
+        let title = occurrence.spec.title
+        do {
+            let receipt: RoutineUndo
+            let message: String
+            if let step = occurrence.nextUncheckedStep {
+                receipt = try routineStore.toggle(occurrence, stepID: step.id)
+                message = occurrence.completedStepCount + 1 == occurrence.spec.steps.count
+                    ? "\(title) completed" : "Checked off \(step.title)"
+            } else if occurrence.spec.steps.isEmpty {
+                receipt = try routineStore.toggle(occurrence)
+                message = "\(title) completed"
+            } else {
+                receipt = try routineStore.markAllDone(occurrence)
+                message = "\(title) completed"
+            }
+            withAnimation(TodayMotion.standard(reduceMotion)) { feedback = .routine(receipt, message: message) }
+            completionPulse += 1
+        } catch {
+            routineIssue = error.localizedDescription
+        }
+    }
+
+    private func reopenRoutine(_ occurrence: RoutineOccurrence) {
+        do {
+            let receipt = try routineStore.reopen(occurrence)
+            withAnimation(TodayMotion.standard(reduceMotion)) {
+                feedback = .routine(receipt, message: "\(occurrence.spec.title) reopened")
+            }
+        } catch {
+            routineIssue = error.localizedDescription
+        }
+    }
+
+    // MARK: Done
+
+    private func doneCard(_ items: [DoneItem], on date: Date) -> some View {
+        let title = calendar.isDate(date, inSameDayAs: today) ? "Done today" : "Done"
+        return TodayCard {
+            Button {
+                withAnimation(TodayMotion.standard(reduceMotion)) { showingDone.toggle() }
+            } label: {
+                HStack(spacing: 0) {
+                    leadingCircle(completed: true)
+                    Text(title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.92))
+                    Spacer(minLength: 8)
+                    Text("\(items.count)")
+                        .font(.subheadline.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.todayDim)
+                    Image(systemName: "chevron.forward")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.todayDim)
+                        .rotationEffect(.degrees(showingDone ? 90 : 0))
+                        .padding(.leading, 9)
+                }
+                .padding(.trailing, TodayMetrics.rowInset + 2)
+                .frame(minHeight: TodayMetrics.rowHeight)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(title)
+            .accessibilityValue("\(items.count), \(showingDone ? "expanded" : "collapsed")")
+            .accessibilityHint(showingDone ? "Hides finished items" : "Shows finished items")
+            .accessibilityIdentifier("plan.done")
+            if showingDone {
+                ForEach(items) { item in
+                    Line().padding(.leading, TodayMetrics.leadingColumn)
+                    doneRow(item)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func doneRow(_ item: DoneItem) -> some View {
+        switch item {
+        case .task(let entry):
+            HStack(spacing: 0) {
+                Button { _ = reopen(entry) } label: { leadingCircle(completed: true) }
+                    .accessibilityLabel("Reopen \(entry.title)")
+                Button { openEntry(entry) } label: {
+                    doneDetails(entry.title, detail: entry.completedAt.map {
+                        "Done at \($0.formatted(date: .omitted, time: .shortened))"
+                    })
+                }
+                .accessibilityHint("Open completed task")
+            }
+            .padding(.trailing, TodayMetrics.rowInset)
+        case .routine(let occurrence):
+            HStack(spacing: 0) {
+                Button { reopenRoutine(occurrence) } label: { leadingCircle(completed: true) }
+                    .accessibilityLabel("Reopen \(occurrence.spec.title)")
+                Button { sheet = .routineOccurrence(occurrence) } label: {
+                    doneDetails(occurrence.spec.title, detail: "Routine")
+                }
+                .accessibilityHint("Opens the routine")
+            }
+            .padding(.trailing, TodayMetrics.rowInset)
+        }
+    }
+
+    private func doneDetails(_ title: String, detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: 1.5) {
+            Text(verbatim: title)
+                .font(.body)
+                .foregroundStyle(Theme.todayDim)
+                .fixedSize(horizontal: false, vertical: true)
+            if let detail {
+                Text(verbatim: detail)
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+        }
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, minHeight: TodayMetrics.rowHeight, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     private func taskRow(_ entry: Entry) -> some View {
@@ -1062,7 +1941,7 @@ struct WeekplanScreen: View {
         }
     }
 
-    private func earlierTimePanel(_ proposal: EarlierTimeProposal) -> some View {
+    private func earlierTimePanel(_ proposal: EarlierTimeProposal, leading: CGFloat? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(proposal.heading)
                 .font(Theme.rowTitle)
@@ -1085,7 +1964,7 @@ struct WeekplanScreen: View {
         .overlay(alignment: .leading) {
             Rectangle().fill(.white.opacity(0.20)).frame(width: 1).accessibilityHidden(true)
         }
-        .padding(.leading, leadingColumnWidth)
+        .padding(.leading, leading ?? leadingColumnWidth)
         .padding(.bottom, 5)
         .accessibilityElement(children: .contain)
         .task(id: proposal.entryKey) { earlierFocus = .proposal(proposal.entryKey) }
@@ -1208,29 +2087,6 @@ struct WeekplanScreen: View {
                 .contentShape(Rectangle())
             }
             .tint(.white)
-        }
-    }
-
-    private func completedAgendaRow(_ entry: Entry) -> some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
-        return HStack(alignment: .top, spacing: 0) {
-            Button { _ = reopen(entry) } label: {
-                CompletionMark(completed: true)
-                    .padding(.leading, dayPanelInset)
-                    .frame(width: leadingColumnWidth, height: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Reopen \(entry.title)")
-            layout {
-                Button { openEntry(entry) } label: { taskDetails(entry) }
-                    .accessibilityHint("Open completed task")
-                if let minutes = entry.minutes {
-                    agendaTimeText(clockLabel(minutes, on: entry.plannedDay ?? openDay, calendar: calendar))
-                        .fixedSize()
-                }
-            }
         }
     }
 
@@ -1636,10 +2492,19 @@ struct WeekplanScreen: View {
     }
 
     private var earlierTimeNow: Date {
-        if demo, let baseline = calendar.date(bySettingHour: 8, minute: 0, second: 0, of: today) {
+        var minutes = 8 * 60
+        #if DEBUG
+        if let clock = previewClockMinutes { minutes = clock }
+        #endif
+        if demo, let baseline = calendar.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: today) {
             return baseline
         }
         return .now
+    }
+
+    /// The clock Today reads for greetings and "in N min". The demo keeps a fixed clock.
+    private func todayNow(_ date: Date) -> Date {
+        demo ? earlierTimeNow : date
     }
 
     private func routinesAround(_ day: Date) throws -> [RoutineOccurrence] {
@@ -1929,6 +2794,14 @@ struct WeekplanScreen: View {
                 if before.priorityDay != after.priorityDay {
                     DailyPriorities.restore(before.priorityDay, to: entry, among: entries, calendar: calendar)
                 }
+            case .routine(let receipt, _):
+                do {
+                    try routineStore.undo(receipt)
+                } catch {
+                    self.feedback = nil
+                    routineIssue = error.localizedDescription
+                    return
+                }
             }
             if commit() {
                 self.feedback = nil
@@ -2095,6 +2968,81 @@ struct WeekplanScreen: View {
         try context.save()
     }
 
+    /// The Today design's sample week, so screenshots can be compared with the mock frames.
+    /// Variants: `--preview-afternoon`, `--preview-all-done` and `--preview-overdue`.
+    private func seedTodayPreview() throws {
+        let arguments = ProcessInfo.processInfo.arguments
+        let catalog = try TagStore(context: context).resolve(["Work", "Huddle", "Personal", "Home"])
+        let keys = Dictionary(uniqueKeysWithValues: catalog.map { ($0.name, $0.key) })
+        for tag in catalog { tag.pinned = ["Work", "Home"].contains(tag.name) }
+
+        typealias Row = (title: String, tag: String, minutes: Int?, offset: Int)
+        var rows: [Row] = [
+            ("Review the homepage", "Huddle", 540, 0), ("Call the printer", "Work", 615, 0),
+            ("Email the designer", "Huddle", 690, 0), ("Pick up the prescription", "Personal", 780, 0),
+            ("School pickup", "Home", 915, 0), ("Plan weekend trip", "Personal", 1140, 0),
+            ("Order birthday candles", "Home", nil, 0), ("Send the revised estimate", "Work", nil, 0),
+            ("Renew the library books", "Personal", nil, 0), ("Book the dentist", "Home", nil, 0),
+            ("Sort the garage shelf", "Personal", nil, 0),
+            ("Draft the newsletter", "Personal", 540, 1), ("Review the new logo", "Huddle", 600, 1),
+            ("Send the contract", "Work", 690, 1), ("Dentist check-up", "Home", 840, 1),
+            ("Collect the dry cleaning", "Personal", 1020, 1), ("Call grandma", "Home", nil, 1),
+            ("Send the invoice", "Work", 570, 2), ("Get a haircut", "Personal", 870, 2),
+            ("Piano lesson", "Home", 1080, 2),
+            ("Quarterly planning", "Work", 540, 3), ("Budget review", "Work", 660, 3),
+            ("Lunch with Sam", "Personal", 750, 3), ("Ship the release notes", "Work", 900, 3),
+            ("Yoga class", "Personal", 1110, 3), ("Book the vet", "Home", nil, 3),
+            ("Water the plants", "Home", nil, 3), ("Order printer ink", "Huddle", nil, 3),
+            ("Pick up the parcel", "Personal", 600, 4), ("Call the bank", "Personal", 660, 4),
+            ("Movie night", "Home", 1200, 4), ("Clean the fridge", "Home", nil, 4),
+            ("Plan the menu", "Home", nil, 4),
+            ("Brunch with friends", "Personal", 660, 6), ("Laundry", "Home", nil, 6)
+        ]
+        let overdue = arguments.contains("--preview-overdue")
+        if overdue {
+            rows += [("Pay the water bill", "Home", nil, -1), ("Return the parcel", "Personal", nil, -3)]
+        }
+        let afternoon = arguments.contains("--preview-afternoon")
+        let allDone = arguments.contains("--preview-all-done")
+        let finishedByAfternoon: Set<String> = ["Review the homepage", "Call the printer", "Email the designer",
+                                                "Pick up the prescription"]
+        for (position, row) in rows.enumerated() {
+            guard let day = calendar.date(byAdding: .day, value: row.offset, to: today) else { continue }
+            let entry = Entry(row.title, day: day, minutes: row.minutes)
+            entry.created = today.addingTimeInterval(Double(position))
+            entry.updateTags(keys[row.tag].map { [$0] } ?? [])
+            if row.offset == 0, allDone || (afternoon && finishedByAfternoon.contains(row.title)) {
+                let finished = clockDate(row.minutes ?? 12 * 60, on: today, calendar: calendar)
+                EntryLifecycle(completed: true, completedAt: finished).apply(to: entry)
+            }
+            context.insert(entry)
+        }
+
+        let monday = RoutineDay(today, calendar: calendar)
+        let personal = keys["Personal"].map { [$0] } ?? []
+        let reset = ["Open the blinds", "Drink a glass of water", "Make the bed", "Stretch"].map { RoutineStep(title: $0) }
+        _ = try routineStore.stageCreation(RoutineSpec(title: "Morning reset", tagKeys: personal,
+                                                       slots: [RoutineSlot(daypart: .morning)], steps: reset,
+                                                       startDay: monday), key: UUID(), now: today)
+        if overdue {
+            let steps = ["Pack lunch", "Check the bag", "Charge the phone"].map { RoutineStep(title: $0) }
+            _ = try routineStore.stageCreation(RoutineSpec(title: "Before work", tagKeys: personal,
+                                                           slots: [RoutineSlot(daypart: .morning)], steps: steps,
+                                                           startDay: monday), key: UUID(), now: today)
+        }
+        func morningReset() throws -> RoutineOccurrence? {
+            try routineStore.occurrences(on: monday).first { $0.spec.title == "Morning reset" }
+        }
+        if afternoon || allDone {
+            if let occurrence = try morningReset() { _ = try routineStore.markAllDone(occurrence, now: today) }
+        } else {
+            for step in reset.prefix(2) {
+                if let occurrence = try morningReset() { _ = try routineStore.toggle(occurrence, stepID: step.id, now: today) }
+            }
+        }
+        try context.save()
+    }
+
     private func seedRoutinePreview() throws {
         let day = RoutineDay(today, calendar: calendar)
         guard try routineStore.summaries(asOf: day).isEmpty else { return }
@@ -2151,11 +3099,13 @@ struct WeekplanScreen: View {
             do { try seedBlueHourPreview() } catch { saveError = true; return }
         } else if usesPremiumDayPreview {
             do { try seedPremiumDayPreview() } catch { saveError = true; return }
+        } else if usesTodayPreview {
+            do { try seedTodayPreview() } catch { saveError = true; return }
         }
         #endif
         for (index, entry) in fixtures.enumerated() {
             #if DEBUG
-            if usesBlueHourPreview && entry.kind == .plan { continue }
+            if (usesBlueHourPreview || usesTodayPreview) && entry.kind == .plan { continue }
             if usesPremiumDayPreview && entry.plannedDay != nil { continue }
             #endif
             if cleanReview && ["Dentist", "Family recipe app"].contains(entry.title) { continue }
@@ -2399,119 +3349,6 @@ struct SwipeRow<Content: View>: View {
 
     private func horizontal(_ translation: CGSize) -> CGFloat? {
         abs(translation.width) > abs(translation.height) * 1.4 ? translation.width : nil
-    }
-}
-
-/// Changing the day or tag gives the agenda its own disclosure state.
-private struct AgendaScope: Hashable {
-    let day: Date
-    let tag: UUID?
-}
-
-private struct AgendaSection<Rows: View>: View {
-    let label: String
-    let count: Int
-    let hasCompleted: Bool
-    let scheduledMinutes: [Int]
-    let day: Date
-    let calendar: Calendar
-    let previewTime: Date?
-    let panelInset: CGFloat
-    @ViewBuilder var rows: () -> Rows
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var folded = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if folded, !scheduledMinutes.isEmpty {
-                if let previewTime {
-                    heading(next: nextTime(after: previewTime))
-                } else {
-                    TimelineView(.everyMinute) { context in
-                        heading(next: nextTime(after: context.date))
-                    }
-                }
-            } else {
-                heading(next: nil)
-            }
-            if !folded { rows() }
-        }
-    }
-
-    private func nextTime(after now: Date) -> String? {
-        guard let next = scheduledMinutes.first(where: { minutes in
-            guard let time = RoutineDay(day, calendar: calendar).instant(at: minutes, in: calendar) else { return false }
-            return time > now
-        }) else { return nil }
-        return clockLabel(next, on: day, calendar: calendar)
-    }
-
-    private func heading(next: String?) -> some View {
-        let summary = hasCompleted ? "\(count) left" : (count == 1 ? "1 task" : "\(count) tasks")
-        return Button {
-            withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) { folded.toggle() }
-        } label: {
-            HStack(spacing: 6) {
-                Text(LocalizedStringKey(label))
-                    .font(.headline)
-                Text(hasCompleted ? "\(count) left" : "\(count)")
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .foregroundStyle(Theme.muted)
-                    .accessibilityIdentifier("plan.agenda.count.\(label.lowercased())")
-                Spacer(minLength: 4)
-                if let next {
-                    Text("Next \(next)")
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(Theme.muted)
-                }
-                Image(systemName: folded ? "chevron.forward" : "chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Theme.muted)
-            }
-            .foregroundStyle(.white)
-            .padding(.leading, panelInset)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .accessibilityLabel(Text(LocalizedStringKey(label)))
-        .accessibilityValue(folded ? "Collapsed, \(summary)\(next.map { ", next " + $0 } ?? "")" : "Expanded, \(summary)")
-        .accessibilityHint(folded ? Text("Shows the tasks in this group") : Text("Hides the tasks in this group"))
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityIdentifier("plan.agenda.group.\(label.lowercased())")
-    }
-}
-
-private struct AgendaCompletedDisclosure<Rows: View>: View {
-    let section: String
-    let count: Int
-    let inset: CGFloat
-    @ViewBuilder var rows: () -> Rows
-    @State private var expanded = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { expanded.toggle() }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "checkmark").accessibilityHidden(true)
-                    Text("\(count) completed")
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption2).accessibilityHidden(true)
-                }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Theme.muted)
-                .padding(.leading, inset)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel("\(count) completed in \(section)")
-            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            .accessibilityIdentifier("plan.agenda.completed.\(section.lowercased())")
-            if expanded { rows() }
-        }
     }
 }
 

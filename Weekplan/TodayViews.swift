@@ -1,0 +1,365 @@
+import CoreText
+import SwiftUI
+
+// Building blocks for the Plan tab's Today screen. Sizes come from the approved mock (version 9),
+// drawn at 0.8 scale of a 402 x 874 pt iPhone, so the mock's pixels are divided by 0.8 here.
+
+/// Animations on Today live here so the motion pass can replace them in one place.
+enum TodayMotion {
+    static func standard(_ reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .easeOut(duration: 0.18)
+    }
+
+    static func header(_ reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .easeOut(duration: 0.16)
+    }
+}
+
+enum TodayMetrics {
+    static let sideInset: CGFloat = 19
+    static let rowInset: CGFloat = 15
+    static let leadingColumn: CGFloat = 55
+    static let cardRadius: CGFloat = 25
+    static let cardSpacing: CGFloat = 10
+    static let rowHeight: CGFloat = 50
+    static let controlSize: CGFloat = 45
+    static let topBarLift: CGFloat = 6
+    static let stripHeight: CGFloat = 55
+    static let slimStripHeight: CGFloat = 50
+    static let slimStripGap: CGFloat = 10
+}
+
+/// The bundled display face. Only the date line on Today uses it.
+enum DisplayFace {
+    private static let base: CTFontDescriptor? = {
+        guard let url = Bundle.main.url(forResource: "Archivo-Variable", withExtension: "ttf"),
+              let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor]
+        else { return nil }
+        return descriptors.first
+    }()
+
+    private static var cache: [String: CTFontDescriptor] = [:]
+
+    /// `wght` and `wdth` are the font's variation axes, set through Core Text.
+    static func archivo(weight: Double, width: Double, size: CGFloat) -> Font? {
+        guard let base else { return nil }
+        let key = "\(weight)-\(width)"
+        let descriptor: CTFontDescriptor
+        if let cached = cache[key] {
+            descriptor = cached
+        } else {
+            let axes: [NSNumber: NSNumber] = [
+                NSNumber(value: 0x7767_6874): NSNumber(value: weight), // 'wght'
+                NSNumber(value: 0x7764_7468): NSNumber(value: width)   // 'wdth'
+            ]
+            let attributes = [kCTFontVariationAttribute as String: axes] as CFDictionary
+            descriptor = CTFontDescriptorCreateCopyWithAttributes(base, attributes)
+            cache[key] = descriptor
+        }
+        return Font(CTFontCreateWithFontDescriptor(descriptor, size, nil))
+    }
+}
+
+private struct WeekplanSolidGlassKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Forces the solid fallback used for Reduce Transparency. Screenshots use it.
+    var weekplanSolidGlass: Bool {
+        get { self[WeekplanSolidGlassKey.self] }
+        set { self[WeekplanSolidGlassKey.self] = newValue }
+    }
+}
+
+/// A solid card for one part of the day. Cards are content, never glass.
+struct TodayCard<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: TodayMetrics.cardRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 0, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.todayCard, in: shape)
+            .clipShape(shape)
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(colors: [.white.opacity(contrast == .increased ? 0.45 : 0.20),
+                                            .white.opacity(contrast == .increased ? 0.30 : 0.045)],
+                                   startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.12)),
+                    lineWidth: 0.5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+    }
+}
+
+/// The open circle of a task or routine, or the cobalt check once it is done.
+struct TodayCircle: View {
+    let completed: Bool
+    var size: CGFloat = 25
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if completed {
+                Circle().fill(contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue)
+                Image(systemName: "checkmark")
+                    .font(.system(size: size * 0.48, weight: .bold))
+                    .foregroundStyle(.white)
+                    .transition(reduceMotion ? .identity : .scale(scale: 0.7).combined(with: .opacity))
+            } else {
+                Circle().strokeBorder(.white.opacity(contrast == .increased ? 1 : 0.55),
+                                      lineWidth: contrast == .increased ? 2 : 1.9)
+            }
+        }
+        .frame(width: size, height: size)
+        .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.18), value: completed)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Round glass button for the top bar: search, add and settings.
+struct TodayGlassButton: View {
+    let systemImage: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: TodayMetrics.controlSize, height: TodayMetrics.controlSize)
+                .contentShape(Circle())
+                .weekplanGlass(in: Circle(), fallback: Theme.todaySolidControl)
+        }
+        .accessibilityLabel(label)
+        .accessibilityShowsLargeContentViewer { Label(label, systemImage: systemImage) }
+    }
+}
+
+/// The cobalt bleed at the top of Today. It fades flat into black.
+struct TodayBleed: View {
+    var height: CGFloat = 375
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let blue = contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue
+        let stops: [(Double, Double)] = [(0.12, 1), (0.21, 0.88), (0.30, 0.78), (0.41, 0.60), (0.52, 0.42),
+                                         (0.63, 0.28), (0.74, 0.16), (0.82, 0.085), (0.90, 0.04),
+                                         (0.96, 0.012), (1, 0)]
+        ZStack(alignment: .top) {
+            let gradient: [Gradient.Stop] = [Gradient.Stop(color: Color(red: 10 / 255, green: 99 / 255, blue: 1), location: 0)]
+                + stops.map { Gradient.Stop(color: blue.opacity($0.1), location: CGFloat($0.0)) }
+            LinearGradient(stops: gradient, startPoint: .top, endPoint: .bottom)
+            EllipticalGradient(colors: [Color(red: 120 / 255, green: 176 / 255, blue: 1).opacity(0.16), .clear],
+                               center: .top, startRadiusFraction: 0, endRadiusFraction: 0.5)
+                .frame(height: height * 0.68)
+                .scaleEffect(x: 1.4, y: 1, anchor: .top)
+        }
+        .frame(height: height)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Behind the pinned header once the day header has scrolled away: black, with a short cobalt band.
+struct TodayCompactBand: View {
+    let height: CGFloat
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let blue = contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue
+        let fade: CGFloat = 26
+        let total = height + fade
+        ZStack(alignment: .top) {
+            LinearGradient(stops: [.init(color: .black, location: 0),
+                                   .init(color: .black, location: height / total),
+                                   .init(color: .black.opacity(0.3), location: (height + fade * 0.5) / total),
+                                   .init(color: .clear, location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [.init(color: Color(red: 10 / 255, green: 99 / 255, blue: 1), location: 0),
+                                   .init(color: blue, location: 0.16),
+                                   .init(color: blue.opacity(0.86), location: 0.30),
+                                   .init(color: blue.opacity(0.66), location: 0.44),
+                                   .init(color: blue.opacity(0.46), location: 0.57),
+                                   .init(color: blue.opacity(0.28), location: 0.69),
+                                   .init(color: blue.opacity(0.14), location: 0.80),
+                                   .init(color: blue.opacity(0.05), location: 0.90),
+                                   .init(color: .clear, location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: height * 1.04)
+        }
+        .frame(height: total)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Content scrolls under the dock; a short dark fade keeps the dock readable.
+struct TodayDockScrim: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let solid: [Gradient.Stop] = [Gradient.Stop(color: .clear, location: 0),
+                                      Gradient.Stop(color: Color.black.opacity(0.85), location: 0.7)]
+        let soft: [Gradient.Stop] = [Gradient.Stop(color: .clear, location: 0),
+                                     Gradient.Stop(color: Color.black.opacity(0.2), location: 0.4),
+                                     Gradient.Stop(color: Color.black.opacity(0.42), location: 0.78),
+                                     Gradient.Stop(color: Color.black.opacity(0.6), location: 1)]
+        LinearGradient(stops: reduceTransparency ? solid : soft, startPoint: .top, endPoint: .bottom)
+            .frame(height: 162)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+struct TodayWeekDay: Identifiable {
+    let date: Date
+    let planned: Int
+    let isToday: Bool
+    let isSelected: Bool
+    var id: Date { date }
+}
+
+/// The week strip: one soft dark panel, a lighter square on the selected day,
+/// brighter numbers on busy days and dimmer numbers on empty ones. No dots or lines.
+struct TodayWeekStrip: View {
+    let days: [TodayWeekDay]
+    var slim = false
+    let select: (Date) -> Void
+
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let height = slim ? TodayMetrics.slimStripHeight : TodayMetrics.stripHeight
+        let radius: CGFloat = slim ? 16 : 17.5
+        HStack(spacing: 3.75) {
+            ForEach(days) { day in
+                Button { select(day.date) } label: { tile(day) }
+                    .accessibilityLabel(spoken(day))
+                    .accessibilityValue(day.planned == 1 ? "1 scheduled task" : "\(day.planned) scheduled tasks")
+                    .accessibilityAddTraits(day.isSelected ? .isSelected : [])
+                    .accessibilityIdentifier("plan.date.\(Calendar(identifier: .gregorian).component(.weekday, from: day.date))")
+                    .accessibilityShowsLargeContentViewer {
+                        Text(day.date, format: .dateTime.weekday(.abbreviated).day())
+                    }
+            }
+        }
+        .padding(5)
+        .frame(height: height)
+        .weekplanGlass(in: RoundedRectangle(cornerRadius: radius, style: .continuous), interactive: false,
+                       fallback: Theme.todaySolidControl, tint: Color.black.opacity(0.35))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func spoken(_ day: TodayWeekDay) -> String {
+        let date = day.date.formatted(date: .complete, time: .omitted)
+        return day.isToday ? "Today, \(date)" : date
+    }
+
+    private func tile(_ day: TodayWeekDay) -> some View {
+        let letterSize: CGFloat = slim ? 13 : 14.4
+        let numberSize: CGFloat = slim ? 14.4 : 15.6
+        let color: Color
+        let weight: Font.Weight
+        if day.isSelected {
+            color = .white
+            weight = .semibold
+        } else if day.isToday {
+            color = Theme.nextBlue
+            weight = .semibold
+        } else if day.planned >= 6 {
+            color = .white.opacity(0.84)
+            weight = .semibold
+        } else if day.planned == 0 {
+            color = .white.opacity(0.5)
+            weight = .medium
+        } else {
+            color = .white.opacity(0.6)
+            weight = .medium
+        }
+        let letterColor: Color = day.isSelected ? .white : (day.isToday ? Theme.nextBlue : .white.opacity(0.6))
+        return VStack(spacing: slim ? 1.5 : 2.5) {
+            Text(day.date, format: .dateTime.weekday(.narrow))
+                .font(.system(size: letterSize, weight: day.isSelected || day.isToday ? .semibold : .medium))
+                .foregroundStyle(letterColor)
+            Text(day.date, format: .dateTime.day())
+                .font(.system(size: numberSize, weight: weight))
+                .monospacedDigit()
+                .foregroundStyle(color)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            if day.isSelected {
+                RoundedRectangle(cornerRadius: slim ? 11 : 12.5, style: .continuous)
+                    .fill(.white.opacity(contrast == .increased ? 0.28 : 0.13))
+            }
+        }
+        .contentShape(Rectangle())
+        .dynamicTypeSize(...DynamicTypeSize.large)
+    }
+}
+
+/// Words of the greeting: quiet words, strong counts with a glyph, and the red overdue count.
+enum GreetingPiece {
+    case quiet(String)
+    case strong(String, symbol: String? = nil)
+    case overdue(String)
+    case lineBreak
+}
+
+enum TodayText {
+    static func greeting(_ pieces: [GreetingPiece], wraps: Bool) -> Text {
+        pieces.reduce(Text(verbatim: "")) { text, piece in
+            switch piece {
+            case .quiet(let words):
+                return text + Text(verbatim: words).foregroundStyle(Theme.todayDim)
+            case .strong(let words, let symbol):
+                let glyph = symbol.map { Text(Image(systemName: $0)).foregroundStyle(.white) + Text(verbatim: "\u{2009}") }
+                return text + (glyph ?? Text(verbatim: "")) + Text(verbatim: words).foregroundStyle(.white)
+            case .overdue(let words):
+                return text + Text(verbatim: words).foregroundStyle(Theme.overdueRed)
+            case .lineBreak:
+                return text + Text(verbatim: wraps ? " " : "\n")
+            }
+        }
+    }
+
+    static func plain(_ pieces: [GreetingPiece]) -> String {
+        pieces.map { piece in
+            switch piece {
+            case .quiet(let words), .strong(let words, _), .overdue(let words): return words
+            case .lineBreak: return " "
+            }
+        }
+        .joined()
+        .replacingOccurrences(of: "  ", with: " ")
+    }
+
+    /// "in 18 min", "in 1 hr 33 min", "in 2 hr".
+    static func startsIn(_ minutes: Int) -> String {
+        let minutes = max(1, minutes)
+        if minutes < 60 { return "in \(minutes) min" }
+        let hours = minutes / 60, rest = minutes % 60
+        return rest == 0 ? "in \(hours) hr" : "in \(hours) hr \(rest) min"
+    }
+
+    static func spokenStartsIn(_ minutes: Int) -> String {
+        let minutes = max(1, minutes)
+        let format = DateComponentsFormatter()
+        format.unitsStyle = .full
+        format.allowedUnits = minutes < 60 ? [.minute] : [.hour, .minute]
+        return "in " + (format.string(from: TimeInterval(minutes * 60)) ?? "\(minutes) minutes")
+    }
+
+    static func spelled(_ number: Int) -> String {
+        guard (0...10).contains(number) else { return "\(number)" }
+        let format = NumberFormatter()
+        format.numberStyle = .spellOut
+        return format.string(from: NSNumber(value: number)) ?? "\(number)"
+    }
+}

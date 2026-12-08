@@ -46,6 +46,7 @@ enum EntryFeedback {
     case rescheduled(from: [UUID: Date], into: Date, priorityDays: [UUID: Int])
     case retimed(key: UUID, day: Date, prior: Int, updated: Int, message: String)
     case replanned(key: UUID, before: TaskPlanPosition, after: TaskPlanPosition, message: String)
+    case routine(RoutineUndo, message: String)
 
     var message: String {
         switch self {
@@ -54,6 +55,7 @@ enum EntryFeedback {
         case .rescheduled(let from, _, _): return from.count == 1 ? "Moved 1 task" : "Moved \(from.count) tasks"
         case .retimed(_, _, _, _, let message): return message
         case .replanned(_, _, _, let message): return message
+        case .routine(_, let message): return message
         }
     }
 }
