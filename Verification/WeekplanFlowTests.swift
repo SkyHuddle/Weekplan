@@ -2,7 +2,7 @@ import CoreGraphics
 import XCTest
 
 final class WeekplanFlowTests: XCTestCase {
-﻿    // Keep the selector used by the simulator-preview focused Plan workflow.
+    // Keep the selector used by the simulator-preview focused Plan workflow.
     @MainActor
     func testDateRailAndFoldedDaysOpenTheSamePlan() {
         let app = XCUIApplication()
@@ -29,7 +29,7 @@ final class WeekplanFlowTests: XCTestCase {
         }
         XCTAssertTrue(sunday.isSelected)
         XCTAssertFalse(returnToday.exists)
-        XCTAssertTrue(title.label.lowercased().contains("sunday"))
+        XCTAssertTrue(dayTitle(app).lowercased().contains("sunday"))
         XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
         XCTAssertFalse(app.buttons["plan.foldedDay.5"].exists)
         XCTAssertTrue(dock.isHittable)
@@ -56,7 +56,7 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertTrue(thursday.isSelected)
         XCTAssertFalse(sunday.isSelected)
         XCTAssertTrue(sunday.label.hasPrefix("Today,"))
-        XCTAssertTrue(title.label.lowercased().contains("thursday"))
+        XCTAssertTrue(dayTitle(app).lowercased().contains("thursday"))
         XCTAssertEqual(progress.value as? String, "0 of 2 tasks completed")
 
         XCTAssertTrue(header.waitForExistence(timeout: 5))
@@ -65,12 +65,12 @@ final class WeekplanFlowTests: XCTestCase {
         headerStart.press(forDuration: 0.1, thenDragTo: headerEnd)
         XCTAssertTrue(emptyDay.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["plan.date.6"].isSelected)
-        XCTAssertTrue(title.label.lowercased().contains("friday"))
+        XCTAssertTrue(dayTitle(app).lowercased().contains("friday"))
         XCTAssertEqual(sunday.label, currentWeek)
 
         monday.tap()
         XCTAssertTrue(monday.isSelected)
-        XCTAssertTrue(title.label.lowercased().contains("monday"))
+        XCTAssertTrue(dayTitle(app).lowercased().contains("monday"))
         XCTAssertEqual(progress.value as? String, "No tasks")
         XCTAssertTrue(emptyDay.exists)
 
@@ -79,7 +79,7 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertTrue(groceries.waitForExistence(timeout: 8))
         XCTAssertTrue(sunday.isSelected)
         XCTAssertFalse(returnToday.exists)
-        XCTAssertTrue(title.label.lowercased().contains("sunday"))
+        XCTAssertTrue(dayTitle(app).lowercased().contains("sunday"))
 
         app.buttons["Pick up groceries"].tap()
         XCTAssertTrue(app.navigationBars["Edit task"].waitForExistence(timeout: 5))
@@ -133,15 +133,23 @@ final class WeekplanFlowTests: XCTestCase {
         add(screenshot)
     }
 
-    /// Opens the week, filter and routine shortcuts from the date line, scrolling back to it first.
+    /// Opens the week, filter and routine shortcuts by touching and holding the title in the top bar.
     @MainActor
     private func openDateMenu(_ app: XCUIApplication) {
-        let compact = app.buttons["plan.collapsedHeader"]
-        if compact.exists && compact.isHittable { compact.tap() }
+        let compact = app.descendants(matching: .any)["plan.collapsedHeader"].firstMatch
         let title = app.descendants(matching: .any)["plan.openDay.title"].firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        for _ in 0..<3 where !title.isHittable { app.swipeDown() }
-        title.tap()
+        let returnToday = app.buttons["plan.returnToday"]
+        let target = returnToday.exists ? returnToday : (compact.exists ? compact : title)
+        XCTAssertTrue(target.waitForExistence(timeout: 5))
+        target.press(forDuration: 1.2)
+    }
+
+    /// The spoken title of the open day: the heading on today, the back button on another day.
+    @MainActor
+    private func dayTitle(_ app: XCUIApplication) -> String {
+        let returnToday = app.buttons["plan.returnToday"]
+        if returnToday.exists { return returnToday.label }
+        return app.descendants(matching: .any)["plan.openDay.title"].firstMatch.label
     }
 
     /// Scrolls Today until the element sits between the pinned header and the dock.
@@ -502,7 +510,6 @@ final class WeekplanFlowTests: XCTestCase {
             app.swipeUp()
         }
         XCTAssertTrue(compact.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["plan.addTask"].isHittable)
         XCTAssertTrue(finalRow.isHittable)
         XCTAssertLessThanOrEqual(finalRow.frame.maxY, dock.frame.minY)
         XCTAssertGreaterThanOrEqual(finalRow.frame.height, 44)

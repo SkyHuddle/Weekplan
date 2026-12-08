@@ -44,7 +44,6 @@ struct WeekplanScreen: View {
     @ScaledMetric(relativeTo: .title2) private var plannerWordmarkSize: CGFloat = 26
     @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 32
     @ScaledMetric(relativeTo: .body) private var taskTitleSize: CGFloat = 17
-    @ScaledMetric(relativeTo: .largeTitle) private var dateTitleSize: CGFloat = 26.25
     @ScaledMetric(relativeTo: .title2) private var greetingSize: CGFloat = 22.5
     @Query(sort: \Entry.created) private var entries: [Entry]
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
@@ -847,35 +846,12 @@ struct WeekplanScreen: View {
     }
 
     private func todayTopBar(compact: Bool) -> some View {
-        let side: CGFloat = compact ? TodayMetrics.controlSize * 2 + 7.5 : TodayMetrics.controlSize
-        let onToday = calendar.isDate(openDay, inSameDayAs: today)
-        return WeekplanGlassGroup(spacing: 8) {
+        WeekplanGlassGroup(spacing: 8) {
             HStack(spacing: 8) {
                 TodayGlassButton(systemImage: "magnifyingglass", label: "Search tasks") { sheet = .search }
-                    .frame(width: side, alignment: .leading)
-                Group {
-                    if compact {
-                        compactTitle
-                    } else if onToday {
-                        Text("Weekplan")
-                            .font(.system(size: 17, weight: .semibold))
-                            .tracking(-0.25)
-                            .foregroundStyle(.white)
-                            .accessibilityAddTraits(.isHeader)
-                    } else {
-                        todayPill
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                HStack(spacing: 7.5) {
-                    if compact {
-                        TodayGlassButton(systemImage: "plus", label: "Add a task") { quickAddTask(on: openDay) }
-                            .accessibilityHint("Adds a task to the selected date")
-                            .accessibilityIdentifier("plan.addTask")
-                    }
-                    TodayGlassButton(systemImage: "gearshape", label: "Settings") { sheet = .settings }
-                }
-                .frame(width: side, alignment: .trailing)
+                titleBlock(compact: compact)
+                    .frame(maxWidth: .infinity)
+                TodayGlassButton(systemImage: "gearshape", label: "Settings") { sheet = .settings }
             }
         }
         .frame(height: TodayMetrics.controlSize)
@@ -883,49 +859,88 @@ struct WeekplanScreen: View {
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
-    private var todayPill: some View {
-        Button { select(today) } label: {
-            HStack(spacing: 7.5) {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 14, weight: .semibold))
-                Text("Today")
-                    .font(.system(size: 15.6, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .padding(.leading, 15)
-            .padding(.trailing, 19)
-            .frame(height: TodayMetrics.controlSize)
-            .contentShape(Capsule())
-            .weekplanGlass(in: Capsule(), fallback: Theme.todaySolidControl)
-        }
-        .accessibilityLabel("Return to today")
-        .accessibilityIdentifier("plan.returnToday")
-        .accessibilityShowsLargeContentViewer { Label("Today", systemImage: "arrow.uturn.backward") }
-    }
-
-    private var compactTitle: some View {
+    /// The centred title: the weekday small above the month and day in the display face.
+    /// On another day the whole block is a glass button back to today. Long-press it for the planner shortcuts.
+    @ViewBuilder
+    private func titleBlock(compact: Bool) -> some View {
+        let onToday = calendar.isDate(openDay, inSameDayAs: today)
+        let weekday = openDay.formatted(.dateTime.weekday(.wide))
+        let shortWeekday = openDay.formatted(.dateTime.weekday(.abbreviated))
+        let monthDay = openDay.formatted(.dateTime.month(.wide).day())
         let remaining = tasks(on: openDay).count
-        return Button { scrollReset += 1 } label: {
-            VStack(spacing: 1) {
-                Text(openDay, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
-                    .font(.system(size: 17, weight: .semibold))
-                Text(remaining == 1 ? "1 task left" : "\(remaining) tasks left")
-                    .font(.system(size: 14, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.9))
+        let left = remaining == 1 ? "1 task left" : "\(remaining) tasks left"
+        let stack = VStack(alignment: onToday ? .center : .leading, spacing: 1.25) {
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: compact ? "\(weekday) · \(left)" : weekday)
+                Text(verbatim: compact ? "\(shortWeekday) · \(left)" : shortWeekday)
             }
-            .foregroundStyle(.white)
+            .font(.system(size: onToday ? 13.75 : 13, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.7))
+            .monospacedDigit()
             .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+            Text(verbatim: monthDay)
+                .font(Theme.dateTitle(size: onToday ? 21.25 : 18.75))
+                .tracking(-0.25)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.9)
         }
-        .accessibilityLabel(openDay.formatted(date: .complete, time: .omitted))
-        .accessibilityValue(remaining == 1 ? "1 task left" : "\(remaining) tasks left")
-        .accessibilityHint("Returns to the top of the day")
-        .accessibilityIdentifier("plan.collapsedHeader")
+        let spoken = "\(weekday), \(monthDay)"
+        if onToday {
+            stack
+                .frame(minHeight: TodayMetrics.controlSize)
+                .contentShape(Rectangle())
+                .onTapGesture { if compact { scrollReset += 1 } }
+                .contextMenu { dateMenuItems }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(spoken)
+                .accessibilityValue(compact ? left : "")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityHint("Touch and hold for week, filter and routine shortcuts")
+                .accessibilityActions { titleActions }
+                .accessibilityIdentifier(compact ? "plan.collapsedHeader" : "plan.openDay.title")
+                .accessibilityShowsLargeContentViewer { Text(spoken) }
+        } else {
+            Button { select(today) } label: {
+                HStack(spacing: 11) {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 15, weight: .semibold))
+                    stack
+                }
+                .foregroundStyle(.white)
+                .padding(.leading, 16)
+                .padding(.trailing, 21)
+                .frame(height: TodayMetrics.controlSize)
+                .contentShape(Capsule())
+                .weekplanGlass(in: Capsule(), fallback: Theme.todaySolidControl)
+            }
+            .contextMenu { dateMenuItems }
+            .accessibilityLabel("\(spoken), back to today")
+            .accessibilityValue(compact ? left : "")
+            .accessibilityActions { titleActions }
+            .accessibilityIdentifier("plan.returnToday")
+            .accessibilityShowsLargeContentViewer { Label(spoken, systemImage: "arrow.uturn.backward") }
+        }
     }
 
+    /// VoiceOver actions on the title, matching the main items of its context menu.
+    @ViewBuilder
+    private var titleActions: some View {
+        Button("Jump to date") {
+            weekJumpDate = openDay
+            showingWeekJump = true
+        }
+        Button("Previous week") { moveWeek(-1) }
+        Button("Next week") { moveWeek(1) }
+        Button(calendar.isDate(openDay, inSameDayAs: today) ? "Today’s routines" : "Routines for this day") {
+            sheet = .routineFocus(openDay)
+        }
+        Button("Tags") { sheet = .tags }
+        Button("History") {
+            earlierTimeProposal = nil
+            showingHistory = true
+        }
+    }
     private func todayStrip(for date: Date, schedule: [Date: [Entry]], slim: Bool) -> some View {
         TodayWeekStrip(days: weekDays(for: date, schedule: schedule), slim: slim, select: select)
             .simultaneousGesture(weekPagingGesture)
@@ -968,40 +983,14 @@ struct WeekplanScreen: View {
 
     private func todayHeader(for date: Date, schedule: [Date: [Entry]]) -> some View {
         TimelineView(.everyMinute) { context in
-            VStack(alignment: .leading, spacing: 0) {
-                dateLine(for: date)
-                    .padding(.top, 12)
-                greeting(for: date, planned: schedule[date, default: []], now: todayNow(context.date))
-                    .padding(.top, 8)
-            }
-            .padding(.horizontal, TodayMetrics.sideInset)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            greeting(for: date, planned: schedule[date, default: []], now: todayNow(context.date))
+                .padding(.top, 17.5)
+                .padding(.horizontal, TodayMetrics.sideInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("plan.openDay.header")
     }
-
-    private func dateLine(for date: Date) -> some View {
-        let large = dynamicTypeSize.isAccessibilitySize
-        let full = date.formatted(date: .complete, time: .omitted)
-        let isToday = calendar.isDate(date, inSameDayAs: today)
-        return Menu { dateMenuItems } label: {
-            Text(date, format: .dateTime.weekday(.wide).month(.wide).day())
-                .font(Theme.dateTitle(size: dateTitleSize))
-                .tracking(-0.3)
-                .foregroundStyle(.white)
-                .lineLimit(large ? nil : 1)
-                .minimumScaleFactor(large ? 1 : 0.8)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .accessibilityLabel(isToday ? "Today, \(full)" : full)
-        .accessibilityHint("Shows week, filter and routine shortcuts")
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityIdentifier("plan.openDay.title")
-    }
-
     private func greeting(for date: Date, planned: [Entry], now: Date) -> some View {
         let occurrences = (try? routineResult(on: date).get()) ?? []
         let pieces = greetingPieces(for: date, planned: planned, routines: occurrences, now: now)
@@ -1101,7 +1090,7 @@ struct WeekplanScreen: View {
                     withAnimation(TodayMotion.header(reduceMotion)) { isDayHeaderScrolledAway = scrolledAway }
                 }
                 .padding(.horizontal, TodayMetrics.sideInset)
-                .padding(.top, 16)
+                .padding(.top, 17)
                 .accessibilityHidden(compact)
             if let activeTag {
                 filterChip(activeTag)
