@@ -88,7 +88,7 @@ The owner's core R2 items come first (R2-01 to R2-11). The rest can slip.
 - [ ] **R2-07** Quantity log and water (E3), `QuantityLog` model (M to L). Needs: R2-08 for the Health write, F17. A schema version.
 - [ ] **R2-08** HealthKit foundation (M). Needs: F05, F08. No Health value leaves the phone; enforced by a test.
 - [ ] **R2-09** Steps (E4) with "as of" times (M). Needs: R2-08.
-- [ ] **R2-10** Essentials strip (E5), off by default (M). Needs: R2-01, R2-07, R2-09.
+- [ ] **R2-10** Essentials strip (E5), off by default (M). Needs: R2-01, R2-07, R2-09. Spec: essentials spec (draft).
 - [ ] **R2-11** Water reminders in gaps, inside the notification budget (S to M). Needs: R2-07, R2-05, F18.
 - [ ] **R2-12** Week overview with move between days (P4) (M to L). Needs: F14, R1-10.
 - [ ] **R2-13** Conflict warnings (P10) (S). Needs: F14, R1-10.

@@ -179,6 +179,12 @@ Spec: [`specs/celebrate-spec.md`](specs/celebrate-spec.md).
 
 Specs: [`specs/borrowed-1-spec.md`](specs/borrowed-1-spec.md) (M2 to M7) and [`specs/borrowed-2-spec.md`](specs/borrowed-2-spec.md) (M8 to M14).
 
+## Design: essentials (Release 2)
+
+| Topic | Decision | Code | Status |
+|---|---|---|---|
+| Essentials strip | One optional strip on Today only, off until a tracker is turned on; one 44 pt row between the week strip and the first card; water and steps first; at most four items. Draft rules in [`specs/essentials-spec.md`](specs/essentials-spec.md). | E5 | Open (draft rules, not decided) |
+
 ## Known disagreements
 
 Each needs one answer; until then, follow the newer source named here and ask the owner.

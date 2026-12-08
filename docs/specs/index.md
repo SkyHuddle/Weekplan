@@ -23,6 +23,7 @@ The agreed design specs, copied on 8 December 2026 out of a temporary working fo
 | [`celebrate-spec.md`](celebrate-spec.md) | Slate's celebrations: Y3 Wave every day, Y6 Takeover for the week and the first task, the Celebrations setting and the frequency rule; replacement text for motion spec section 6. | Y3, Y6, Y5 | Decided; Small (Y5) assumed | [`frames/celebrate/`](frames/celebrate/) |
 | [`borrowed-1-spec.md`](borrowed-1-spec.md) | Six accepted motion pieces: the result lands in the sentence, the running routine chip, the popover from the plus (and when to use a sheet), pull down for the month, the tick press squash, row swipes with physics and Undo receipts. | M2 to M7 (M1 not chosen) | Decided | [`frames/borrowed-1/`](frames/borrowed-1/) |
 | [`borrowed-2-spec.md`](borrowed-2-spec.md) | Seven accepted motion pieces: the task sheet that fills in, the weekly wrap, collapsing into Slate, the bar riding the keyboard, the idea card zoom, the connect pill, hold to delete. | M8 to M14, H5 | Decided | [`frames/borrowed-2/`](frames/borrowed-2/) |
+| [`essentials-spec.md`](essentials-spec.md) | Release 2 essentials strip on Today (water, steps and later trackers): placement, size, icons that fill, captions with "as of" times, colours, at most four items, tap behaviour, order. | E5 | **Draft**: rules only, not decided by the owner | none yet |
 
 ## Design sources
 
@@ -105,5 +106,6 @@ These stay in the design working folder and are not committed: they are large, t
 | `v23-celebrate/celebrate.html` | 0.2 MB | Live prototype for [`celebrate-spec.md`](celebrate-spec.md) |
 | `v24-borrowed-a/borrowed-motion-1.html` | 0.4 MB | Live prototype for [`borrowed-1-spec.md`](borrowed-1-spec.md) |
 | `v25-borrowed-b/borrowed-motion-2.html` | 0.4 MB | Live prototype for [`borrowed-2-spec.md`](borrowed-2-spec.md) |
+| `v27-essentials/` (essentials drawings and tools) | | Work in progress when this folder was copied; re-copy the spec and its frames once the owner decides |
 | The product plan page, market research, name research | | Not for the public repository |
 | Every other frame (option rounds, explorations) | about 1 GB | Not decided |
