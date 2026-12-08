@@ -38,8 +38,11 @@ fi
   [[ -n "$queue" ]] && echo "| Queued before a runner started | $queue |"
   first=""
   previous=""
-  while read -r label stamp; do
-    [[ -z "${stamp:-}" ]] && continue
+  while read -r mark; do
+    # Labels may contain spaces; the epoch is the last field.
+    stamp="${mark##* }"
+    label="${mark% *}"
+    [[ "$stamp" =~ ^[0-9]+$ ]] || continue
     if [[ -z "$first" ]]; then
       first="$stamp"
     else

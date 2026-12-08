@@ -53,7 +53,7 @@ jobs:
       - name: Start the clock
         run: echo "start $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Toolchain
         run: |
@@ -99,7 +99,7 @@ jobs:
       - name: Start the clock
         run: echo "start $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Runner image diagnostic
         run: |
@@ -126,7 +126,7 @@ jobs:
       - name: Restore DerivedData
         id: restore
         if: ${{ !inputs.clean }}
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/weekplan-dd
           key: ci-fast-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('Weekplan.xcodeproj/project.pbxproj', '**/Package.swift', '**/Package.resolved') }}-${{ github.sha }}
@@ -155,7 +155,7 @@ jobs:
       # The unit-test target arrives with F06; run it here with -only-testing:WeekplanTests then.
 
       - name: Upload build products
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: weekplan-build-products-${{ matrix.runner }}
           path: ${{ runner.temp }}/weekplan-build-products.tar.gz
@@ -167,7 +167,7 @@ jobs:
 
       - name: Save DerivedData
         if: ${{ steps.restore.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/weekplan-dd
           key: ci-fast-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('Weekplan.xcodeproj/project.pbxproj', '**/Package.swift', '**/Package.resolved') }}-${{ github.sha }}
@@ -177,7 +177,7 @@ jobs:
 
       - name: Upload build log on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: weekplan-build-log-${{ matrix.runner }}
           path: ${{ runner.temp }}/ci-fast-build.log
