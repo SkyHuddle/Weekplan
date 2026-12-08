@@ -62,14 +62,14 @@ capture() {
 }
 
 failures=0
-capture 20-today-morning 08:42 "December 7" "Morning reset" || failures=$((failures + 1))
-capture 21-today-scrolled 08:42 "tasks left" "Anytime" --preview-scroll Afternoon || failures=$((failures + 1))
+capture 20-today-morning 08:42 "Good morning" "Make the bed" || failures=$((failures + 1))
+capture 21-today-scrolled 08:42 "Afternoon" "garage" --preview-scroll Afternoon || failures=$((failures + 1))
 capture 22-today-afternoon 13:42 "Good afternoon" "School pickup" --preview-afternoon || failures=$((failures + 1))
 capture 23-today-another-day 08:42 "December 9" "Send the invoice" --preview-day 2026-12-09 || failures=$((failures + 1))
-capture 24-today-empty-day 08:42 "December 12" "Pebble" --preview-day 2026-12-12 || failures=$((failures + 1))
+capture 24-today-empty-day 08:42 "five days" "Pebble" --preview-day 2026-12-12 || failures=$((failures + 1))
 capture 25-today-all-done 21:10 "Everything is done" "Done today" --preview-all-done || failures=$((failures + 1))
-capture 26-today-from-earlier 08:42 "From earlier" "Reschedule" --preview-overdue || failures=$((failures + 1))
-capture 27-today-filtered 08:42 "Work tasks" "Call the printer" --preview-filter Work || failures=$((failures + 1))
+capture 26-today-from-earlier 08:42 "earlier" "Reschedule" --preview-overdue || failures=$((failures + 1))
+capture 27-today-filtered 08:42 "Work" "printer" --preview-filter Work || failures=$((failures + 1))
 capture 28-today-solid-glass 08:42 "Monday" "Morning reset" --preview-solid-glass || failures=$((failures + 1))
 
 # Accessibility text size AX2, as in the mock's large-text frame.

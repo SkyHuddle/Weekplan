@@ -129,9 +129,10 @@ enum Theme {
     static let rowTitle = Font.subheadline.weight(.semibold)
     static let rowMetadata = Font.footnote
 
-    // Today
+    // Today: three surface levels. The page, a card on it, and a control inside a card.
     static let todayCanvas = Color.black
-    static let todayCard = Color(red: 19 / 255, green: 19 / 255, blue: 22 / 255)
+    static let todayCard = Color(red: 20 / 255, green: 20 / 255, blue: 22 / 255)
+    static let todayControl = Color(red: 33 / 255, green: 33 / 255, blue: 36 / 255)
     static let todaySolidControl = Color(red: 28 / 255, green: 28 / 255, blue: 31 / 255)
     static let nextBlue = Color(red: 127 / 255, green: 178 / 255, blue: 1)
     static let overdueRed = Color(red: 1, green: 69 / 255, blue: 58 / 255)

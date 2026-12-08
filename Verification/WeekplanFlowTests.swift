@@ -382,7 +382,7 @@ final class WeekplanFlowTests: XCTestCase {
         let progress = app.descendants(matching: .any)["plan.openDay.progress"].firstMatch
         XCTAssertTrue(app.buttons["Mark Review the homepage done"].waitForExistence(timeout: 25))
         XCTAssertEqual(progress.value as? String, "0 of 10 tasks completed")
-        XCTAssertEqual(routine.value as? String, "2 of 4 steps")
+        XCTAssertEqual(routine.value as? String, "2 of 4 steps done")
         attachPlan(app, named: "Blue Hour - Busy day")
         let morningGroup = app.buttons["plan.agenda.group.morning"]
         let morningTask = app.buttons["Mark Review the homepage done"]
@@ -401,14 +401,14 @@ final class WeekplanFlowTests: XCTestCase {
         app.buttons["plan.date.3"].tap()
         XCTAssertTrue(app.buttons["Mark Review the new logo done"].waitForExistence(timeout: 5))
         XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
-        XCTAssertEqual(routine.value as? String, "0 of 4 steps")
+        XCTAssertEqual(routine.value as? String, "0 of 4 steps done")
         attachPlan(app, named: "Blue Hour - Light day")
         XCTAssertFalse(app.buttons["plan.agenda.group.scheduled"].exists)
 
         app.buttons["plan.date.2"].tap()
         XCTAssertTrue(app.buttons["Mark Review the homepage done"].waitForExistence(timeout: 5))
         XCTAssertEqual(routine.label, "Resume Morning reset")
-        XCTAssertEqual(routine.value as? String, "2 of 4 steps")
+        XCTAssertEqual(routine.value as? String, "2 of 4 steps done")
         routine.tap()
         XCTAssertTrue(app.buttons["routine.done"].waitForExistence(timeout: 5))
         let steps = ["Drink a glass of water", "Stretch for five minutes", "Make the bed", "Review today’s schedule"]
@@ -424,7 +424,7 @@ final class WeekplanFlowTests: XCTestCase {
         nextStep.tap()
         XCTAssertEqual(nextStep.value as? String, "Done")
         app.buttons["routine.done"].tap()
-        XCTAssertEqual(routine.value as? String, "3 of 4 steps")
+        XCTAssertEqual(routine.value as? String, "3 of 4 steps done")
         routine.tap()
         let lastStep = app.buttons["Review today’s schedule"]
         XCTAssertTrue(lastStep.waitForExistence(timeout: 5))
@@ -444,7 +444,7 @@ final class WeekplanFlowTests: XCTestCase {
         let dock = app.buttons["dock.plan"]
         XCTAssertTrue(review.waitForExistence(timeout: 25))
         XCTAssertEqual(progress.value as? String, "3 of 8 tasks completed")
-        XCTAssertEqual(routine.value as? String, "2 of 4 steps")
+        XCTAssertEqual(routine.value as? String, "2 of 4 steps done")
         XCTAssertGreaterThanOrEqual(review.frame.width, 44)
         XCTAssertGreaterThanOrEqual(review.frame.height, 44)
         let morningDone = app.buttons["plan.done"]

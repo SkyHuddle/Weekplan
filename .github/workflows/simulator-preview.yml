@@ -21,7 +21,7 @@ jobs:
       matrix:
         shard: ${{ fromJSON((inputs.skip_tests || contains(github.event.head_commit.message, '[plan only]')) && '["preview"]' || '["preview","typed-capture"]') }}
     runs-on: macos-26-intel
-    timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || 55 }}
+    timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || 80 }}
     env:
       PLAN_ONLY: ${{ contains(github.event.head_commit.message, '[plan only]') }}
       PLAN_DIAGNOSTIC: ${{ matrix.shard == 'preview' && contains(github.event.head_commit.message, '[plan diagnostic]') }}

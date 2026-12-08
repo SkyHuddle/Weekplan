@@ -5,13 +5,113 @@ import SwiftUI
 // drawn at 0.8 scale of a 402 x 874 pt iPhone, so the mock's pixels are divided by 0.8 here.
 
 /// Animations on Today live here so the motion pass can replace them in one place.
+/// Tokens follow the motion spec: Tap for presses and checks, Settle for layout changes,
+/// and one gentle ease in place of every spring when Reduce Motion is on.
 enum TodayMotion {
-    static func standard(_ reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .easeOut(duration: 0.18)
+    static func tap(_ reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeInOut(duration: 0.25) : .snappy(duration: 0.3)
     }
 
+    static func settle(_ reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeInOut(duration: 0.25) : .smooth(duration: 0.42)
+    }
+
+    static func standard(_ reduceMotion: Bool) -> Animation? {
+        settle(reduceMotion)
+    }
+
+    /// The header snaps between open and compact rather than easing.
     static func header(_ reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .easeOut(duration: 0.16)
+        reduceMotion ? nil : .snappy(duration: 0.2)
+    }
+
+    /// How long a ticked routine circle stays checked before it empties for the next step.
+    static let routineTickHold: Duration = .milliseconds(600)
+}
+
+/// Touch-down feedback for rows and controls on Today: a small shrink and a lighter fill.
+struct TodayPressStyle: ButtonStyle {
+    var scale: CGFloat = 0.97
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .brightness(configuration.isPressed ? 0.05 : 0)
+            .animation(TodayMotion.tap(reduceMotion), value: configuration.isPressed)
+    }
+}
+
+/// A filled control inside a card (the routine arrow, Reschedule): the third surface level with a faint top edge.
+struct TodayControlSurface<S: InsettableShape>: ViewModifier {
+    let shape: S
+
+    func body(content: Content) -> some View {
+        content
+            .background(Theme.todayControl, in: shape)
+            .overlay {
+                shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.10), .clear],
+                                                  startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.3)),
+                                   lineWidth: 0.5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+    }
+}
+
+/// Routine progress: one slim segment per step, done segments cobalt.
+struct TodayStepSegments: View {
+    let done: Int
+    let total: Int
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let large = dynamicTypeSize.isAccessibilitySize
+        let width: CGFloat = large ? 20 : 11.25
+        let height: CGFloat = large ? 7.5 : 5
+        Group {
+            if total <= 10 {
+                HStack(spacing: large ? 3.75 : 2.5) {
+                    ForEach(0..<total, id: \.self) { index in
+                        Capsule().fill(index < done ? Theme.dayBlue : Theme.todayControl)
+                            .frame(width: width, height: height)
+                    }
+                }
+            } else {
+                Capsule().fill(Theme.todayControl)
+                    .frame(width: 64, height: height)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(Theme.dayBlue)
+                            .frame(width: 64 * CGFloat(done) / CGFloat(max(total, 1)), height: height)
+                    }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A quiet dashed row that closes the day: "Nothing after 7:00 PM".
+struct TodayDayEndRow: View {
+    let time: String
+
+    var body: some View {
+        (Text("Nothing after ").foregroundStyle(Theme.todayDim)
+            + Text(verbatim: time).fontWeight(.semibold).foregroundStyle(.white))
+            .font(.subheadline)
+            .lineLimit(2)
+            .padding(.horizontal, 15)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 42.5, alignment: .leading)
+            .overlay {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(.white.opacity(0.2), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 12.5)
+            .padding(.top, 2.5)
+            .padding(.bottom, 12.5)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("plan.dayEnd")
     }
 }
 
@@ -85,8 +185,8 @@ struct TodayCard<Content: View>: View {
             .clipShape(shape)
             .overlay {
                 shape.strokeBorder(
-                    LinearGradient(colors: [.white.opacity(contrast == .increased ? 0.45 : 0.20),
-                                            .white.opacity(contrast == .increased ? 0.30 : 0.045)],
+                    LinearGradient(colors: [.white.opacity(contrast == .increased ? 0.45 : 0.16),
+                                            .white.opacity(contrast == .increased ? 0.30 : 0.04)],
                                    startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.12)),
                     lineWidth: 0.5)
                     .allowsHitTesting(false)
@@ -233,6 +333,8 @@ struct TodayWeekStrip: View {
     let select: (Date) -> Void
 
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.weekplanSolidGlass) private var forcedSolid
 
     var body: some View {
         let height = slim ? TodayMetrics.slimStripHeight : TodayMetrics.stripHeight
@@ -251,9 +353,24 @@ struct TodayWeekStrip: View {
         }
         .padding(5)
         .frame(height: height)
-        .weekplanGlass(in: RoundedRectangle(cornerRadius: radius, style: .continuous), interactive: false,
-                       fallback: Theme.todaySolidControl, tint: Color.black.opacity(0.35))
+        .background { surface(RoundedRectangle(cornerRadius: radius, style: .continuous)) }
         .accessibilityElement(children: .contain)
+    }
+
+    /// A soft dark panel with no visible rim. System glass drew a bright edge on device, so the strip uses a
+    /// translucent fill instead, and the solid charcoal fallback for Reduce Transparency and Increase Contrast.
+    @ViewBuilder
+    private func surface(_ shape: RoundedRectangle) -> some View {
+        if reduceTransparency || forcedSolid || contrast == .increased {
+            shape.fill(Theme.todaySolidControl)
+                .overlay { shape.strokeBorder(.white.opacity(contrast == .increased ? 0.36 : 0.13)) }
+        } else {
+            shape.fill(Color(red: 4 / 255, green: 8 / 255, blue: 22 / 255).opacity(0.34))
+                .overlay {
+                    shape.fill(LinearGradient(colors: [.white.opacity(0.06), .white.opacity(0.035)],
+                                              startPoint: .top, endPoint: .bottom))
+                }
+        }
     }
 
     private func spoken(_ day: TodayWeekDay) -> String {
