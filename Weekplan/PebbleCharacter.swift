@@ -241,9 +241,9 @@ struct PebbleCharacterView: View {
                     PebbleMarkShape(stroke: pose.rightEye)
                         .stroke(PebbleCharacter.eyeShadow, style: StrokeStyle(lineWidth: eyeLine, lineCap: .round))
                 }
+                // No blur: a soft offset copy reads the same at dock size and stays cheap while Slate breathes.
                 .offset(x: 0.5 * unit, y: 1.6 * unit)
-                .blur(radius: unit)
-                .opacity(0.18)
+                .opacity(0.14)
             }
             eyes
             if size >= 44 {
