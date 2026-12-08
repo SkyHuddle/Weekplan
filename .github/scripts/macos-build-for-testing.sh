@@ -54,10 +54,11 @@ products_size="$(du -sh "$RUNNER_TEMP/weekplan-build-products.tar.gz" | cut -f1)
 cas_size="none"
 cas_dir="$(find "$derived" -maxdepth 2 -type d -name 'CompilationCache.noindex' 2>/dev/null | head -n 1 || true)"
 if [[ -n "$cas_dir" ]]; then cas_size="$(du -sh "$cas_dir" | cut -f1) at ${cas_dir#"$derived"/}"; fi
-cached_tasks="$(grep -cE '\(cached\)|cache hit' "$log" || true)"
+# With a warm compilation cache, SwiftCompile drops from about a minute to under a second.
+swift_compile="$(grep -m 1 -E '^SwiftCompile \(' "$log" | sed -E 's/^SwiftCompile \(([0-9]+) tasks?\) \| ([0-9.]+) seconds/\2 s in \1 tasks/' || true)"
 
 {
   echo "Build: xcodebuild build-for-testing, ${seconds}s"
   echo "Products: $(basename "$xctestrun"), archive $products_size"
-  echo "DerivedData: $(du -sh "$derived" | cut -f1); compilation cache: $cas_size; log lines mentioning cache hits: $cached_tasks"
+  echo "DerivedData: $(du -sh "$derived" | cut -f1); compilation cache: $cas_size; SwiftCompile: ${swift_compile:-not reported}"
 } >> "$RUNNER_TEMP/ci-fast-facts"
