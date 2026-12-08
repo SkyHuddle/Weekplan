@@ -1,0 +1,8 @@
+# Swift files that were over 800 lines on 8 December 2026 (today-redesign at dee6575).
+# Format: <path> <maximum lines>. A file may shrink but not grow past its number.
+# Remove a line when the file is split below 800 (F11, F13). Raising a number needs a reason in the PR.
+Weekplan/WeekplanScreen.swift 3632
+Weekplan/CaptureScreen.swift 1998
+Weekplan/RoutineViews.swift 1828
+Weekplan/HistoryScreen.swift 891
+Weekplan/Planning.swift 836

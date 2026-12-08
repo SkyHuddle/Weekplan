@@ -1,0 +1,189 @@
+# Fast lane (F01): logic checks and guard rails on Linux, a cached compile on macOS.
+# No simulator, no screenshots, no UI tests. The hour-long run stays in simulator-preview.yml,
+# which this workflow never triggers. Measurements and choices: docs/ci.md.
+name: CI fast lane
+
+on:
+  push:
+    branches-ignore: ['archive/**']
+    paths-ignore: # docs-only changes skip both jobs (keep in step with pull_request below)
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE*'
+  pull_request:
+    branches: [simulator-preview]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE*'
+  workflow_dispatch:
+    inputs:
+      clean:
+        description: Skip the DerivedData cache restore (use after a stale-build error)
+        type: boolean
+        default: false
+      mac_runners:
+        description: macOS runner(s) for the compile job
+        type: choice
+        options: [macos-26, macos-26-intel, both]
+        default: macos-26
+
+concurrency:
+  group: ci-fast-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  linux:
+    name: Linux · logic checks and guard rails
+    runs-on: ubuntu-latest
+    container: swift:6.3.3-noble
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Guard rails that are written but switched off. Values: off, warn, enforce.
+      GUARD_RAW_COLOURS: off # enforce in the F16 token pass, once every colour is in DesignSystem/
+      GUARD_VIEW_WRITES: off # enforce when F10 lands, once Features/ writes go through PlannerStore
+    steps:
+      - name: Start the clock
+        run: echo "start $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
+
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          echo "Swift: $(swift --version 2>&1 | head -n 1) in container swift:6.3.3-noble" >> "$RUNNER_TEMP/ci-fast-facts"
+          echo "checkout $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
+
+      - name: Guard rail · Swift file size
+        run: |
+          bash .github/scripts/check-file-sizes.sh
+          echo "guard rails $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
+
+      - name: Guard rail · raw colour literals (off until F16)
+        if: success() || failure()
+        run: bash .github/scripts/check-raw-colours.sh
+
+      - name: Guard rail · SwiftData writes from views (off until F10)
+        if: success() || failure()
+        run: bash .github/scripts/check-view-writes.sh
+
+      - name: Logic checks (parser preflight, tagging, routine capture)
+        if: success() || failure()
+        run: |
+          bash .github/scripts/linux-logic-checks.sh
+          echo "logic checks $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
+
+      - name: Timing summary
+        if: always()
+        run: bash .github/scripts/timing-summary.sh "Linux timings"
+
+  macos:
+    name: macOS · compile (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.mac_runners == 'macos-26' && '["macos-26"]' || inputs.mac_runners == 'macos-26-intel' && '["macos-26-intel"]' || '["macos-26","macos-26-intel"]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      XCODE_APP: /Applications/Xcode_26.6.app
+      RUNNER_LABEL: ${{ matrix.runner }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Start the clock
+        run: echo "start $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
+
+      - uses: actions/checkout@v4
+
+      - name: Runner image diagnostic
+        run: |
+          bash .github/scripts/macos-diagnostics.sh
+          echo "Runner: ${{ matrix.runner }} ($(uname -m)), image ${ImageVersion:-?}" >> "$RUNNER_TEMP/ci-fast-facts"
+          echo "WEEKPLAN_DERIVED_DATA=$RUNNER_TEMP/weekplan-dd" >> "$GITHUB_ENV"
+          echo "checkout and diagnostic $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
+
+      - name: Select Xcode by exact path
+        run: |
+          bash .github/scripts/macos-select-xcode.sh
+          echo "select Xcode $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
+
+      - name: Metal toolchain
+        run: |
+          if xcrun --sdk iphonesimulator metal -c Weekplan/PebbleMorph.metal -o "$RUNNER_TEMP/pebble-preflight.air"; then
+            echo "Metal toolchain: already installed" >> "$RUNNER_TEMP/ci-fast-facts"
+          else
+            xcodebuild -downloadComponent MetalToolchain
+            echo "Metal toolchain: downloaded" >> "$RUNNER_TEMP/ci-fast-facts"
+          fi
+          echo "Metal toolchain $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
+
+      - name: Restore DerivedData
+        id: restore
+        if: ${{ !inputs.clean }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/weekplan-dd
+          key: ci-fast-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('Weekplan.xcodeproj/project.pbxproj', '**/Package.swift', '**/Package.resolved') }}-${{ github.sha }}
+          restore-keys: |
+            ci-fast-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('Weekplan.xcodeproj/project.pbxproj', '**/Package.swift', '**/Package.resolved') }}-
+            ci-fast-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_BUILD }}-
+
+      - name: Record cache state
+        env:
+          CLEAN: ${{ inputs.clean }}
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+          MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+        run: |
+          if [[ "$CLEAN" == true ]]; then state="skipped (clean run)"
+          elif [[ "$HIT" == true ]]; then state="exact hit"
+          elif [[ -n "$MATCHED" ]]; then state="restored from $MATCHED"
+          else state="miss (cold build)"; fi
+          echo "DerivedData cache: $state" >> "$RUNNER_TEMP/ci-fast-facts"
+          echo "cache restore $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
+
+      - name: Build for testing
+        run: |
+          bash .github/scripts/macos-build-for-testing.sh
+          echo "build for testing $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
+
+      # The unit-test target arrives with F06; run it here with -only-testing:WeekplanTests then.
+
+      - name: Upload build products
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekplan-build-products-${{ matrix.runner }}
+          path: ${{ runner.temp }}/weekplan-build-products.tar.gz
+          retention-days: 3
+          compression-level: 0
+
+      - name: Mark upload
+        run: echo "upload products $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
+
+      - name: Save DerivedData
+        if: ${{ steps.restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/weekplan-dd
+          key: ci-fast-dd-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('Weekplan.xcodeproj/project.pbxproj', '**/Package.swift', '**/Package.resolved') }}-${{ github.sha }}
+
+      - name: Mark cache save
+        run: echo "cache save $(date +%s)" >> "$RUNNER_TEMP/ci-fast-marks"
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekplan-build-log-${{ matrix.runner }}
+          path: ${{ runner.temp }}/ci-fast-build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Timing summary
+        if: always()
+        run: bash .github/scripts/timing-summary.sh "macOS compile timings (${{ matrix.runner }})"
