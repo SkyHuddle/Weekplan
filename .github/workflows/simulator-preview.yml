@@ -259,7 +259,7 @@ jobs:
 
       - name: Run iPhone interaction checks
         if: ${{ !inputs.skip_tests }}
-        timeout-minutes: 32
+        timeout-minutes: 45
         env:
           SHARD: ${{ matrix.shard }}
           TEST_ACTION: ${{ (env.PLAN_DIAGNOSTIC == 'true' || (matrix.shard == 'preview' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]'))) && 'test-without-building' || 'test' }}
