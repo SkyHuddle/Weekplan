@@ -138,17 +138,16 @@ final class WeekplanFlowTests: XCTestCase {
     private func openDateMenu(_ app: XCUIApplication) {
         let compact = app.descendants(matching: .any)["plan.collapsedHeader"].firstMatch
         let title = app.descendants(matching: .any)["plan.openDay.title"].firstMatch
-        let returnToday = app.buttons["plan.returnToday"]
-        let target = returnToday.exists ? returnToday : (compact.exists ? compact : title)
+        let target = compact.exists ? compact : title
         XCTAssertTrue(target.waitForExistence(timeout: 5))
         target.press(forDuration: 1.2)
     }
 
-    /// The spoken title of the open day: the heading on today, the back button on another day.
+    /// The spoken title of the open day, from the heading in the top bar.
     @MainActor
     private func dayTitle(_ app: XCUIApplication) -> String {
-        let returnToday = app.buttons["plan.returnToday"]
-        if returnToday.exists { return returnToday.label }
+        let compact = app.descendants(matching: .any)["plan.collapsedHeader"].firstMatch
+        if compact.exists { return compact.label }
         return app.descendants(matching: .any)["plan.openDay.title"].firstMatch.label
     }
 

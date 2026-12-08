@@ -325,23 +325,22 @@ struct TodayWeekDay: Identifiable {
     var id: Date { date }
 }
 
-/// The week strip: one soft dark panel, a lighter square on the selected day,
+/// The week strip sits straight on the header: no panel, a rounded square on the selected day only,
 /// brighter numbers on busy days and dimmer numbers on empty ones. No dots or lines.
+/// Monday and Sunday line up with the cards' edges.
 struct TodayWeekStrip: View {
     let days: [TodayWeekDay]
     var slim = false
     let select: (Date) -> Void
 
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.weekplanSolidGlass) private var forcedSolid
 
     var body: some View {
         let height = slim ? TodayMetrics.slimStripHeight : TodayMetrics.stripHeight
-        let radius: CGFloat = slim ? 16 : 17.5
         HStack(spacing: 3.75) {
             ForEach(days) { day in
                 Button { select(day.date) } label: { tile(day) }
+                    .buttonStyle(TodayPressStyle(scale: 0.92))
                     .accessibilityLabel(spoken(day))
                     .accessibilityValue(day.planned == 1 ? "1 scheduled task" : "\(day.planned) scheduled tasks")
                     .accessibilityAddTraits(day.isSelected ? .isSelected : [])
@@ -351,28 +350,10 @@ struct TodayWeekStrip: View {
                     }
             }
         }
-        .padding(5)
+        .padding(.vertical, 5)
         .frame(height: height)
-        .background { surface(RoundedRectangle(cornerRadius: radius, style: .continuous)) }
         .accessibilityElement(children: .contain)
     }
-
-    /// A soft dark panel with no visible rim. System glass drew a bright edge on device, so the strip uses a
-    /// translucent fill instead, and the solid charcoal fallback for Reduce Transparency and Increase Contrast.
-    @ViewBuilder
-    private func surface(_ shape: RoundedRectangle) -> some View {
-        if reduceTransparency || forcedSolid || contrast == .increased {
-            shape.fill(Theme.todaySolidControl)
-                .overlay { shape.strokeBorder(.white.opacity(contrast == .increased ? 0.36 : 0.13)) }
-        } else {
-            shape.fill(Color(red: 4 / 255, green: 8 / 255, blue: 22 / 255).opacity(0.34))
-                .overlay {
-                    shape.fill(LinearGradient(colors: [.white.opacity(0.06), .white.opacity(0.035)],
-                                              startPoint: .top, endPoint: .bottom))
-                }
-        }
-    }
-
     private func spoken(_ day: TodayWeekDay) -> String {
         let date = day.date.formatted(date: .complete, time: .omitted)
         return day.isToday ? "Today, \(date)" : date

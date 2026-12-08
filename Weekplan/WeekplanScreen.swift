@@ -74,6 +74,9 @@ struct WeekplanScreen: View {
     @State private var routineIssue: String?
     @State private var previewScroll: String?
     @State private var tickingRoutines: Set<String> = []
+    /// The greeting rises and its counts roll up from zero on the first open of each day.
+    @AppStorage("todayGreetingRevealDay") private var greetingRevealDay = 0
+    @State private var greetingRevealed = true
     @State private var showingCompletedIdeas = false
     @State private var seeded = false
     @State private var saveError = false
@@ -177,6 +180,11 @@ struct WeekplanScreen: View {
         }
         .overlay(alignment: .bottom) {
             VStack(spacing: 6) {
+                if tab == .plan, !showingHistory, !calendar.isDate(openDay, inSameDayAs: today) {
+                    backToTodayPill
+                        .padding(.bottom, 4)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                }
                 if let feedback {
                     EntryFeedbackBar(feedback: feedback, undo: undoLastAction, dismiss: { self.feedback = nil })
                         .clipShape(.rect(cornerRadius: 14))
@@ -824,6 +832,17 @@ struct WeekplanScreen: View {
                 TodayDockScrim().ignoresSafeArea(edges: .bottom)
             }
         }
+        .task(id: RoutineDay(today, calendar: calendar).rawValue) {
+            // Once per day: the greeting rises about 20 pt and its counts roll up from zero.
+            let day = RoutineDay(today, calendar: calendar).rawValue
+            guard greetingRevealDay != day else { return }
+            greetingRevealDay = day
+            greetingRevealed = false
+            try? await Task.sleep(for: .milliseconds(60))
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.25) : .timingCurve(0.16, 1, 0.3, 1, duration: 1.0)) {
+                greetingRevealed = true
+            }
+        }
     }
 
     private func todayTopChrome(schedule: [Date: [Entry]]) -> some View {
@@ -860,9 +879,9 @@ struct WeekplanScreen: View {
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
-    /// The centred title: the weekday small above the month and day in the display face.
-    /// On another day the whole block is a glass button back to today. Long-press it for the planner shortcuts.
-    @ViewBuilder
+    /// The centred title: the weekday small above the month and day in the display face. It looks the same on
+    /// every day; on another day, tapping it returns to today, as the floating Back to today pill does.
+    /// Touch and hold it for the planner shortcuts.
     private func titleBlock(compact: Bool) -> some View {
         let onToday = calendar.isDate(openDay, inSameDayAs: today)
         let weekday = openDay.formatted(.dateTime.weekday(.wide))
@@ -870,59 +889,64 @@ struct WeekplanScreen: View {
         let monthDay = openDay.formatted(.dateTime.month(.wide).day())
         let remaining = tasks(on: openDay).count
         let left = remaining == 1 ? "1 task left" : "\(remaining) tasks left"
-        let stack = VStack(alignment: onToday ? .center : .leading, spacing: 1.25) {
+        let spoken = "\(weekday), \(monthDay)"
+        return VStack(spacing: 1.25) {
             ViewThatFits(in: .horizontal) {
                 Text(verbatim: compact ? "\(weekday) · \(left)" : weekday)
                 Text(verbatim: compact ? "\(shortWeekday) · \(left)" : shortWeekday)
             }
-            .font(.system(size: onToday ? 13.75 : 13, weight: .semibold))
-            // Muted, but kept at 4.5:1 on the brightest cobalt.
+            .font(.system(size: 13.75, weight: .semibold))
+            // Muted, but kept legible on the brightest cobalt.
             .foregroundStyle(.white.opacity(0.85))
             .monospacedDigit()
+            .contentTransition(reduceMotion ? .opacity : .numericText())
             .lineLimit(1)
             Text(verbatim: monthDay)
-                .font(Theme.dateTitle(size: onToday ? 21.25 : 18.75))
+                .font(Theme.dateTitle(size: 21.25))
                 .tracking(-0.25)
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.9)
         }
-        let spoken = "\(weekday), \(monthDay)"
-        if onToday {
-            stack
-                .frame(minHeight: TodayMetrics.controlSize)
-                .contentShape(Rectangle())
-                .onTapGesture { if compact { scrollReset += 1 } }
-                .contextMenu { dateMenuItems }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(spoken)
-                .accessibilityValue(compact ? left : "")
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityHint("Touch and hold for week, filter and routine shortcuts")
-                .accessibilityActions { titleActions }
-                .accessibilityIdentifier(compact ? "plan.collapsedHeader" : "plan.openDay.title")
-                .accessibilityShowsLargeContentViewer { Text(spoken) }
-        } else {
-            Button { select(today) } label: {
-                HStack(spacing: 11) {
-                    Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 15, weight: .semibold))
-                    stack
-                }
-                .foregroundStyle(.white)
-                .padding(.leading, 16)
-                .padding(.trailing, 21)
-                .frame(height: TodayMetrics.controlSize)
-                .contentShape(Capsule())
-                .weekplanGlass(in: Capsule(), fallback: Theme.todaySolidControl)
-            }
-            .contextMenu { dateMenuItems }
-            .accessibilityLabel("\(spoken), back to today")
-            .accessibilityValue(compact ? left : "")
-            .accessibilityActions { titleActions }
-            .accessibilityIdentifier("plan.returnToday")
-            .accessibilityShowsLargeContentViewer { Label(spoken, systemImage: "arrow.uturn.backward") }
+        .frame(minHeight: TodayMetrics.controlSize)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !onToday { select(today) } else if compact { scrollReset += 1 }
         }
+        .contextMenu { dateMenuItems }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+        .accessibilityValue(compact ? left : "")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityHint(onToday ? "Touch and hold for week, filter and routine shortcuts" : "Returns to today")
+        .accessibilityAction { if !onToday { select(today) } else if compact { scrollReset += 1 } }
+        .accessibilityActions { titleActions }
+        .accessibilityIdentifier(compact ? "plan.collapsedHeader" : "plan.openDay.title")
+        .accessibilityShowsLargeContentViewer { Text(spoken) }
+    }
+
+    /// While another day is open, a floating glass pill above the tab bar returns to today.
+    private var backToTodayPill: some View {
+        Button { select(today) } label: {
+            HStack(spacing: 7.5) {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 15, weight: .semibold))
+                Text("Back to today")
+                    .font(.system(size: 16.25, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.leading, 16)
+            .padding(.trailing, 20)
+            .frame(height: 44)
+            .contentShape(Capsule())
+            .weekplanGlass(in: Capsule(), fallback: Theme.todaySolidControl,
+                           tint: Color(red: 16 / 255, green: 16 / 255, blue: 22 / 255).opacity(0.5))
+        }
+        .buttonStyle(TodayPressStyle())
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .accessibilityLabel("Back to today")
+        .accessibilityIdentifier("plan.returnToday")
+        .accessibilityShowsLargeContentViewer { Label("Back to today", systemImage: "arrow.uturn.backward") }
     }
 
     /// VoiceOver actions on the title, matching the main items of its context menu.
@@ -1000,13 +1024,21 @@ struct WeekplanScreen: View {
         let total = planned.count
         let progress = total == 0 ? "No tasks"
             : total == 1 ? "\(done) of 1 task completed" : "\(done) of \(total) tasks completed"
-        return TodayText.greeting(pieces, wraps: dynamicTypeSize.isAccessibilitySize)
+        // Before the first-open reveal, the counts read zero so they roll up to their values.
+        let shown = greetingRevealed ? pieces : pieces.map { piece -> GreetingPiece in
+            guard case .strong(let words, let symbol?) = piece else { return piece }
+            let digits = words.prefix { $0.isNumber }
+            return .strong("0" + words.dropFirst(digits.count), symbol: symbol)
+        }
+        return TodayText.greeting(shown, wraps: dynamicTypeSize.isAccessibilitySize)
             .font(.system(size: greetingSize, weight: .semibold))
             .tracking(-0.5)
             .lineSpacing(1)
             .contentTransition(reduceMotion ? .opacity : .numericText())
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .offset(y: greetingRevealed || reduceMotion ? 0 : 20)
+            .opacity(greetingRevealed ? 1 : 0)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(TodayText.plain(pieces))
             .accessibilityValue(progress)
@@ -1283,7 +1315,7 @@ struct WeekplanScreen: View {
             spoken.append("\(part.0) \(part.1)")
         }
         var sentence = spoken.joined(separator: " and ")
-        if let minutes = from {
+        if let minutes {
             let time = clockLabel(minutes, on: date, calendar: calendar)
             text = text + quiet(", from ") + strong(time)
             sentence += ", from \(time)"
@@ -3086,12 +3118,12 @@ struct WeekplanScreen: View {
         let monday = RoutineDay(today, calendar: calendar)
         let personal = keys["Personal"].map { [$0] } ?? []
         let reset = ["Open the blinds", "Drink a glass of water", "Make the bed", "Stretch"].map { RoutineStep(title: $0) }
-        _ = try routineStore.stageCreation(RoutineSpec(title: "Morning reset", tagKeys: personal,
+        _ = try routineStore.stageCreation(RoutineSpec(title: "Morning reset", tagKeys: personal, rule: .weekdays(Set(2...6)),
                                                        slots: [RoutineSlot(daypart: .morning)], steps: reset,
                                                        startDay: monday), key: UUID(), now: today)
         if overdue {
             let steps = ["Pack lunch", "Check the bag", "Charge the phone"].map { RoutineStep(title: $0) }
-            _ = try routineStore.stageCreation(RoutineSpec(title: "Before work", tagKeys: personal,
+            _ = try routineStore.stageCreation(RoutineSpec(title: "Before work", tagKeys: personal, rule: .weekdays(Set(2...6)),
                                                            slots: [RoutineSlot(daypart: .morning)], steps: steps,
                                                            startDay: monday), key: UUID(), now: today)
         }
