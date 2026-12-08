@@ -93,28 +93,40 @@ struct TodayStepSegments: View {
 /// A quiet dashed row that closes the day: "Nothing after 7:00 PM".
 struct TodayDayEndRow: View {
     let time: String
+    /// Starts adding a task for the evening.
+    let add: () -> Void
 
     var body: some View {
-        (Text("Nothing after ").foregroundStyle(Theme.todayDim)
-            + Text(verbatim: time).fontWeight(.semibold).foregroundStyle(.white))
-            .font(.subheadline)
-            .lineLimit(2)
-            .padding(.horizontal, 15)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 42.5, alignment: .leading)
+        Button(action: add) {
+            HStack(spacing: 8) {
+                (Text("Nothing after ").foregroundStyle(Theme.todayDim)
+                    + Text(verbatim: time).fontWeight(.semibold).foregroundStyle(.white))
+                    .font(.subheadline)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "plus")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .frame(width: 44, height: 44)
+            }
+            .padding(.leading, 15)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .overlay {
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .strokeBorder(.white.opacity(0.2), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 12.5)
-            .padding(.top, 2.5)
-            .padding(.bottom, 12.5)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("plan.dayEnd")
+            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        }
+        .buttonStyle(TodayPressStyle(scale: 0.98))
+        .padding(.horizontal, 12.5)
+        .padding(.top, 2.5)
+        .padding(.bottom, 12.5)
+        .accessibilityLabel("Add a task this evening")
+        .accessibilityValue("Nothing after \(time)")
+        .accessibilityIdentifier("plan.dayEnd")
     }
 }
-
 enum TodayMetrics {
     static let sideInset: CGFloat = 19
     static let rowInset: CGFloat = 15
@@ -266,39 +278,24 @@ struct TodayBleed: View {
     }
 }
 
-/// Behind the pinned header once the day header has scrolled away: black, with a short cobalt band.
+/// The pinned band once Today scrolls: solid cobalt from the top of the screen to just below the top row,
+/// ending in a short soft edge. Cards scroll beneath it; no blue shows below it.
 struct TodayCompactBand: View {
     let height: CGFloat
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let blue = contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue
-        let fade: CGFloat = 26
-        let total = height + fade
-        ZStack(alignment: .top) {
-            LinearGradient(stops: [.init(color: .black, location: 0),
-                                   .init(color: .black, location: height / total),
-                                   .init(color: .black.opacity(0.3), location: (height + fade * 0.5) / total),
-                                   .init(color: .clear, location: 1)],
-                           startPoint: .top, endPoint: .bottom)
-            LinearGradient(stops: [.init(color: Color(red: 10 / 255, green: 99 / 255, blue: 1), location: 0),
-                                   .init(color: blue, location: 0.16),
-                                   .init(color: blue.opacity(0.86), location: 0.30),
-                                   .init(color: blue.opacity(0.66), location: 0.44),
-                                   .init(color: blue.opacity(0.46), location: 0.57),
-                                   .init(color: blue.opacity(0.28), location: 0.69),
-                                   .init(color: blue.opacity(0.14), location: 0.80),
-                                   .init(color: blue.opacity(0.05), location: 0.90),
-                                   .init(color: .clear, location: 1)],
-                           startPoint: .top, endPoint: .bottom)
-                .frame(height: height * 1.04)
+        let edge: CGFloat = 4
+        VStack(spacing: 0) {
+            Rectangle().fill(blue).frame(height: height)
+            LinearGradient(colors: [blue, blue.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: edge)
         }
-        .frame(height: total)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
-
 /// Content scrolls under the dock; a short dark fade keeps the dock readable.
 struct TodayDockScrim: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency

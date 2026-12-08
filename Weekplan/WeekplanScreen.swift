@@ -74,6 +74,8 @@ struct WeekplanScreen: View {
     @State private var routineIssue: String?
     @State private var previewScroll: String?
     @State private var tickingRoutines: Set<String> = []
+    /// 0 at the top of Today, 1 once the list has scrolled under the pinned band.
+    @State private var bandProgress = 0.0
     /// The greeting rises and its counts roll up from zero on the first open of each day.
     @AppStorage("todayGreetingRevealDay") private var greetingRevealDay = 0
     @AppStorage("pebbleProudDay") private var pebbleProudDay = 0
@@ -427,8 +429,8 @@ struct WeekplanScreen: View {
         }
     }
 
-    private func quickAddTask(on day: Date?) {
-        let draft = Entry("", day: day.map { calendar.startOfDay(for: $0) })
+    private func quickAddTask(on day: Date?, minutes: Int? = nil) {
+        let draft = Entry("", day: day.map { calendar.startOfDay(for: $0) }, minutes: day == nil ? nil : minutes)
         if let activeTag { draft.updateTags([activeTag.key]) }
         sheet = .newTask(draft)
     }
@@ -787,10 +789,9 @@ struct WeekplanScreen: View {
 
     private typealias NextStart = (key: UUID, minutes: Int)
 
-    /// Space from the top of the scroll view to the bottom of the slim week strip pinned under the top bar.
-    private var compactHeaderHeight: CGFloat {
-        TodayMetrics.controlSize - TodayMetrics.topBarLift + TodayMetrics.slimStripGap + TodayMetrics.slimStripHeight
-            + (activeTag == nil ? 0 : 52)
+    /// Bottom of the pinned top row in scroll view coordinates: the solid band ends here when scrolled.
+    private var pinnedBandBottom: CGFloat {
+        TodayMetrics.controlSize - TodayMetrics.topBarLift + 8
     }
 
     private var todayPage: some View {
@@ -799,13 +800,23 @@ struct WeekplanScreen: View {
             let safeTop = geometry.safeAreaInsets.top
             ZStack(alignment: .top) {
                 Theme.todayCanvas.ignoresSafeArea()
+                // The tall bleed at rest gives way to the solid band as the list scrolls, so no blue is left beside the cards.
                 TodayBleed()
+                    .opacity(1 - bandProgress)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .ignoresSafeArea()
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(spacing: 0) {
                             Color.clear.frame(height: 0).id("top")
+                                .onGeometryChange(for: Int.self) { geometry in
+                                    // Twenty steps over the first 80 pt of scrolling keep the band in step with the finger
+                                    // without re-rendering the screen on every frame.
+                                    let offset = min(max(-geometry.frame(in: .named("planViewport")).minY, 0), 80)
+                                    return Int((offset / 80 * 20).rounded())
+                                } action: { step in
+                                    withAnimation(.linear(duration: 0.08)) { bandProgress = Double(step) / 20 }
+                                }
                             Color.clear.frame(height: TodayMetrics.controlSize - TodayMetrics.topBarLift)
                             BlueHourPager(day: calendar.startOfDay(for: openDay), calendar: calendar, select: select) { date in
                                 todayHeader(for: date, schedule: schedule)
@@ -813,7 +824,7 @@ struct WeekplanScreen: View {
                                 todayAgenda(for: date, schedule: schedule)
                             }
                         }
-                        // Room for the last row to clear the dock and its fade.
+                        // Room for the last row to clear the dock, its fade and the Back to today pill.
                         .padding(.bottom, dockHeight + 64)
                     }
                     .coordinateSpace(name: "planViewport")
@@ -823,17 +834,20 @@ struct WeekplanScreen: View {
                         if let key { proxy.scrollTo(EarlierFocus.proposal(key)) }
                     }
                     .onChange(of: previewScroll) { _, target in
-                        // Puts the card's top just under the pinned header (about 114 pt into the viewport).
-                        if let target { proxy.scrollTo("daypart.\(target)", anchor: UnitPoint(x: 0.5, y: 0.147)) }
+                        // "Afternoon" puts that card's top just under the pinned band; "Morning@0.35" places it
+                        // 35% down the viewport, for a mid-scroll screenshot.
+                        guard let target else { return }
+                        let parts = target.split(separator: "@")
+                        let anchor = parts.count > 1 ? Double(parts[1]) ?? 0.076 : 0.076
+                        proxy.scrollTo("daypart.\(parts[0])", anchor: UnitPoint(x: 0.5, y: anchor))
                     }
                 }
-                if isDayHeaderScrolledAway {
-                    TodayCompactBand(height: safeTop + compactHeaderHeight)
-                        .frame(maxHeight: .infinity, alignment: .top)
-                        .ignoresSafeArea()
-                        .transition(.opacity)
-                }
-                todayTopChrome(schedule: schedule)
+                TodayCompactBand(height: safeTop + pinnedBandBottom)
+                    .opacity(bandProgress)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .ignoresSafeArea()
+                todayTopBar(compact: isDayHeaderScrolledAway)
+                    .padding(.top, -TodayMetrics.topBarLift)
                     .accessibilitySortPriority(1)
             }
             .overlay(alignment: .bottom) {
@@ -851,26 +865,6 @@ struct WeekplanScreen: View {
                 greetingRevealed = true
             }
         }
-    }
-
-    private func todayTopChrome(schedule: [Date: [Entry]]) -> some View {
-        let compact = isDayHeaderScrolledAway
-        return VStack(alignment: .leading, spacing: 0) {
-            todayTopBar(compact: compact)
-            if compact {
-                todayStrip(for: openDay, schedule: schedule, slim: true)
-                    .padding(.top, TodayMetrics.slimStripGap)
-                    .padding(.horizontal, TodayMetrics.sideInset)
-                    .transition(.opacity)
-                if let activeTag {
-                    filterChip(activeTag)
-                        .padding(.top, 8)
-                        .padding(.horizontal, TodayMetrics.sideInset)
-                        .transition(.opacity)
-                }
-            }
-        }
-        .padding(.top, -TodayMetrics.topBarLift)
     }
 
     private func todayTopBar(compact: Bool) -> some View {
@@ -904,8 +898,8 @@ struct WeekplanScreen: View {
                 Text(verbatim: compact ? "\(shortWeekday) · \(left)" : shortWeekday)
             }
             .font(.system(size: 13.75, weight: .semibold))
-            // Muted, but kept legible on the brightest cobalt.
-            .foregroundStyle(.white.opacity(0.85))
+            // Muted, but kept at 4.5:1 on the solid cobalt band.
+            .foregroundStyle(.white.opacity(0.92))
             .monospacedDigit()
             .contentTransition(reduceMotion ? .opacity : .numericText())
             .lineLimit(1)
@@ -1018,6 +1012,11 @@ struct WeekplanScreen: View {
     private func todayHeader(for date: Date, schedule: [Date: [Entry]]) -> some View {
         TimelineView(.everyMinute) { context in
             greeting(for: date, planned: schedule[date, default: []], now: todayNow(context.date))
+                .visualEffect { [line = pinnedBandBottom] content, geometry in
+                    // The greeting fades as it slides under the pinned band.
+                    let bottom = geometry.frame(in: .scrollView(axis: .vertical)).maxY
+                    return content.opacity(min(max((bottom - line) / 40, 0), 1))
+                }
                 .padding(.top, 17.5)
                 .padding(.horizontal, TodayMetrics.sideInset)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1043,8 +1042,10 @@ struct WeekplanScreen: View {
             .tracking(-0.5)
             .lineSpacing(1)
             .contentTransition(reduceMotion ? .opacity : .numericText())
+            // Centred under the centred title; the cards below stay left-aligned.
+            .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
             .offset(y: greetingRevealed || reduceMotion ? 0 : 20)
             .opacity(greetingRevealed ? 1 : 0)
             .accessibilityElement(children: .ignore)
@@ -1122,8 +1123,7 @@ struct WeekplanScreen: View {
     }
 
     private func todayAgenda(for date: Date, schedule: [Date: [Entry]]) -> some View {
-        let compact = isDayHeaderScrolledAway && calendar.isDate(date, inSameDayAs: openDay)
-        let pinLine = TodayMetrics.controlSize - TodayMetrics.topBarLift + TodayMetrics.slimStripGap
+        let pinLine = pinnedBandBottom
         return VStack(alignment: .leading, spacing: 0) {
             todayStrip(for: date, schedule: schedule, slim: false)
                 .onGeometryChange(for: Bool.self) { geometry in
@@ -1132,14 +1132,21 @@ struct WeekplanScreen: View {
                     guard calendar.isDate(date, inSameDayAs: openDay) else { return }
                     withAnimation(TodayMotion.header(reduceMotion)) { isDayHeaderScrolledAway = scrolledAway }
                 }
+                // The strip fades out as it reaches the band, so it never shows half covered.
+                .visualEffect { content, geometry in
+                    let top = geometry.frame(in: .scrollView(axis: .vertical)).minY
+                    return content.opacity(min(max((top - pinLine) / 28, 0), 1))
+                }
                 .padding(.horizontal, TodayMetrics.sideInset)
                 .padding(.top, 17)
-                .accessibilityHidden(compact)
             if let activeTag {
                 filterChip(activeTag)
+                    .visualEffect { content, geometry in
+                        let top = geometry.frame(in: .scrollView(axis: .vertical)).minY
+                        return content.opacity(min(max((top - pinLine) / 28, 0), 1))
+                    }
                     .padding(.horizontal, TodayMetrics.sideInset)
                     .padding(.top, 14)
-                    .accessibilityHidden(compact)
             }
             TimelineView(.everyMinute) { context in
                 todayList(for: date, planned: schedule[date, default: []], now: todayNow(context.date))
@@ -1148,7 +1155,6 @@ struct WeekplanScreen: View {
             .padding(.top, activeTag == nil ? 20 : 16)
         }
     }
-
     @ViewBuilder
     private func todayList(for date: Date, planned: [Entry], now: Date) -> some View {
         let isToday = calendar.isDate(date, inSameDayAs: today)
@@ -1189,7 +1195,7 @@ struct WeekplanScreen: View {
     }
 
     private var emptyHint: some View {
-        Text(activeTag.map { "No \($0.name) tasks on this day." } ?? "Or tell Pebble what’s coming up.")
+        Text(activeTag.map { "No \($0.name) tasks on this day." } ?? "Or tell \(PebbleCharacter.displayName) what’s coming up.")
             .font(.subheadline)
             .foregroundStyle(Theme.todayDim)
             .fixedSize(horizontal: false, vertical: true)
@@ -1400,7 +1406,11 @@ struct WeekplanScreen: View {
                         todayAddRow(on: date)
                     }
                     if let dayEnd {
-                        TodayDayEndRow(time: clockLabel(dayEnd, on: date, calendar: calendar))
+                        TodayDayEndRow(time: clockLabel(dayEnd, on: date, calendar: calendar)) {
+                            // Suggest the next half hour after the day's last time, no earlier than 6:00 PM.
+                            let next = min(max(18 * 60, (dayEnd / 30 + 1) * 30), 23 * 60 + 30)
+                            quickAddTask(on: date, minutes: next)
+                        }
                     }
                 }
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -10)))

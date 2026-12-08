@@ -6,8 +6,8 @@ import SwiftUI
 // capture screen and can be removed once capture moves to this character.
 
 enum PebbleCharacter {
-    /// The one user-facing name. The owner is choosing a new display name.
-    static let displayName = "Pebble"
+    /// The one user-facing name. Code still says Pebble; renaming its types and files is a later clean-up.
+    static let displayName = "Slate"
     static let tile = Color(red: 8 / 255, green: 95 / 255, blue: 246 / 255)
     static let edgeLight = Color(red: 169 / 255, green: 204 / 255, blue: 1)
 }
