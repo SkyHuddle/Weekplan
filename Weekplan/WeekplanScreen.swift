@@ -41,8 +41,7 @@ struct WeekplanScreen: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.layoutDirection) private var weekNavigationDirection
     @Environment(\.scenePhase) private var scenePhase
-    @ScaledMetric(relativeTo: .title2) private var plannerWordmarkSize: CGFloat = 22
-    @ScaledMetric(relativeTo: .largeTitle) private var dayTitleSize: CGFloat = 38
+    @ScaledMetric(relativeTo: .title2) private var plannerWordmarkSize: CGFloat = 26
     @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 32
     @ScaledMetric(relativeTo: .body) private var dateNumberSize: CGFloat = 18
     @ScaledMetric(relativeTo: .body) private var taskTitleSize: CGFloat = 17
@@ -79,8 +78,9 @@ struct WeekplanScreen: View {
     private let leadingColumnWidth: CGFloat = 44
     private let planStackInset: CGFloat = 16
     private let dayPanelInset: CGFloat = 14
-    private let planCanvas = Color(red: 11.0 / 255, green: 12.0 / 255, blue: 15.0 / 255)
-    @ScaledMetric(relativeTo: .body) private var planGlowHeight: CGFloat = 292
+    private let planCanvas = Theme.background
+    private var dayBlue: Color { contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue }
+    @ScaledMetric(relativeTo: .body) private var planGlowHeight: CGFloat = 300
 
     private let dayPanelAccent = Color(red: 0.30, green: 0.73, blue: 0.98)
 
@@ -374,18 +374,23 @@ struct WeekplanScreen: View {
 
     private var planBackdrop: some View {
         GeometryReader { geometry in
-            let height = min(planGlowHeight, geometry.size.height * 0.50)
-            ZStack(alignment: .top) {
-                planCanvas
-                LinearGradient(stops: [
-                    .init(color: contrast == .increased ? Theme.strongDayBlue : Color(red: 0.11, green: 0.33, blue: 0.93), location: 0),
-                    .init(color: Color(red: 0.10, green: 0.29, blue: 0.86), location: 0.23),
-                    .init(color: Color(red: 0.08, green: 0.18, blue: 0.47), location: 0.57),
-                    .init(color: Color(red: 0.067, green: 0.09, blue: 0.15), location: 0.84),
-                    .init(color: planCanvas, location: 1)
-                ], startPoint: .top, endPoint: .bottom)
-                .frame(height: isDayHeaderScrolledAway ? geometry.safeAreaInsets.top + 60 : height)
+            let height = isDayHeaderScrolledAway ? geometry.safeAreaInsets.top + 68 : min(planGlowHeight, geometry.size.height * 0.53)
+            let radius = min(geometry.size.width * 0.88, height * 1.5)
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.05, green: 0.09, blue: 0.32), Theme.background],
+                               startPoint: .top, endPoint: .bottom)
+                RadialGradient(stops: [
+                    .init(color: dayBlue, location: 0),
+                    .init(color: dayBlue.opacity(0.83), location: 0.32),
+                    .init(color: .clear, location: 1)
+                ], center: UnitPoint(x: 0.58, y: 0.16), startRadius: 0, endRadius: radius)
             }
+            .frame(height: height)
+            .mask(LinearGradient(stops: [
+                .init(color: .white, location: 0),
+                .init(color: .white, location: 0.46),
+                .init(color: .clear, location: 1)
+            ], startPoint: .top, endPoint: .bottom))
         }
         .ignoresSafeArea(edges: .top)
         .allowsHitTesting(false)
@@ -462,18 +467,10 @@ struct WeekplanScreen: View {
                 }
             }
         }
-        return Group {
-            if tab == .plan {
-                buttons
-                    .padding(.horizontal, 4)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .weekplanGlass(in: Capsule(), interactive: false)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: filter)
-            } else {
-                buttons.frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-            }
-        }
+        return buttons
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, tab == .plan ? dayPanelInset : 20)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: filter)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tags")
     }
@@ -532,7 +529,7 @@ struct WeekplanScreen: View {
 
     private var header: some View {
         let compact = tab == .plan && isDayHeaderScrolledAway
-        let sideWidth: CGFloat = compact ? 88 : 44
+        let sideWidth: CGFloat = compact ? 96 : 48
         return WeekplanGlassGroup(spacing: 3) {
             HStack(spacing: 3) {
                 icon("magnifyingglass", label: "Search tasks") { sheet = .search }
@@ -790,8 +787,8 @@ struct WeekplanScreen: View {
         }
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 3)
-        .padding(.bottom, 5)
-        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+        .padding(.bottom, 6)
+        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 48)
         .background {
             let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
             Group {
@@ -956,7 +953,7 @@ struct WeekplanScreen: View {
         let remaining = total - completed
         let summary = remaining == 1 ? String(localized: "1 task left") : String(localized: "\(remaining) tasks left")
 
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 weekRange
                 if !isToday { todayShortcut }
@@ -964,7 +961,7 @@ struct WeekplanScreen: View {
                 if !isDayHeaderScrolledAway { addDayTask(date) }
             }
             Text(date, format: .dateTime.weekday(.abbreviated).month(.wide).day())
-                .font(.system(size: dayTitleSize, weight: .bold))
+                .font(.system(size: pageTitleSize, weight: .semibold))
                 .tracking(-1.1)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
@@ -987,8 +984,7 @@ struct WeekplanScreen: View {
                         Text("\(summary) · \(completed) done")
                     }
                 }
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.84))
+                .font(.subheadline.weight(.medium).monospacedDigit())
                 .fixedSize(horizontal: false, vertical: true)
                 .contentTransition(reduceMotion ? .identity : .numericText(value: Double(completed)))
                 .accessibilityLabel("Task progress")
@@ -999,7 +995,7 @@ struct WeekplanScreen: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.bottom, 6)
+        .padding(.bottom, 12)
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
@@ -1277,7 +1273,7 @@ struct WeekplanScreen: View {
         let priority = entry.isDailyPriority(calendar: calendar)
         let title = HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(entry.title)
-                .font(.system(size: taskTitleSize, weight: priority ? .semibold : .medium))
+                .font(.system(size: taskTitleSize, weight: priority ? .bold : .semibold))
                 .tracking(-0.2)
                 .fixedSize(horizontal: false, vertical: true)
             if priority {
@@ -1505,13 +1501,13 @@ struct WeekplanScreen: View {
                 tabButton(.ideas, icon: "lightbulb", selectedIcon: "lightbulb.fill")
                 tabButton(.inbox, icon: "tray", selectedIcon: "tray.fill")
             }
-            .padding(2)
+            .padding(4)
             .weekplanGlass(in: Capsule(), interactive: false)
             .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: tab)
 
             Button { openDockCapture(voice: true) } label: {
                 dockPebble
-                    .frame(width: 50, height: 50)
+                    .frame(width: 56, height: 56)
                     .contentShape(Rectangle())
             }
             .buttonStyle(DockCaptureButtonStyle(reduceMotion: reduceMotion))
@@ -1533,9 +1529,16 @@ struct WeekplanScreen: View {
 
     @ViewBuilder
     private var dockPebble: some View {
-        Pebble(width: 44)
-            .saturation(0.84)
-            .contrast(0.95)
+        if reduceMotion || scenePhase != .active || capture != nil || sheet != nil {
+            Pebble(width: 49)
+        } else {
+            Pebble(width: 49)
+                .phaseAnimator([false, true]) { pebble, lifted in
+                    pebble
+                        .scaleEffect(x: lifted ? 0.99 : 1.01, y: lifted ? 1.02 : 0.99, anchor: .bottom)
+                        .offset(y: lifted ? -1 : 0.5)
+                } animation: { _ in .easeInOut(duration: 2.6) }
+        }
     }
 
     private struct DockCaptureButtonStyle: ButtonStyle {
@@ -1576,6 +1579,7 @@ struct WeekplanScreen: View {
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .foregroundStyle(isSelected ? .white : Theme.muted)
             .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+            .padding(.vertical, 2)
             .background {
                 if isSelected {
                     Capsule()
@@ -1596,12 +1600,11 @@ struct WeekplanScreen: View {
     private func icon(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 17, weight: .medium))
+                .font(.system(size: 21, weight: .medium))
                 .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .weekplanGlass(in: Circle())
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+                .frame(width: 48, height: 48)
+                .contentShape(RoundedRectangle(cornerRadius: 16))
+                .weekplanGlass(in: RoundedRectangle(cornerRadius: 16))
         }
         .accessibilityLabel(label)
     }
@@ -2451,7 +2454,7 @@ private struct AgendaSection<Rows: View>: View {
         } label: {
             HStack(spacing: 6) {
                 Text(LocalizedStringKey(label))
-                    .font(.title3.weight(.semibold))
+                    .font(.headline)
                 Text(hasCompleted ? "\(count) left" : "\(count)")
                     .font(.caption.weight(.medium).monospacedDigit())
                     .foregroundStyle(Theme.muted)
