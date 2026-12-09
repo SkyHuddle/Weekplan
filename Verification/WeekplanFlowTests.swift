@@ -537,7 +537,10 @@ final class WeekplanFlowTests: XCTestCase {
             app.swipeUp()
             print("Busy day scroll after a swipe: \(scrollState()); last row at \(finalRow.frame.minY)")
         }
-        if !(finalRow.isHittable && finalRow.frame.maxY <= dock.frame.minY) {
+        let endHittable = finalRow.isHittable
+        let endMaxY = finalRow.frame.maxY
+        let dockTop = dock.frame.minY
+        if !(endHittable && endMaxY <= dockTop) {
             let description = app.debugDescription
             print("Busy day scroll at the end of the list: \(scrollState())")
             print("Busy day hierarchy at the end of the list:\n\(description)")
@@ -545,10 +548,19 @@ final class WeekplanFlowTests: XCTestCase {
             hierarchy.name = "Busy day hierarchy at the end of the list"
             hierarchy.lifetime = .keepAlways
             add(hierarchy)
+            // Diagnostic: which start points still move the list (a slow drag, then a swipe).
+            for fraction in [0.3, 0.42, 0.5, 0.58, 0.68, 0.76] {
+                let before = scrollState()
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: fraction))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -60)))
+                print("Busy day scroll drag from \(fraction): \(before) -> \(scrollState())")
+            }
+            app.swipeUp()
+            print("Busy day scroll after one more swipe: \(scrollState())")
         }
         XCTAssertTrue(compact.waitForExistence(timeout: 5))
-        XCTAssertTrue(finalRow.isHittable)
-        XCTAssertLessThanOrEqual(finalRow.frame.maxY, dock.frame.minY)
+        XCTAssertTrue(endHittable)
+        XCTAssertLessThanOrEqual(endMaxY, dockTop)
         XCTAssertGreaterThanOrEqual(finalRow.frame.height, 44)
         attachPlan(app, named: "Premium Today 05 - Scrolled busy day")
     }
