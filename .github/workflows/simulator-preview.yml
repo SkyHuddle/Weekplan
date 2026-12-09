@@ -189,70 +189,9 @@ jobs:
             --batteryState discharging --batteryLevel 100 || true
           bash Verification/capture-blue-hour.sh "$simulator" "$app" screenshots
 
-          xcrun simctl io "$simulator" recordVideo --codec=h264 --force screenshots/13-cold-launch.mov &
-          recorder=$!
-          trap 'kill -INT "$recorder" 2>/dev/null || true' EXIT
-          sleep 1
-          xcrun simctl launch "$simulator" "$app" --demo
-          sleep 3
-          xcrun simctl io "$simulator" screenshot screenshots/01-plan.png
-          kill -INT "$recorder" 2>/dev/null || true
-          wait "$recorder" || true
-          trap - EXIT
-          xcrun simctl terminate "$simulator" "$app" || true
-
-          xcrun simctl launch "$simulator" "$app" --demo --preview-ideas
-          sleep 2
-          xcrun simctl io "$simulator" screenshot screenshots/02-ideas.png
-          xcrun simctl terminate "$simulator" "$app" || true
-
-          xcrun simctl launch "$simulator" "$app" --demo --preview-review
-          sleep 1
-          xcrun simctl io "$simulator" screenshot screenshots/03-listening.png
-          sleep 5
-          xcrun simctl io "$simulator" screenshot screenshots/04-review-duplicates.png
-          xcrun simctl terminate "$simulator" "$app" || true
-
-          xcrun simctl io "$simulator" recordVideo --codec=h264 --force screenshots/06-pebble.mov &
-          recorder=$!
-          trap 'kill -INT "$recorder" 2>/dev/null || true' EXIT
-          sleep 1
-          xcrun simctl launch "$simulator" "$app" --demo --preview-review-clean
-          sleep 6
-          xcrun simctl io "$simulator" screenshot screenshots/05-review.png
-          kill -INT "$recorder" 2>/dev/null || true
-          wait "$recorder" || true
-          trap - EXIT
-          xcrun simctl terminate "$simulator" "$app" || true
-
-          xcrun simctl launch "$simulator" "$app" --demo --preview-tag-receipt
-          sleep 3
-          xcrun simctl io "$simulator" screenshot screenshots/07-tag-receipt.png
-          xcrun simctl terminate "$simulator" "$app" || true
-
-          xcrun simctl launch "$simulator" "$app" --demo --preview-tag-filter
-          sleep 2
-          xcrun simctl io "$simulator" screenshot screenshots/08-tag-filter.png
-          xcrun simctl terminate "$simulator" "$app" || true
-
-          xcrun simctl launch "$simulator" "$app" --demo --preview-history
-          sleep 3
-          xcrun simctl io "$simulator" screenshot screenshots/09-history.png
-
-          xcrun simctl terminate "$simulator" "$app" || true
-          xcrun simctl launch "$simulator" "$app" --demo --preview-routines
-          sleep 3
-          xcrun simctl io "$simulator" screenshot screenshots/10-routines-dense.png
-
-          xcrun simctl terminate "$simulator" "$app" || true
-          xcrun simctl launch "$simulator" "$app" --demo --preview-routine-review
-          sleep 3
-          xcrun simctl io "$simulator" screenshot screenshots/11-routine-review.png
-
-          xcrun simctl terminate "$simulator" "$app" || true
-          xcrun simctl launch "$simulator" "$app" --demo --preview-routine-history
-          sleep 3
-          xcrun simctl io "$simulator" screenshot screenshots/12-routine-history.png
+          # The other screens, each kept only once its content is on screen (a cold launch takes 8 to 10 s here).
+          bash Verification/capture-screens.sh "$simulator" "$app" screenshots ||
+            echo "::warning::Some screens were not captured; see the -unmatched frames"
 
       - name: Upload screenshots
         if: ${{ always() && matrix.shard == 'preview' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
@@ -291,11 +230,6 @@ jobs:
           exec > >(tee "$RUNNER_TEMP/weekplan-tests.log") 2>&1
           xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
           xcrun simctl terminate "$WEEKPLAN_SIMULATOR" app.weekplan.ios || true
-          # Record the busiest processes every two minutes, to tell a slow runner from a busy app.
-          ( while true; do date -u; top -l 1 -o cpu -n 10 -stats pid,command,cpu,time | tail -n 11; sleep 120; done ) \
-            > "$RUNNER_TEMP/weekplan-cpu.log" 2>&1 &
-          cpu_sampler=$!
-          trap 'kill "$cpu_sampler" 2>/dev/null || true' EXIT
           result="$RUNNER_TEMP/weekplan-tests.xcresult"
           test_options=(-parallel-testing-enabled NO -test-timeouts-enabled YES
             -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 480
@@ -332,9 +266,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: weekplan-test-log-${{ matrix.shard }}
-          path: |
-            ${{ runner.temp }}/weekplan-tests.log
-            ${{ runner.temp }}/weekplan-cpu.log
+          path: ${{ runner.temp }}/weekplan-tests.log
           if-no-files-found: ignore
           retention-days: 14
 
