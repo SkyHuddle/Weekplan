@@ -214,16 +214,21 @@ jobs:
           exec > >(tee "$RUNNER_TEMP/weekplan-tests.log") 2>&1
           xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
           xcrun simctl terminate "$WEEKPLAN_SIMULATOR" app.weekplan.ios || true
-          # When XCUITest reports that the app stopped idling, sample the app's stacks so a hang shows where it waits.
+          # While XCUITest waits on an app that stopped idling or stopped answering UI queries, sample the app's
+          # stacks so a hang shows where it waits.
           samples="$RUNNER_TEMP/hang-samples"
           mkdir -p "$samples"
           (
             tail -n 0 -F "$RUNNER_TEMP/weekplan-tests.log" 2>/dev/null |
-              grep --line-buffered -E "idle notification not received|Timed out while evaluating" |
-              while read -r _; do
+              grep --line-buffered -E "idle notification not received|\(retry 1\)|Timed out while evaluating" |
+              while read -r line; do
                 (( $(ls "$samples" | wc -l) < 6 )) || continue
                 pid=$(pgrep -n -x Weekplan || true)
-                [[ -n "$pid" ]] && /usr/bin/sample "$pid" 3 -file "$samples/sample-$(date +%s)-$pid.txt" > /dev/null 2>&1 || true
+                [[ -n "$pid" ]] || continue
+                file="$samples/sample-$(date +%s)-$pid.txt"
+                echo "$line" > "$file.trigger"
+                /usr/bin/sample "$pid" 3 -file "$file" > /dev/null 2>&1 ||
+                  sudo -n /usr/bin/sample "$pid" 3 -file "$file" > /dev/null 2>&1 || true
               done
           ) > /dev/null 2>&1 &
           trap 'pkill -f "tail -n 0 -F $RUNNER_TEMP/weekplan-tests.log" || true' EXIT
@@ -282,9 +287,9 @@ jobs:
           hang_samples=("$RUNNER_TEMP"/hang-samples/*.txt)
           if (( ${#hang_samples[@]} )); then
             mkdir -p interaction-screenshots/hang-samples
-            cp "${hang_samples[@]}" interaction-screenshots/hang-samples/
+            cp "$RUNNER_TEMP"/hang-samples/* interaction-screenshots/hang-samples/
             for sample in "${hang_samples[@]}"; do
-              echo "::group::$(basename "$sample")"
+              echo "::group::$(basename "$sample"): $(cat "$sample.trigger" 2>/dev/null)"
               sed -n '/^Call graph:/,/^Total number in stack/p' "$sample" | head -150
               echo "::endgroup::"
             done
