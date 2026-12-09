@@ -3594,6 +3594,8 @@ final class SwipeRowAnchorView: UIView {
 final class SwipeRowPan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
     private let rows = NSHashTable<SwipeRowHandle>.weakObjects()
     private weak var active: SwipeRowHandle?
+    /// The touch the pan is following, so a sideways swipe can stop the row's own gestures from using it.
+    private weak var touch: UITouch?
 
     static func attach(_ row: SwipeRowHandle, from anchor: UIView) {
         var container = anchor.superview
@@ -3627,7 +3629,9 @@ final class SwipeRowPan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        row(at: touch.location(in: view)) != nil
+        guard row(at: touch.location(in: view)) != nil else { return false }
+        self.touch = touch
+        return true
     }
 
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
@@ -3648,7 +3652,10 @@ final class SwipeRowPan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
         let translation = self.translation(in: view)
         switch state {
-        case .began, .changed:
+        case .began:
+            releaseTouchFromOtherGestures()
+            active?.changed(translation.x)
+        case .changed:
             active?.changed(translation.x)
         case .ended:
             active?.ended(abs(translation.x) > abs(translation.y) * 1.4 ? translation.x : 0)
@@ -3658,6 +3665,18 @@ final class SwipeRowPan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
             active = nil
         default:
             break
+        }
+    }
+
+    /// Once a sideways swipe begins, the touch belongs to it: the row's buttons must not take it as a tap when
+    /// the finger lifts, and its touch-and-hold menu must not open. The pan recognises alongside SwiftUI's
+    /// gestures, so it ends theirs for this touch by turning them off and on again. Scroll view gestures are left
+    /// alone.
+    private func releaseTouchFromOtherGestures() {
+        guard let others = touch?.gestureRecognizers else { return }
+        for other in others where other !== self && other.isEnabled && !(other.view is UIScrollView) {
+            other.isEnabled = false
+            other.isEnabled = true
         }
     }
 }

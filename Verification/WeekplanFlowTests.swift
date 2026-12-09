@@ -572,7 +572,7 @@ final class WeekplanFlowTests: XCTestCase {
         for distance: CGFloat in [40, -40] {
             swipeRow(task, by: distance, in: app)
             XCTAssertTrue(settles(task, atX: restingX), "The row should spring back after a \(distance) point swipe.")
-            XCTAssertFalse(editor.waitForExistence(timeout: 1), "A swipe should not open the task.")
+            closeIfOpened(editor, after: "a \(distance) point swipe")
             XCTAssertTrue(complete.exists)
             XCTAssertFalse(undo.exists)
             XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
@@ -580,10 +580,10 @@ final class WeekplanFlowTests: XCTestCase {
 
         // Swiping right past the threshold marks the task done.
         swipeRow(task, by: 180, in: app)
+        closeIfOpened(editor, after: "a swipe to the right")
         XCTAssertTrue(undo.waitForExistence(timeout: 5))
         XCTAssertEqual(progress.value as? String, "1 of 3 tasks completed")
         XCTAssertFalse(complete.exists)
-        XCTAssertFalse(editor.exists)
         undo.tap()
         XCTAssertTrue(complete.waitForExistence(timeout: 5))
         XCTAssertTrue(disappears(undo))
@@ -594,10 +594,10 @@ final class WeekplanFlowTests: XCTestCase {
         waitUntilHittable(task)
         XCTAssertTrue(settles(task, atX: restingX))
         swipeRow(task, by: -180, in: app)
+        closeIfOpened(editor, after: "a swipe to the left")
         XCTAssertTrue(undo.waitForExistence(timeout: 5))
         XCTAssertTrue(disappears(task))
         XCTAssertFalse(complete.exists)
-        XCTAssertFalse(editor.exists)
         XCTAssertEqual(progress.value as? String, "0 of 2 tasks completed")
         undo.tap()
         XCTAssertTrue(task.waitForExistence(timeout: 5))
@@ -653,6 +653,15 @@ final class WeekplanFlowTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         } while Date() < deadline
         return false
+    }
+
+    /// Fails if a swipe opened the task editor, then closes it so the rest of the test still runs.
+    @MainActor
+    private func closeIfOpened(_ editor: XCUIElement, after swipe: String) {
+        guard editor.waitForExistence(timeout: 1) else { return }
+        XCTFail("The task editor opened after \(swipe).")
+        editor.buttons["Cancel"].tap()
+        XCTAssertTrue(disappears(editor))
     }
 
     @MainActor
