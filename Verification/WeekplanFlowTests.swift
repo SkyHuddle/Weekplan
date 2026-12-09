@@ -131,8 +131,12 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertTrue(dayEnd.waitForExistence(timeout: 5))
     }
 
+    /// CI sets WEEKPLAN_SCREENSHOTS=0 (through TEST_RUNNER_WEEKPLAN_SCREENSHOTS) on faster runs without screenshots.
+    private static let takesScreenshots = ProcessInfo.processInfo.environment["WEEKPLAN_SCREENSHOTS"] != "0"
+
     @MainActor
     private func attachPlan(_ app: XCUIApplication, named name: String) {
+        guard Self.takesScreenshots else { return }
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = name
         screenshot.lifetime = .keepAlways
@@ -338,10 +342,7 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertTrue(save.exists)
         XCTAssertEqual(time.value as? String, original)
 
-        let preview = XCTAttachment(screenshot: app.screenshot())
-        preview.name = "Inline earlier time"
-        preview.lifetime = .keepAlways
-        add(preview)
+        attachPlan(app, named: "Inline earlier time")
 
         keep.tap()
         XCTAssertFalse(save.exists)
@@ -645,10 +646,7 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertTrue((second.value as? String)?.contains("Done") ?? false)
         XCTAssertTrue(third.exists)
 
-        let preview = XCTAttachment(screenshot: app.screenshot())
-        preview.name = "Routine checklist"
-        preview.lifetime = .keepAlways
-        add(preview)
+        attachPlan(app, named: "Routine checklist")
 
         app.buttons["Undo"].tap()
         XCTAssertTrue((first.value as? String)?.contains("Done") ?? false)

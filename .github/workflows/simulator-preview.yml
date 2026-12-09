@@ -9,6 +9,19 @@ on:
         description: Build and capture screens only, without the iPhone interaction tests
         type: boolean
         default: false
+      capture:
+        description: Capture screenshots and screen recordings (turn off for faster pass/fail runs)
+        type: boolean
+        default: true
+      shard:
+        description: Which iPhone job to run
+        type: choice
+        options: [all, preview, typed-capture]
+        default: all
+      only:
+        description: Run only these test methods, separated by spaces (empty runs every test in the job)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -19,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON((inputs.skip_tests || contains(github.event.head_commit.message, '[plan only]')) && '["preview"]' || '["preview","typed-capture"]') }}
+        shard: ${{ fromJSON((inputs.skip_tests || contains(github.event.head_commit.message, '[plan only]') || inputs.shard == 'preview') && '["preview"]' || inputs.shard == 'typed-capture' && '["typed-capture"]' || '["preview","typed-capture"]') }}
     runs-on: macos-26-intel
     timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || 120 }}
     env:
@@ -167,7 +180,7 @@ jobs:
           retention-days: 14
 
       - name: Capture the redesigned screens
-        if: ${{ matrix.shard == 'preview' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ matrix.shard == 'preview' && inputs.capture != false && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -194,7 +207,7 @@ jobs:
             echo "::warning::Some screens were not captured; see the -unmatched frames"
 
       - name: Upload screenshots
-        if: ${{ always() && matrix.shard == 'preview' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ always() && matrix.shard == 'preview' && inputs.capture != false && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         uses: actions/upload-artifact@v4
         with:
           name: weekplan-iphone-preview
@@ -207,6 +220,8 @@ jobs:
         timeout-minutes: 60
         env:
           SHARD: ${{ matrix.shard }}
+          CAPTURE: ${{ inputs.capture == false && 'false' || 'true' }}
+          ONLY: ${{ inputs.only }}
           TEST_ACTION: ${{ (env.PLAN_DIAGNOSTIC == 'true' || (matrix.shard == 'preview' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]'))) && 'test-without-building' || 'test' }}
         shell: bash
         run: |
@@ -214,24 +229,6 @@ jobs:
           exec > >(tee "$RUNNER_TEMP/weekplan-tests.log") 2>&1
           xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
           xcrun simctl terminate "$WEEKPLAN_SIMULATOR" app.weekplan.ios || true
-          # While XCUITest waits on an app that stopped idling or stopped answering UI queries, sample the app's
-          # stacks so a hang shows where it waits.
-          samples="$RUNNER_TEMP/hang-samples"
-          mkdir -p "$samples"
-          (
-            tail -n 0 -F "$RUNNER_TEMP/weekplan-tests.log" 2>/dev/null |
-              grep --line-buffered -E "idle notification not received|\(retry 1\)|Timed out while evaluating" |
-              while read -r line; do
-                (( $(ls "$samples" | wc -l) < 6 )) || continue
-                pid=$(pgrep -n -x Weekplan || true)
-                [[ -n "$pid" ]] || continue
-                file="$samples/sample-$(date +%s)-$pid.txt"
-                echo "$line" > "$file.trigger"
-                /usr/bin/sample "$pid" 3 -file "$file" > /dev/null 2>&1 ||
-                  sudo -n /usr/bin/sample "$pid" 3 -file "$file" > /dev/null 2>&1 || true
-              done
-          ) > /dev/null 2>&1 &
-          trap 'pkill -f "tail -n 0 -F $RUNNER_TEMP/weekplan-tests.log" || true' EXIT
           result="$RUNNER_TEMP/weekplan-tests.xcresult"
           test_options=(-parallel-testing-enabled NO -test-timeouts-enabled YES
             -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 480
@@ -250,9 +247,26 @@ jobs:
               if [[ "$group" == "$SHARD" ]]; then methods+=("$method"); fi
             done < <(sed -nE 's/^[[:space:]]*func (test[[:alnum:]_]+)\(\).*$/\1/p' Verification/WeekplanFlowTests.swift)
           fi
+          if [[ -n "$ONLY" ]]; then
+            selected=()
+            for method in "${methods[@]}"; do
+              if [[ " $ONLY " == *" $method "* ]]; then selected+=("$method"); fi
+            done
+            if (( ${#selected[@]} == 0 )); then
+              echo "None of the requested tests ($ONLY) run in the $SHARD job."
+              exit 0
+            fi
+            methods=("${selected[@]}")
+          fi
           if (( ${#methods[@]} == 0 )); then
             echo "No iPhone tests found for $SHARD" >&2
             exit 1
+          fi
+          if [[ "$CAPTURE" == "false" ]]; then
+            # Faster pass/fail run: no screen recordings or automatic screenshots, and the tests skip theirs.
+            scheme=Weekplan.xcodeproj/xcshareddata/xcschemes/Weekplan-CI.xcscheme
+            sed -i '' 's/<TestAction /<TestAction systemAttachmentLifetime="keepNever" userAttachmentLifetime="keepNever" /' "$scheme"
+            export TEST_RUNNER_WEEKPLAN_SCREENSHOTS=0
           fi
           for method in "${methods[@]}"; do
             test_options+=("-only-testing:WeekplanFlowTests/WeekplanFlowTests/$method")
@@ -281,18 +295,6 @@ jobs:
           if [[ -d "$result" ]]; then
             xcrun xcresulttool get test-results summary --path "$result" || true
             xcrun xcresulttool export attachments --path "$result" --output-path interaction-screenshots || true
-          fi
-          # Stacks sampled while the app was not idling, with the main thread's call graph in the log.
-          shopt -s nullglob
-          hang_samples=("$RUNNER_TEMP"/hang-samples/*.txt)
-          if (( ${#hang_samples[@]} )); then
-            mkdir -p interaction-screenshots/hang-samples
-            cp "$RUNNER_TEMP"/hang-samples/* interaction-screenshots/hang-samples/
-            for sample in "${hang_samples[@]}"; do
-              echo "::group::$(basename "$sample"): $(cat "$sample.trigger" 2>/dev/null)"
-              sed -n '/^Call graph:/,/^Total number in stack/p' "$sample" | head -150
-              echo "::endgroup::"
-            done
           fi
           # Simulator app crashes are written on the host; keep any from this job with the screenshots.
           shopt -s nullglob
