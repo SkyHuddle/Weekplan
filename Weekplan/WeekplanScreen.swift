@@ -830,6 +830,9 @@ struct WeekplanScreen: View {
                     }
                     .coordinateSpace(name: "planViewport")
                     .scrollIndicators(.hidden)
+                    #if DEBUG
+                    .modifier(TodayScrollProbe())
+                    #endif
                     .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
                     .onChange(of: earlierTimeProposal?.entryKey) { _, key in
                         if let key { proxy.scrollTo(EarlierFocus.proposal(key)) }
