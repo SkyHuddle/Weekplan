@@ -150,7 +150,13 @@ final class WeekplanFlowTests: XCTestCase {
         let title = app.descendants(matching: .any)["plan.openDay.title"].firstMatch
         let target = compact.exists ? compact : title
         XCTAssertTrue(target.waitForExistence(timeout: 5))
-        target.press(forDuration: 1.2)
+        // Like the dock's menu, this context menu can be slow to appear on a busy simulator; touch and hold
+        // again if it has not opened. Every caller still checks the item it needs.
+        let menuItem = app.buttons["History"]
+        for _ in 0..<3 where !menuItem.exists {
+            target.press(forDuration: 1.2)
+            if menuItem.waitForExistence(timeout: 5) { break }
+        }
     }
 
     /// The spoken title of the open day, from the heading in the top bar.
