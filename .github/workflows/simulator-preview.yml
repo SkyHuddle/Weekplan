@@ -95,7 +95,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          xcodebuild -project Weekplan.xcodeproj -scheme Weekplan -configuration Debug \
+          # Weekplan-CI matches Weekplan but runs tests without attaching LLDB, the Main Thread Checker or
+          # Metal validation to the app under test, which slowed launches and left stuck processes on CI.
+          xcodebuild -project Weekplan.xcodeproj -scheme Weekplan-CI -configuration Debug \
             -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
             -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- ONLY_ACTIVE_ARCH=YES \
             OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" build-for-testing -quiet
@@ -298,7 +300,7 @@ jobs:
           for method in "${methods[@]}"; do
             test_options+=("-only-testing:WeekplanFlowTests/WeekplanFlowTests/$method")
           done
-          xcodebuild -project Weekplan.xcodeproj -scheme Weekplan -configuration Debug \
+          xcodebuild -project Weekplan.xcodeproj -scheme Weekplan-CI -configuration Debug \
             -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
             "${test_options[@]}" \
             -resultBundlePath "$result" \
@@ -322,6 +324,14 @@ jobs:
           if [[ -d "$result" ]]; then
             xcrun xcresulttool get test-results summary --path "$result" || true
             xcrun xcresulttool export attachments --path "$result" --output-path interaction-screenshots || true
+          fi
+          # Simulator app crashes are written on the host; keep any from this job with the screenshots.
+          shopt -s nullglob
+          reports=(~/Library/Logs/DiagnosticReports/Weekplan*)
+          if (( ${#reports[@]} )); then
+            mkdir -p interaction-screenshots/crash-reports
+            cp "${reports[@]}" interaction-screenshots/crash-reports/
+            echo "::warning::Found ${#reports[@]} Weekplan crash report(s)"
           fi
 
       - name: Upload interaction screenshots

@@ -517,9 +517,20 @@ final class WeekplanFlowTests: XCTestCase {
         let finalRow = app.buttons["Mark Choose a book for next week done"]
         let compact = app.descendants(matching: .any)["plan.collapsedHeader"].firstMatch
         XCTAssertTrue(app.buttons["Mark \(longTitle) done"].exists)
-        for _ in 0..<5 {
+        // Swipe until the row clears the dock or the list has stopped moving at its end.
+        var lastMinY: CGFloat?
+        for _ in 0..<8 {
             if finalRow.isHittable && finalRow.frame.maxY <= dock.frame.minY { break }
+            let minY = finalRow.exists ? finalRow.frame.minY : nil
+            if let minY, let lastMinY, abs(minY - lastMinY) < 1 { break }
+            lastMinY = minY
             app.swipeUp()
+        }
+        if !(finalRow.isHittable && finalRow.frame.maxY <= dock.frame.minY) {
+            let hierarchy = XCTAttachment(string: app.debugDescription)
+            hierarchy.name = "Busy day hierarchy at the end of the list"
+            hierarchy.lifetime = .keepAlways
+            add(hierarchy)
         }
         XCTAssertTrue(compact.waitForExistence(timeout: 5))
         XCTAssertTrue(finalRow.isHittable)
