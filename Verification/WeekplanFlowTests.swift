@@ -537,6 +537,7 @@ final class WeekplanFlowTests: XCTestCase {
             app.swipeUp()
             print("Busy day scroll after a swipe: \(scrollState()); last row at \(finalRow.frame.minY)")
         }
+        print("Busy day scroll when the loop ended: \(scrollState())")
         let endHittable = finalRow.isHittable
         let endMaxY = finalRow.frame.maxY
         let dockTop = dock.frame.minY
@@ -548,13 +549,10 @@ final class WeekplanFlowTests: XCTestCase {
             hierarchy.name = "Busy day hierarchy at the end of the list"
             hierarchy.lifetime = .keepAlways
             add(hierarchy)
-            // Diagnostic: which start points still move the list (a slow drag, then a swipe).
-            for fraction in [0.3, 0.42, 0.5, 0.58, 0.68, 0.76] {
-                let before = scrollState()
-                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: fraction))
-                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -60)))
-                print("Busy day scroll drag from \(fraction): \(before) -> \(scrollState())")
-            }
+            // Diagnostic: a drag back down shows whether the list is clamped at a short end or not scrolling at all.
+            let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 80)))
+            print("Busy day scroll after a drag down: \(scrollState())")
             app.swipeUp()
             print("Busy day scroll after one more swipe: \(scrollState())")
         }
