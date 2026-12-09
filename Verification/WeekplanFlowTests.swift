@@ -97,6 +97,9 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertTrue(groceries.waitForExistence(timeout: 8))
         XCTAssertTrue(park.exists)
         XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
+        let dayEnd = app.buttons["plan.dayEnd"]
+        XCTAssertTrue(dayEnd.exists)
+        XCTAssertTrue((dayEnd.value as? String)?.hasPrefix("Nothing after 3:00") == true)
         attachPlan(app, named: "Weekplan Plan with tags")
 
         // Filters live in the date line's menu; the active filter shows as a chip that clears it.
@@ -109,6 +112,8 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertEqual(clearFilter.label, "Filtered by Family")
         XCTAssertFalse(park.exists)
         XCTAssertEqual(progress.value as? String, "0 of 1 task completed")
+        // The dashed row speaks for the whole day, so it is hidden while a filter leaves tasks out.
+        XCTAssertFalse(dayEnd.exists)
 
         groceries.tap()
         let undo = app.buttons["Undo"]
@@ -123,6 +128,7 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertFalse(clearFilter.exists)
         XCTAssertTrue(park.waitForExistence(timeout: 5))
         XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
+        XCTAssertTrue(dayEnd.waitForExistence(timeout: 5))
     }
 
     @MainActor

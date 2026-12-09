@@ -139,6 +139,11 @@ enum TodayMetrics {
     static let stripHeight: CGFloat = 55
     static let slimStripHeight: CGFloat = 50
     static let slimStripGap: CGFloat = 10
+    /// The tab bar's height, as in the mock (64 pt) less a point for Slate's 65 pt tile beside it.
+    static let dockBarHeight: CGFloat = 63
+    /// Space from the bottom edge of the screen to the bottom of the dock (Slate's tile), so the bar ends
+    /// about 31 pt above the edge as in the mock.
+    static let dockBottomInset: CGFloat = 30
 }
 
 /// The bundled display face. Only the date line on Today uses it.
@@ -296,19 +301,24 @@ struct TodayCompactBand: View {
         .accessibilityHidden(true)
     }
 }
-/// Content scrolls under the dock; a short dark fade keeps the dock readable.
+/// Content scrolls under the dock; a dark fade down to the bottom edge of the screen keeps the dock readable
+/// and the rows under it unreadable.
 struct TodayDockScrim: View {
+    /// 162 pt above the bottom safe area, plus the safe area itself.
+    var height: CGFloat = 162
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         let solid: [Gradient.Stop] = [Gradient.Stop(color: .clear, location: 0),
-                                      Gradient.Stop(color: Color.black.opacity(0.85), location: 0.7)]
+                                      Gradient.Stop(color: Color.black.opacity(0.85), location: 0.6),
+                                      Gradient.Stop(color: Color.black.opacity(0.92), location: 1)]
         let soft: [Gradient.Stop] = [Gradient.Stop(color: .clear, location: 0),
-                                     Gradient.Stop(color: Color.black.opacity(0.2), location: 0.4),
-                                     Gradient.Stop(color: Color.black.opacity(0.42), location: 0.78),
-                                     Gradient.Stop(color: Color.black.opacity(0.6), location: 1)]
+                                     Gradient.Stop(color: Color.black.opacity(0.22), location: 0.3),
+                                     Gradient.Stop(color: Color.black.opacity(0.5), location: 0.55),
+                                     Gradient.Stop(color: Color.black.opacity(0.75), location: 0.75),
+                                     Gradient.Stop(color: Color.black.opacity(0.85), location: 1)]
         LinearGradient(stops: reduceTransparency ? solid : soft, startPoint: .top, endPoint: .bottom)
-            .frame(height: 162)
+            .frame(height: height)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -404,16 +414,17 @@ struct TodayWeekStrip: View {
             color = Theme.nextBlue
             weight = .semibold
         } else if day.planned >= 6 {
-            color = .white.opacity(0.84)
+            color = .white
             weight = .semibold
         } else if day.planned == 0 {
-            color = .white.opacity(0.5)
+            // 0.64 keeps the empty day at 4.5:1 on the bleed.
+            color = .white.opacity(0.64)
             weight = .medium
         } else {
-            color = .white.opacity(0.6)
+            color = .white.opacity(0.74)
             weight = .medium
         }
-        let letterColor: Color = day.isSelected ? .white : (day.isToday ? Theme.nextBlue : .white.opacity(0.6))
+        let letterColor: Color = day.isSelected ? .white : (day.isToday ? Theme.nextBlue : .white.opacity(0.74))
         return VStack(spacing: slim ? 1.5 : 2.5) {
             Text(day.date, format: .dateTime.weekday(.narrow))
                 .font(.system(size: letterSize, weight: day.isSelected || day.isToday ? .semibold : .medium))
