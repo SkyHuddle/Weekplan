@@ -21,7 +21,7 @@ jobs:
       matrix:
         shard: ${{ fromJSON((inputs.skip_tests || contains(github.event.head_commit.message, '[plan only]')) && '["preview"]' || '["preview","typed-capture"]') }}
     runs-on: macos-26-intel
-    timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || 80 }}
+    timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || 120 }}
     env:
       PLAN_ONLY: ${{ contains(github.event.head_commit.message, '[plan only]') }}
       PLAN_DIAGNOSTIC: ${{ matrix.shard == 'preview' && contains(github.event.head_commit.message, '[plan diagnostic]') }}
@@ -265,7 +265,7 @@ jobs:
 
       - name: Run iPhone interaction checks
         if: ${{ !inputs.skip_tests }}
-        timeout-minutes: 45
+        timeout-minutes: 60
         env:
           SHARD: ${{ matrix.shard }}
           TEST_ACTION: ${{ (env.PLAN_DIAGNOSTIC == 'true' || (matrix.shard == 'preview' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]'))) && 'test-without-building' || 'test' }}
@@ -275,6 +275,11 @@ jobs:
           exec > >(tee "$RUNNER_TEMP/weekplan-tests.log") 2>&1
           xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
           xcrun simctl terminate "$WEEKPLAN_SIMULATOR" app.weekplan.ios || true
+          # Record the busiest processes every two minutes, to tell a slow runner from a busy app.
+          ( while true; do date -u; top -l 1 -o cpu -n 10 -stats pid,command,cpu,time | tail -n 11; sleep 120; done ) \
+            > "$RUNNER_TEMP/weekplan-cpu.log" 2>&1 &
+          cpu_sampler=$!
+          trap 'kill "$cpu_sampler" 2>/dev/null || true' EXIT
           result="$RUNNER_TEMP/weekplan-tests.xcresult"
           test_options=(-parallel-testing-enabled NO -test-timeouts-enabled YES
             -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 480
@@ -311,7 +316,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: weekplan-test-log-${{ matrix.shard }}
-          path: ${{ runner.temp }}/weekplan-tests.log
+          path: |
+            ${{ runner.temp }}/weekplan-tests.log
+            ${{ runner.temp }}/weekplan-cpu.log
           if-no-files-found: ignore
           retention-days: 14
 

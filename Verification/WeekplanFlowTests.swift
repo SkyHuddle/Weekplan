@@ -527,7 +527,9 @@ final class WeekplanFlowTests: XCTestCase {
             app.swipeUp()
         }
         if !(finalRow.isHittable && finalRow.frame.maxY <= dock.frame.minY) {
-            let hierarchy = XCTAttachment(string: app.debugDescription)
+            let description = app.debugDescription
+            print("Busy day hierarchy at the end of the list:\n\(description)")
+            let hierarchy = XCTAttachment(string: description)
             hierarchy.name = "Busy day hierarchy at the end of the list"
             hierarchy.lifetime = .keepAlways
             add(hierarchy)
