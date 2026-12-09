@@ -3493,6 +3493,8 @@ struct SwipeRow<Content: View>: View {
     @ViewBuilder var content: Content
     @GestureState private var dragOffset: CGFloat = 0
     @State private var panOffset: CGFloat = 0
+    /// The row's frame in window coordinates, read by the UIKit pan without redrawing the row.
+    @State private var area = SwipeRowArea()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var offset: CGFloat { dragOffset != 0 ? dragOffset : panOffset }
@@ -3502,14 +3504,16 @@ struct SwipeRow<Content: View>: View {
             // A UIKit pan that only begins when the finger moves sideways, so a vertical swipe that starts on a
             // row always goes to the enclosing scroll view. A SwiftUI drag here could take the touch from the
             // scroll view on iOS 18 and later, which left the list stuck after a quick swipe.
-            row.gesture(HorizontalPanGesture { translation in
-                var transaction = Transaction()
-                transaction.animation = reduceMotion ? nil : .interactiveSpring()
-                withTransaction(transaction) { panOffset = clamped(translation) }
-            } ended: { translation in
-                finish(translation)
-                withAnimation(reduceMotion ? nil : .interactiveSpring()) { panOffset = 0 }
-            })
+            row
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { area.frame = $0 }
+                .gesture(HorizontalPanGesture(area: area) { translation in
+                    var transaction = Transaction()
+                    transaction.animation = reduceMotion ? nil : .interactiveSpring()
+                    withTransaction(transaction) { panOffset = clamped(translation) }
+                } ended: { translation in
+                    finish(translation)
+                    withAnimation(reduceMotion ? nil : .interactiveSpring()) { panOffset = 0 }
+                })
         } else {
             row.simultaneousGesture(
                 DragGesture(minimumDistance: 8)
@@ -3563,13 +3567,15 @@ struct SwipeRow<Content: View>: View {
 /// movement is mostly horizontal, and it never blocks the scroll view's own pan.
 @available(iOS 18, *)
 struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
+    /// Where the row is; touches outside it never reach this pan.
+    let area: SwipeRowArea
     /// The horizontal translation while the pan moves.
     let changed: (CGFloat) -> Void
     /// The final horizontal translation, or zero when the pan is cancelled.
     let ended: (CGFloat) -> Void
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
-        Coordinator()
+        Coordinator(area: area)
     }
 
     func makeUIGestureRecognizer(context: Context) -> SidewaysPanRecognizer {
@@ -3594,6 +3600,18 @@ struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        let area: SwipeRowArea
+
+        init(area: SwipeRowArea) {
+            self.area = area
+        }
+
+        /// SwiftUI attaches the pan high in the view hierarchy, so without this every row's pan would see every
+        /// touch on the screen, including the dock's and the title's touch and hold.
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            area.frame.contains(touch.location(in: nil))
+        }
+
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let pan = recognizer as? UIPanGestureRecognizer else { return true }
             let translation = pan.translation(in: pan.view)
@@ -3607,6 +3625,11 @@ struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
             true
         }
     }
+}
+
+/// A row's frame in window coordinates, shared with its pan's delegate.
+final class SwipeRowArea {
+    var frame: CGRect = .null
 }
 
 /// A pan that gives up as soon as the touch is clearly not a sideways swipe: when it moves mostly vertically,
