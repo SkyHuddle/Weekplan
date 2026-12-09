@@ -2,7 +2,6 @@ import Combine
 import SwiftData
 import SwiftUI
 import UIKit
-import UIKit.UIGestureRecognizerSubclass
 
 struct WeekplanScreen: View {
     private enum Tab: String {
@@ -3491,46 +3490,12 @@ struct SwipeRow<Content: View>: View {
     var trailingForeground: Color = .white
     var rowBackground = Theme.background
     @ViewBuilder var content: Content
-    @GestureState private var dragOffset: CGFloat = 0
-    @State private var panOffset: CGFloat = 0
-    /// The row's frame in window coordinates, read by the UIKit pan without redrawing the row.
-    @State private var area = SwipeRowArea()
+    @State private var offset: CGFloat = 0
+    /// What a sideways swipe on this row does, for the list's shared swipe pan.
+    @State private var handle = SwipeRowHandle()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var offset: CGFloat { dragOffset != 0 ? dragOffset : panOffset }
-
     var body: some View {
-        if #available(iOS 18, *) {
-            // A UIKit pan that only begins when the finger moves sideways, so a vertical swipe that starts on a
-            // row always goes to the enclosing scroll view. A SwiftUI drag here could take the touch from the
-            // scroll view on iOS 18 and later, which left the list stuck after a quick swipe.
-            row
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { area.frame = $0 }
-                .gesture(HorizontalPanGesture(area: area) { translation in
-                    var transaction = Transaction()
-                    transaction.animation = reduceMotion ? nil : .interactiveSpring()
-                    withTransaction(transaction) { panOffset = clamped(translation) }
-                } ended: { translation in
-                    finish(translation)
-                    withAnimation(reduceMotion ? nil : .interactiveSpring()) { panOffset = 0 }
-                })
-        } else {
-            row.simultaneousGesture(
-                DragGesture(minimumDistance: 8)
-                    .updating($dragOffset) { value, state, transaction in
-                        guard let distance = horizontal(value.translation) else { return }
-                        transaction.animation = reduceMotion ? nil : .interactiveSpring()
-                        state = clamped(distance)
-                    }
-                    .onEnded { value in
-                        guard let distance = horizontal(value.translation) else { return }
-                        finish(distance)
-                    }
-            )
-        }
-    }
-
-    private var row: some View {
         ZStack(alignment: offset >= 0 ? .leading : .trailing) {
             if offset != 0 {
                 Text(offset > 0 ? leading ?? "" : trailing)
@@ -3547,127 +3512,153 @@ struct SwipeRow<Content: View>: View {
                 .offset(x: offset)
         }
         .clipped()
-    }
-
-    private func clamped(_ distance: CGFloat) -> CGFloat {
-        max(-136, min(toggle == nil ? 0 : 136, distance))
-    }
-
-    private func finish(_ distance: CGFloat) {
-        if distance > 72 { toggle?() }
-        if distance < -72 { delete() }
-    }
-
-    private func horizontal(_ translation: CGSize) -> CGFloat? {
-        abs(translation.width) > abs(translation.height) * 1.4 ? translation.width : nil
+        // The swipe is a plain UIKit pan on the list's scroll view rather than a SwiftUI gesture on the row:
+        // a SwiftUI drag here could take a quick vertical swipe from the scroll view on iOS 18 and later, which
+        // left the list stuck part way.
+        .background(SwipeRowAnchor(handle: handle).allowsHitTesting(false).accessibilityHidden(true))
+        .onAppear {
+            handle.changed = { translation in
+                var transaction = Transaction()
+                transaction.animation = reduceMotion ? nil : .interactiveSpring()
+                withTransaction(transaction) { offset = max(-136, min(toggle == nil ? 0 : 136, translation)) }
+            }
+            handle.ended = { distance in
+                if distance > 72 { toggle?() }
+                if distance < -72 { delete() }
+                withAnimation(reduceMotion ? nil : .interactiveSpring()) { offset = 0 }
+            }
+        }
+        .onDisappear {
+            handle.changed = { _ in }
+            handle.ended = { _ in }
+        }
     }
 }
 
-/// A sideways pan for swipe actions on rows inside a vertical scroll view. It declines to begin unless the
-/// movement is mostly horizontal, and it never blocks the scroll view's own pan.
-@available(iOS 18, *)
-struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
-    /// Where the row is; touches outside it never reach this pan.
-    let area: SwipeRowArea
-    /// The horizontal translation while the pan moves.
-    let changed: (CGFloat) -> Void
-    /// The final horizontal translation, or zero when the pan is cancelled.
-    let ended: (CGFloat) -> Void
+/// One swipe row as the shared pan sees it: the UIKit view under it and what a sideways swipe does.
+final class SwipeRowHandle {
+    weak var anchor: UIView?
+    var changed: (CGFloat) -> Void = { _ in }
+    var ended: (CGFloat) -> Void = { _ in }
+}
 
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
-        Coordinator(area: area)
+/// An empty UIKit view behind a swipe row, so the pan can find the row in UIKit coordinates.
+struct SwipeRowAnchor: UIViewRepresentable {
+    let handle: SwipeRowHandle
+
+    func makeUIView(context: Context) -> SwipeRowAnchorView {
+        let view = SwipeRowAnchorView()
+        view.handle = handle
+        return view
     }
 
-    func makeUIGestureRecognizer(context: Context) -> SidewaysPanRecognizer {
-        let pan = SidewaysPanRecognizer()
-        pan.maximumNumberOfTouches = 1
-        pan.delegate = context.coordinator
-        return pan
+    func updateUIView(_ view: SwipeRowAnchorView, context: Context) {
+        view.handle = handle
+    }
+}
+
+final class SwipeRowAnchorView: UIView {
+    var handle: SwipeRowHandle? {
+        didSet {
+            handle?.anchor = self
+            attach()
+        }
     }
 
-    func handleUIGestureRecognizerAction(_ recognizer: SidewaysPanRecognizer, context: Context) {
-        let translation = recognizer.translation(in: recognizer.view)
-        switch recognizer.state {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        backgroundColor = .clear
+    }
+
+    required init?(coder: NSCoder) {
+        return nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        attach()
+    }
+
+    private func attach() {
+        if window != nil, let handle { SwipeRowPan.attach(handle, from: self) }
+    }
+}
+
+/// Swipe actions for the rows of one scrolling list, from a single UIKit pan on the list's scroll view. It only
+/// begins when a touch that starts on a row moves mostly sideways, so vertical swipes stay with the scroll view.
+/// UIKit gives it only touches inside that scroll view, so the dock, the top bar, sheets and hidden screens
+/// never reach a row through it, and it sits outside SwiftUI's gestures, so taps and touch-and-hold menus never
+/// wait on it.
+final class SwipeRowPan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+    private let rows = NSHashTable<SwipeRowHandle>.weakObjects()
+    private weak var active: SwipeRowHandle?
+
+    static func attach(_ row: SwipeRowHandle, from anchor: UIView) {
+        var container = anchor.superview
+        while let view = container, !(view is UIScrollView) { container = view.superview }
+        guard let host = container ?? anchor.window else { return }
+        let pan: SwipeRowPan
+        if let existing = host.gestureRecognizers?.compactMap({ $0 as? SwipeRowPan }).first {
+            pan = existing
+        } else {
+            pan = SwipeRowPan(target: nil, action: nil)
+            pan.addTarget(pan, action: #selector(SwipeRowPan.handlePan(_:)))
+            pan.maximumNumberOfTouches = 1
+            pan.delegate = pan
+            host.addGestureRecognizer(pan)
+        }
+        pan.rows.add(row)
+    }
+
+    /// The innermost row under a point in the pan's view.
+    private func row(at point: CGPoint) -> SwipeRowHandle? {
+        guard let host = view else { return nil }
+        var best: (row: SwipeRowHandle, area: CGFloat)?
+        for row in rows.allObjects {
+            guard let anchor = row.anchor, anchor.window != nil, anchor.window === host.window else { continue }
+            let frame = anchor.convert(anchor.bounds, to: host)
+            guard frame.contains(point) else { continue }
+            let area = frame.width * frame.height
+            if best == nil || area < best!.area { best = (row, area) }
+        }
+        return best?.row
+    }
+
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        row(at: touch.location(in: view)) != nil
+    }
+
+    func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        let translation = self.translation(in: view)
+        let velocity = self.velocity(in: view)
+        let movement = translation == .zero ? velocity : translation
+        guard abs(movement.x) > abs(movement.y) * 1.4 else { return false }
+        let point = location(in: view)
+        active = row(at: CGPoint(x: point.x - translation.x, y: point.y - translation.y))
+        return active != nil
+    }
+
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        let translation = self.translation(in: view)
+        switch state {
         case .began, .changed:
-            changed(translation.x)
+            active?.changed(translation.x)
         case .ended:
-            ended(abs(translation.x) > abs(translation.y) * 1.4 ? translation.x : 0)
+            active?.ended(abs(translation.x) > abs(translation.y) * 1.4 ? translation.x : 0)
+            active = nil
         case .cancelled, .failed:
-            ended(0)
+            active?.ended(0)
+            active = nil
         default:
             break
         }
-    }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        let area: SwipeRowArea
-
-        init(area: SwipeRowArea) {
-            self.area = area
-        }
-
-        /// SwiftUI attaches the pan high in the view hierarchy, so without this every row's pan would see every
-        /// touch on the screen, including the dock's and the title's touch and hold.
-        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            area.frame.contains(touch.location(in: nil))
-        }
-
-        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-            guard let pan = recognizer as? UIPanGestureRecognizer else { return true }
-            let translation = pan.translation(in: pan.view)
-            let velocity = pan.velocity(in: pan.view)
-            let movement = translation == .zero ? velocity : translation
-            return abs(movement.x) > abs(movement.y) * 1.4
-        }
-
-        func gestureRecognizer(_ recognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            true
-        }
-    }
-}
-
-/// A row's frame in window coordinates, shared with its pan's delegate.
-final class SwipeRowArea {
-    var frame: CGRect = .null
-}
-
-/// A pan that gives up as soon as the touch is clearly not a sideways swipe: when it moves mostly vertically,
-/// or when the finger rests in place. A plain pan would wait in its possible state for the whole touch, which
-/// held back touch-and-hold menus until the finger lifted and turned them into taps.
-final class SidewaysPanRecognizer: UIPanGestureRecognizer {
-    /// Longer than a tap's touch but shorter than the wait before a context menu opens.
-    private static let restLimit: TimeInterval = 0.3
-    private var start: CGPoint?
-    private var rest: DispatchWorkItem?
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesBegan(touches, with: event)
-        guard state == .possible, let touch = touches.first else { return }
-        start = touch.location(in: nil)
-        rest?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.state == .possible else { return }
-            self.state = .failed
-        }
-        rest = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.restLimit, execute: work)
-    }
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesMoved(touches, with: event)
-        guard state == .possible, let start, let point = touches.first?.location(in: nil) else { return }
-        let dx = point.x - start.x, dy = point.y - start.y
-        guard dx * dx + dy * dy >= 64 else { return }
-        rest?.cancel()
-        if abs(dx) <= abs(dy) * 1.4 { state = .failed }
-    }
-
-    override func reset() {
-        super.reset()
-        rest?.cancel()
-        rest = nil
-        start = nil
     }
 }
 
