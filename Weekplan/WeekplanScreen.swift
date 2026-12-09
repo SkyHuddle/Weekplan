@@ -185,25 +185,28 @@ struct WeekplanScreen: View {
             }
         }
         .overlay(alignment: .bottom) {
-            VStack(spacing: 6) {
-                if tab == .plan, !showingHistory, !calendar.isDate(openDay, inSameDayAs: today) {
-                    backToTodayPill
-                        .padding(.bottom, 4)
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+            GeometryReader { proxy in
+                VStack(spacing: 6) {
+                    if tab == .plan, !showingHistory, !calendar.isDate(openDay, inSameDayAs: today) {
+                        backToTodayPill
+                            .padding(.bottom, 4)
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                    }
+                    if let feedback {
+                        EntryFeedbackBar(feedback: feedback, undo: undoLastAction, dismiss: { self.feedback = nil })
+                            .clipShape(.rect(cornerRadius: 14))
+                            .frame(maxWidth: 420)
+                            .padding(.horizontal, 20)
+                    }
+                    bottomBar
                 }
-                if let feedback {
-                    EntryFeedbackBar(feedback: feedback, undo: undoLastAction, dismiss: { self.feedback = nil })
-                        .clipShape(.rect(cornerRadius: 14))
-                        .frame(maxWidth: 420)
-                        .padding(.horizontal, 20)
-                }
-                bottomBar
+                // The dock sits a fixed distance above the bottom edge of the screen, so on a phone with a home
+                // indicator it reaches a few points into the bottom safe area.
+                .padding(.bottom, TodayMetrics.dockBottomInset - proxy.safeAreaInsets.bottom)
+                // The height the dock covers above the bottom safe area, which the lists leave room for.
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
-            // The dock's height above the bottom safe area, which is what the lists leave room for.
-            .onGeometryChange(for: CGFloat.self) { $0.size.height - $0.safeAreaInsets.bottom } action: { dockHeight = $0 }
-            // The dock is placed from the bottom edge of the screen, not the safe area.
-            .frame(maxHeight: .infinity, alignment: .bottom)
-            .ignoresSafeArea(.container, edges: .bottom)
         }
         .background(Theme.background.ignoresSafeArea())
         .buttonStyle(.plain)
@@ -2508,7 +2511,6 @@ struct WeekplanScreen: View {
         // The bar and Slate line up with the cards' edges.
         .padding(.horizontal, TodayMetrics.sideInset)
         .padding(.top, 4)
-        .padding(.bottom, TodayMetrics.dockBottomInset)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Weekplan navigation")
