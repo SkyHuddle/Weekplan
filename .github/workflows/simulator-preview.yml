@@ -263,6 +263,22 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Repeat the busy day check (diagnostic)
+        if: ${{ matrix.shard == 'preview' && !inputs.skip_tests }}
+        continue-on-error: true
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set -o pipefail
+          xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
+          xcodebuild -project Weekplan.xcodeproj -scheme Weekplan-CI -configuration Debug \
+            -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
+            -parallel-testing-enabled NO -test-iterations 8 \
+            -only-testing:WeekplanFlowTests/WeekplanFlowTests/testPremiumBusyDayCollapsesHeaderAndKeepsLastRowAboveDock \
+            CODE_SIGN_IDENTITY=- ONLY_ACTIVE_ARCH=YES \
+            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" test-without-building \
+            2>&1 | tee "$RUNNER_TEMP/weekplan-busy-repeat.log" | grep -E "Busy day scroll|Test Case|error:|Iteration" || true
+
       - name: Run iPhone interaction checks
         if: ${{ !inputs.skip_tests }}
         timeout-minutes: 60

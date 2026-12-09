@@ -505,7 +505,7 @@ final class WeekplanFlowTests: XCTestCase {
     @MainActor
     func testPremiumBusyDayCollapsesHeaderAndKeepsLastRowAboveDock() {
         let app = XCUIApplication()
-        app.launchArguments = ["--demo", "--preview-premium-day", "--preview-premium-busy",
+        app.launchArguments = ["--demo", "--preview-premium-day", "--preview-premium-busy", "--probe-scroll",
                                "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
 
@@ -516,7 +516,11 @@ final class WeekplanFlowTests: XCTestCase {
         let dock = app.buttons["dock.plan"]
         let finalRow = app.buttons["Mark Choose a book for next week done"]
         let compact = app.descendants(matching: .any)["plan.collapsedHeader"].firstMatch
+        // The scroll view's offset, content height, height and insets, from the app's debug probe.
+        let scroll = app.descendants(matching: .any)["plan.scrollGeometry"].firstMatch
+        func scrollState() -> String { scroll.exists ? (scroll.value as? String ?? "?") : "no probe" }
         XCTAssertTrue(app.buttons["Mark \(longTitle) done"].exists)
+        print("Busy day scroll at rest: \(scrollState())")
         // Swipe until the row clears the dock or the list has stopped moving at its end.
         var lastMinY: CGFloat?
         for _ in 0..<8 {
@@ -525,9 +529,11 @@ final class WeekplanFlowTests: XCTestCase {
             if let minY, let lastMinY, abs(minY - lastMinY) < 1 { break }
             lastMinY = minY
             app.swipeUp()
+            print("Busy day scroll after a swipe: \(scrollState()); last row at \(finalRow.frame.minY)")
         }
         if !(finalRow.isHittable && finalRow.frame.maxY <= dock.frame.minY) {
             let description = app.debugDescription
+            print("Busy day scroll at the end of the list: \(scrollState())")
             print("Busy day hierarchy at the end of the list:\n\(description)")
             let hierarchy = XCTAttachment(string: description)
             hierarchy.name = "Busy day hierarchy at the end of the list"

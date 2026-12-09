@@ -314,6 +314,42 @@ struct TodayDockScrim: View {
     }
 }
 
+#if DEBUG
+/// Test only: with `--probe-scroll`, the Today scroll view's geometry is readable as an accessibility value,
+/// so a UI test can tell a list that ends early from a swipe that did not scroll.
+struct TodayScrollProbe: ViewModifier {
+    @State private var geometry = ""
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            if ProcessInfo.processInfo.arguments.contains("--probe-scroll") {
+                content
+                    .onScrollGeometryChange(for: String.self) { scroll in
+                        String(format: "offset %.1f, content %.1f, container %.1f, insets %.1f/%.1f",
+                               scroll.contentOffset.y, scroll.contentSize.height, scroll.containerSize.height,
+                               scroll.contentInsets.top, scroll.contentInsets.bottom)
+                    } action: { _, value in
+                        geometry = value
+                    }
+                    .overlay(alignment: .topLeading) {
+                        Color.clear
+                            .frame(width: 1, height: 1)
+                            .accessibilityElement()
+                            .accessibilityLabel("Scroll geometry")
+                            .accessibilityValue(geometry)
+                            .accessibilityIdentifier("plan.scrollGeometry")
+                    }
+            } else {
+                content
+            }
+        } else {
+            content
+        }
+    }
+}
+#endif
+
 struct TodayWeekDay: Identifiable {
     let date: Date
     let planned: Int
