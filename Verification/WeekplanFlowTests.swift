@@ -551,6 +551,117 @@ final class WeekplanFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testTaskRowSwipesCompleteOrDeleteOnlyPastTheThreshold() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let complete = app.buttons["Mark Pick up groceries done"]
+        let task = app.buttons["Pick up groceries"]
+        let progress = app.descendants(matching: .any)["plan.openDay.progress"].firstMatch
+        let undo = app.buttons["Undo"]
+        let editor = app.navigationBars["Edit task"]
+        XCTAssertTrue(complete.waitForExistence(timeout: 25))
+        XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
+        reveal(task, in: app)
+        waitUntilHittable(task)
+        let restingX = task.frame.minX
+
+        // A sideways swipe shorter than the row's 72 point threshold, in either direction, springs back and
+        // leaves the task as it was.
+        for distance: CGFloat in [40, -40] {
+            swipeRow(task, by: distance, in: app)
+            XCTAssertTrue(settles(task, atX: restingX), "The row should spring back after a \(distance) point swipe.")
+            XCTAssertFalse(editor.waitForExistence(timeout: 1), "A swipe should not open the task.")
+            XCTAssertTrue(complete.exists)
+            XCTAssertFalse(undo.exists)
+            XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
+        }
+
+        // Swiping right past the threshold marks the task done.
+        swipeRow(task, by: 180, in: app)
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.value as? String, "1 of 3 tasks completed")
+        XCTAssertFalse(complete.exists)
+        XCTAssertFalse(editor.exists)
+        undo.tap()
+        XCTAssertTrue(complete.waitForExistence(timeout: 5))
+        XCTAssertTrue(disappears(undo))
+        XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
+
+        // Swiping left past the threshold deletes it.
+        reveal(task, in: app)
+        waitUntilHittable(task)
+        XCTAssertTrue(settles(task, atX: restingX))
+        swipeRow(task, by: -180, in: app)
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertTrue(disappears(task))
+        XCTAssertFalse(complete.exists)
+        XCTAssertFalse(editor.exists)
+        XCTAssertEqual(progress.value as? String, "0 of 2 tasks completed")
+        undo.tap()
+        XCTAssertTrue(task.waitForExistence(timeout: 5))
+        XCTAssertTrue(complete.exists)
+        XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
+    }
+
+    @MainActor
+    func testVerticalSwipeFromATaskRowScrollsTheBusyDay() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--preview-premium-day", "--preview-premium-busy",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let complete = app.buttons["Mark Review design brief done"]
+        let task = app.buttons["Review design brief"]
+        let progress = app.descendants(matching: .any)["plan.openDay.progress"].firstMatch
+        XCTAssertTrue(complete.waitForExistence(timeout: 25))
+        XCTAssertEqual(progress.value as? String, "3 of 14 tasks completed")
+        waitUntilHittable(task)
+        let before = task.frame
+
+        // A quick upward swipe that starts on the row, not just somewhere on the list, moves the list. The finger
+        // rests before lifting so the list stops where it was dragged and the row stays on screen.
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: before.midX, dy: before.midY))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -200)),
+                    withVelocity: .fast, thenHoldForDuration: 0.3)
+        XCTAssertLessThanOrEqual(task.frame.minY, before.minY - 80, "The list should scroll under the finger.")
+        XCTAssertEqual(task.frame.minX, before.minX, accuracy: 1)
+        XCTAssertTrue(complete.exists)
+        XCTAssertFalse(app.buttons["Undo"].exists)
+        XCTAssertFalse(app.navigationBars["Edit task"].exists)
+        XCTAssertEqual(progress.value as? String, "3 of 14 tasks completed")
+    }
+
+    /// Drags sideways along a task row, starting on its title near the side the finger moves away from.
+    @MainActor
+    private func swipeRow(_ title: XCUIElement, by distance: CGFloat, in app: XCUIApplication) {
+        let frame = title.frame
+        let startX = distance > 0 ? frame.minX + 24 : frame.maxX - 24
+        let endX = min(max(startX + distance, 8), app.frame.maxX - 8)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: startX, dy: frame.midY))
+        start.press(forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: endX, dy: frame.midY)))
+    }
+
+    /// Waits for a row's title to come back to where it rests after a swipe.
+    @MainActor
+    private func settles(_ element: XCUIElement, atX x: CGFloat, timeout: TimeInterval = 3) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if element.exists && abs(element.frame.minX - x) < 1 { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        } while Date() < deadline
+        return false
+    }
+
+    @MainActor
+    private func disappears(_ element: XCUIElement, timeout: TimeInterval = 5) -> Bool {
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
+        return XCTWaiter().wait(for: [gone], timeout: timeout) == .completed
+    }
+
+    @MainActor
     func testLargeRoutineCollectionLeavesTheThreeScheduledTasksVisible() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "--preview-routines"]
