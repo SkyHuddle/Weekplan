@@ -214,6 +214,19 @@ jobs:
           exec > >(tee "$RUNNER_TEMP/weekplan-tests.log") 2>&1
           xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
           xcrun simctl terminate "$WEEKPLAN_SIMULATOR" app.weekplan.ios || true
+          # When XCUITest reports that the app stopped idling, sample the app's stacks so a hang shows where it waits.
+          samples="$RUNNER_TEMP/hang-samples"
+          mkdir -p "$samples"
+          (
+            tail -n 0 -F "$RUNNER_TEMP/weekplan-tests.log" 2>/dev/null |
+              grep --line-buffered -E "idle notification not received|Timed out while evaluating" |
+              while read -r _; do
+                (( $(ls "$samples" | wc -l) < 6 )) || continue
+                pid=$(pgrep -n -x Weekplan || true)
+                [[ -n "$pid" ]] && /usr/bin/sample "$pid" 3 -file "$samples/sample-$(date +%s)-$pid.txt" > /dev/null 2>&1 || true
+              done
+          ) > /dev/null 2>&1 &
+          trap 'pkill -f "tail -n 0 -F $RUNNER_TEMP/weekplan-tests.log" || true' EXIT
           result="$RUNNER_TEMP/weekplan-tests.xcresult"
           test_options=(-parallel-testing-enabled NO -test-timeouts-enabled YES
             -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 480
@@ -263,6 +276,18 @@ jobs:
           if [[ -d "$result" ]]; then
             xcrun xcresulttool get test-results summary --path "$result" || true
             xcrun xcresulttool export attachments --path "$result" --output-path interaction-screenshots || true
+          fi
+          # Stacks sampled while the app was not idling, with the main thread's call graph in the log.
+          shopt -s nullglob
+          hang_samples=("$RUNNER_TEMP"/hang-samples/*.txt)
+          if (( ${#hang_samples[@]} )); then
+            mkdir -p interaction-screenshots/hang-samples
+            cp "${hang_samples[@]}" interaction-screenshots/hang-samples/
+            for sample in "${hang_samples[@]}"; do
+              echo "::group::$(basename "$sample")"
+              sed -n '/^Call graph:/,/^Total number in stack/p' "$sample" | head -150
+              echo "::endgroup::"
+            done
           fi
           # Simulator app crashes are written on the host; keep any from this job with the screenshots.
           shopt -s nullglob
