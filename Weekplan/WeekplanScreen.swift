@@ -2,6 +2,7 @@ import Combine
 import SwiftData
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 struct WeekplanScreen: View {
     private enum Tab: String {
@@ -3571,14 +3572,14 @@ struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
         Coordinator()
     }
 
-    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-        let pan = UIPanGestureRecognizer()
+    func makeUIGestureRecognizer(context: Context) -> SidewaysPanRecognizer {
+        let pan = SidewaysPanRecognizer()
         pan.maximumNumberOfTouches = 1
         pan.delegate = context.coordinator
         return pan
     }
 
-    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+    func handleUIGestureRecognizerAction(_ recognizer: SidewaysPanRecognizer, context: Context) {
         let translation = recognizer.translation(in: recognizer.view)
         switch recognizer.state {
         case .began, .changed:
@@ -3605,6 +3606,45 @@ struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             true
         }
+    }
+}
+
+/// A pan that gives up as soon as the touch is clearly not a sideways swipe: when it moves mostly vertically,
+/// or when the finger rests in place. A plain pan would wait in its possible state for the whole touch, which
+/// held back touch-and-hold menus until the finger lifted and turned them into taps.
+final class SidewaysPanRecognizer: UIPanGestureRecognizer {
+    /// Longer than a tap's touch but shorter than the wait before a context menu opens.
+    private static let restLimit: TimeInterval = 0.3
+    private var start: CGPoint?
+    private var rest: DispatchWorkItem?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard state == .possible, let touch = touches.first else { return }
+        start = touch.location(in: nil)
+        rest?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.state == .possible else { return }
+            self.state = .failed
+        }
+        rest = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.restLimit, execute: work)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard state == .possible, let start, let point = touches.first?.location(in: nil) else { return }
+        let dx = point.x - start.x, dy = point.y - start.y
+        guard dx * dx + dy * dy >= 64 else { return }
+        rest?.cancel()
+        if abs(dx) <= abs(dy) * 1.4 { state = .failed }
+    }
+
+    override func reset() {
+        super.reset()
+        rest?.cancel()
+        rest = nil
+        start = nil
     }
 }
 
