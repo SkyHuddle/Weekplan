@@ -199,7 +199,11 @@ struct WeekplanScreen: View {
                 }
                 bottomBar
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
+            // The dock's height above the bottom safe area, which is what the lists leave room for.
+            .onGeometryChange(for: CGFloat.self) { $0.size.height - $0.safeAreaInsets.bottom } action: { dockHeight = $0 }
+            // The dock is placed from the bottom edge of the screen, not the safe area.
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .ignoresSafeArea(.container, edges: .bottom)
         }
         .background(Theme.background.ignoresSafeArea())
         .buttonStyle(.plain)
@@ -846,6 +850,10 @@ struct WeekplanScreen: View {
                         proxy.scrollTo("daypart.\(parts[0])", anchor: UnitPoint(x: 0.5, y: anchor))
                     }
                 }
+                // The scrim runs to the bottom edge of the screen, through the home indicator's safe area.
+                TodayDockScrim(height: 162 + geometry.safeAreaInsets.bottom)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .ignoresSafeArea()
                 TodayCompactBand(height: safeTop + pinnedBandBottom)
                     .opacity(bandProgress)
                     .frame(maxHeight: .infinity, alignment: .top)
@@ -853,9 +861,6 @@ struct WeekplanScreen: View {
                 todayTopBar(compact: isDayHeaderScrolledAway)
                     .padding(.top, -TodayMetrics.topBarLift)
                     .accessibilitySortPriority(1)
-            }
-            .overlay(alignment: .bottom) {
-                TodayDockScrim().ignoresSafeArea(edges: .bottom)
             }
         }
         .task(id: RoutineDay(today, calendar: calendar).rawValue) {
@@ -1171,7 +1176,8 @@ struct WeekplanScreen: View {
         let next = nextStart(in: planned, on: date, now: now)
         let lastMinutes = (parts.flatMap(\.tasks).filter { EntryLifecycle($0).isActive }.compactMap(\.minutes)
             + parts.flatMap(\.routines).compactMap(\.slot.minutes)).max()
-        let dayEnd = date >= calendar.startOfDay(for: today) ? lastMinutes : nil
+        // The dashed row speaks for the whole day, so it stays hidden while a filter leaves tasks out.
+        let dayEnd = activeTag == nil && date >= calendar.startOfDay(for: today) ? lastMinutes : nil
         VStack(alignment: .leading, spacing: TodayMetrics.cardSpacing) {
             if !waitingReviews.isEmpty {
                 TodayCard { waitingReviewButton }
@@ -2167,7 +2173,8 @@ struct WeekplanScreen: View {
         let key = entry.key
         finishingRows[key] = stamp
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(300))
+            // The motion spec's 0.6 s hold, the same as a ticked routine step.
+            try? await Task.sleep(for: TodayMotion.routineTickHold)
             guard finishingRows[key] == stamp else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
                 _ = finishingRows.removeValue(forKey: key)
@@ -2472,14 +2479,15 @@ struct WeekplanScreen: View {
     }
 
     private var bottomBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: TodayMetrics.cardSpacing) {
             HStack(spacing: 0) {
                 tabButton(.plan, icon: "TabPlan", selectedIcon: "TabPlanFill")
                 tabButton(.ideas, icon: "TabIdeas", selectedIcon: "TabIdeasFill")
                 tabButton(.inbox, icon: "TabInbox", selectedIcon: "TabInboxFill")
             }
             .padding(4)
-            .weekplanGlass(in: Capsule(), interactive: false)
+            .frame(height: TodayMetrics.dockBarHeight)
+            .weekplanGlass(in: Capsule(), interactive: false, fallback: Theme.todaySolidControl)
             .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: tab)
 
             Button { openDockCapture(voice: true) } label: {
@@ -2497,9 +2505,10 @@ struct WeekplanScreen: View {
             .accessibilityIdentifier("dock.capture")
         }
         .frame(maxWidth: 400)
-        .padding(.horizontal, 14)
+        // The bar and Slate line up with the cards' edges.
+        .padding(.horizontal, TodayMetrics.sideInset)
         .padding(.top, 4)
-        .padding(.bottom, 5)
+        .padding(.bottom, TodayMetrics.dockBottomInset)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Weekplan navigation")
@@ -2603,7 +2612,7 @@ struct WeekplanScreen: View {
             }
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .foregroundStyle(isSelected ? .white : Theme.muted)
-            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
             .padding(.vertical, 2)
             .background {
                 if isSelected {
