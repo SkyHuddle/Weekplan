@@ -1,8 +1,5 @@
 import CoreText
 import SwiftUI
-#if DEBUG
-import UIKit
-#endif
 
 // Building blocks for the Plan tab's Today screen. Sizes come from the approved mock (version 9),
 // drawn at 0.8 scale of a 402 x 874 pt iPhone, so the mock's pixels are divided by 0.8 here.
@@ -326,89 +323,6 @@ struct TodayDockScrim: View {
             .accessibilityHidden(true)
     }
 }
-
-#if DEBUG
-/// Test only: the UIKit scroll view behind Today, and every content size and inset it has had, so a UI test can
-/// compare the range UIKit scrolls with the content SwiftUI lays out.
-final class TodayScrollRecorder: ObservableObject {
-    @Published var uikit = "UIKit not attached"
-    private weak var scrollView: UIScrollView?
-    private var observations: [NSKeyValueObservation] = []
-    private var history: [String] = []
-    private let start = Date()
-
-    func update() {
-        if scrollView == nil {
-            let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-            if let found = windows.lazy.compactMap({ Self.verticalScrollView(in: $0) }).first {
-                scrollView = found
-                observations = [
-                    found.observe(\.contentSize) { [weak self] _, _ in DispatchQueue.main.async { self?.update() } },
-                    found.observe(\.contentInset) { [weak self] _, _ in DispatchQueue.main.async { self?.update() } },
-                    found.observe(\.bounds) { [weak self] _, _ in DispatchQueue.main.async { self?.update() } }
-                ]
-            }
-        }
-        guard let scroll = scrollView else { return }
-        let entry = String(format: "size %.1f inset %.1f/%.1f adjusted %.1f/%.1f height %.1f",
-                           scroll.contentSize.height, scroll.contentInset.top, scroll.contentInset.bottom,
-                           scroll.adjustedContentInset.top, scroll.adjustedContentInset.bottom, scroll.bounds.height)
-        if history.last?.hasSuffix(entry) != true {
-            history.append(String(format: "%.1fs ", Date().timeIntervalSince(start)) + entry)
-            if history.count > 30 { history.removeFirst() }
-        }
-        let maximum = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
-        uikit = String(format: "UIKit offset %.1f of %.1f; ", scroll.contentOffset.y, maximum)
-            + history.joined(separator: " | ")
-    }
-
-    private static func verticalScrollView(in view: UIView) -> UIScrollView? {
-        if let scroll = view as? UIScrollView, scroll.bounds.height > 500, scroll.contentSize.height > scroll.bounds.height {
-            return scroll
-        }
-        for subview in view.subviews {
-            if let found = verticalScrollView(in: subview) { return found }
-        }
-        return nil
-    }
-}
-
-/// Test only: with `--probe-scroll`, the Today scroll view's geometry is readable as an accessibility value,
-/// so a UI test can tell a list that ends early from a swipe that did not scroll.
-struct TodayScrollProbe: ViewModifier {
-    @State private var geometry = ""
-    @StateObject private var recorder = TodayScrollRecorder()
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(iOS 18, *) {
-            if ProcessInfo.processInfo.arguments.contains("--probe-scroll") {
-                content
-                    .onScrollGeometryChange(for: String.self) { scroll in
-                        String(format: "offset %.1f, content %.1f, container %.1f, insets %.1f/%.1f",
-                               scroll.contentOffset.y, scroll.contentSize.height, scroll.containerSize.height,
-                               scroll.contentInsets.top, scroll.contentInsets.bottom)
-                    } action: { _, value in
-                        geometry = value
-                        recorder.update()
-                    }
-                    .overlay(alignment: .topLeading) {
-                        Color.clear
-                            .frame(width: 1, height: 1)
-                            .accessibilityElement()
-                            .accessibilityLabel("Scroll geometry")
-                            .accessibilityValue("SwiftUI \(geometry); \(recorder.uikit)")
-                            .accessibilityIdentifier("plan.scrollGeometry")
-                    }
-            } else {
-                content
-            }
-        } else {
-            content
-        }
-    }
-}
-#endif
 
 struct TodayWeekDay: Identifiable {
     let date: Date

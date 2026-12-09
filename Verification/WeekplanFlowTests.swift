@@ -511,7 +511,7 @@ final class WeekplanFlowTests: XCTestCase {
     @MainActor
     func testPremiumBusyDayCollapsesHeaderAndKeepsLastRowAboveDock() {
         let app = XCUIApplication()
-        app.launchArguments = ["--demo", "--preview-premium-day", "--preview-premium-busy", "--probe-scroll",
+        app.launchArguments = ["--demo", "--preview-premium-day", "--preview-premium-busy",
                                "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
 
@@ -522,43 +522,23 @@ final class WeekplanFlowTests: XCTestCase {
         let dock = app.buttons["dock.plan"]
         let finalRow = app.buttons["Mark Choose a book for next week done"]
         let compact = app.descendants(matching: .any)["plan.collapsedHeader"].firstMatch
-        // The scroll view's offset, content height, height and insets, from the app's debug probe.
-        let scroll = app.descendants(matching: .any)["plan.scrollGeometry"].firstMatch
-        func scrollState() -> String { scroll.exists ? (scroll.value as? String ?? "?") : "no probe" }
         XCTAssertTrue(app.buttons["Mark \(longTitle) done"].exists)
-        print("Busy day scroll at rest: \(scrollState())")
-        // Swipe until the row clears the dock or the list has stopped moving at its end.
-        var lastMinY: CGFloat?
-        for _ in 0..<8 {
+        // Swipes start over task rows once the list has moved, so this also checks that a row's swipe actions
+        // leave vertical swipes to the list.
+        for _ in 0..<5 {
             if finalRow.isHittable && finalRow.frame.maxY <= dock.frame.minY { break }
-            let minY = finalRow.exists ? finalRow.frame.minY : nil
-            if let minY, let lastMinY, abs(minY - lastMinY) < 1 { break }
-            lastMinY = minY
             app.swipeUp()
-            print("Busy day scroll after a swipe: \(scrollState()); last row at \(finalRow.frame.minY)")
         }
-        print("Busy day scroll when the loop ended: \(scrollState())")
-        let endHittable = finalRow.isHittable
-        let endMaxY = finalRow.frame.maxY
-        let dockTop = dock.frame.minY
-        if !(endHittable && endMaxY <= dockTop) {
-            let description = app.debugDescription
-            print("Busy day scroll at the end of the list: \(scrollState())")
-            print("Busy day hierarchy at the end of the list:\n\(description)")
-            let hierarchy = XCTAttachment(string: description)
+        XCTAssertTrue(compact.waitForExistence(timeout: 5))
+        let cleared = finalRow.isHittable && finalRow.frame.maxY <= dock.frame.minY
+        if !cleared {
+            let hierarchy = XCTAttachment(string: app.debugDescription)
             hierarchy.name = "Busy day hierarchy at the end of the list"
             hierarchy.lifetime = .keepAlways
             add(hierarchy)
-            // Diagnostic: a drag back down shows whether the list is clamped at a short end or not scrolling at all.
-            let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 80)))
-            print("Busy day scroll after a drag down: \(scrollState())")
-            app.swipeUp()
-            print("Busy day scroll after one more swipe: \(scrollState())")
         }
-        XCTAssertTrue(compact.waitForExistence(timeout: 5))
-        XCTAssertTrue(endHittable)
-        XCTAssertLessThanOrEqual(endMaxY, dockTop)
+        XCTAssertTrue(finalRow.isHittable)
+        XCTAssertLessThanOrEqual(finalRow.frame.maxY, dock.frame.minY)
         XCTAssertGreaterThanOrEqual(finalRow.frame.height, 44)
         attachPlan(app, named: "Premium Today 05 - Scrolled busy day")
     }

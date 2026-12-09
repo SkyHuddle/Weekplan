@@ -1,6 +1,7 @@
 import Combine
 import SwiftData
 import SwiftUI
+import UIKit
 
 struct WeekplanScreen: View {
     private enum Tab: String {
@@ -837,9 +838,6 @@ struct WeekplanScreen: View {
                     }
                     .coordinateSpace(name: "planViewport")
                     .scrollIndicators(.hidden)
-                    #if DEBUG
-                    .modifier(TodayScrollProbe())
-                    #endif
                     .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
                     .onChange(of: earlierTimeProposal?.entryKey) { _, key in
                         if let key { proxy.scrollTo(EarlierFocus.proposal(key)) }
@@ -3492,10 +3490,42 @@ struct SwipeRow<Content: View>: View {
     var trailingForeground: Color = .white
     var rowBackground = Theme.background
     @ViewBuilder var content: Content
-    @GestureState private var offset: CGFloat = 0
+    @GestureState private var dragOffset: CGFloat = 0
+    @State private var panOffset: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var offset: CGFloat { dragOffset != 0 ? dragOffset : panOffset }
+
     var body: some View {
+        if #available(iOS 18, *) {
+            // A UIKit pan that only begins when the finger moves sideways, so a vertical swipe that starts on a
+            // row always goes to the enclosing scroll view. A SwiftUI drag here could take the touch from the
+            // scroll view on iOS 18 and later, which left the list stuck after a quick swipe.
+            row.gesture(HorizontalPanGesture { translation in
+                var transaction = Transaction()
+                transaction.animation = reduceMotion ? nil : .interactiveSpring()
+                withTransaction(transaction) { panOffset = clamped(translation) }
+            } ended: { translation in
+                finish(translation)
+                withAnimation(reduceMotion ? nil : .interactiveSpring()) { panOffset = 0 }
+            })
+        } else {
+            row.simultaneousGesture(
+                DragGesture(minimumDistance: 8)
+                    .updating($dragOffset) { value, state, transaction in
+                        guard let distance = horizontal(value.translation) else { return }
+                        transaction.animation = reduceMotion ? nil : .interactiveSpring()
+                        state = clamped(distance)
+                    }
+                    .onEnded { value in
+                        guard let distance = horizontal(value.translation) else { return }
+                        finish(distance)
+                    }
+            )
+        }
+    }
+
+    private var row: some View {
         ZStack(alignment: offset >= 0 ? .leading : .trailing) {
             if offset != 0 {
                 Text(offset > 0 ? leading ?? "" : trailing)
@@ -3512,23 +3542,69 @@ struct SwipeRow<Content: View>: View {
                 .offset(x: offset)
         }
         .clipped()
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 8)
-                .updating($offset) { value, state, transaction in
-                    guard let distance = horizontal(value.translation) else { return }
-                    transaction.animation = reduceMotion ? nil : .interactiveSpring()
-                    state = max(-136, min(toggle == nil ? 0 : 136, distance))
-                }
-                .onEnded { value in
-                    guard let distance = horizontal(value.translation) else { return }
-                    if distance > 72 { toggle?() }
-                    if distance < -72 { delete() }
-                }
-        )
+    }
+
+    private func clamped(_ distance: CGFloat) -> CGFloat {
+        max(-136, min(toggle == nil ? 0 : 136, distance))
+    }
+
+    private func finish(_ distance: CGFloat) {
+        if distance > 72 { toggle?() }
+        if distance < -72 { delete() }
     }
 
     private func horizontal(_ translation: CGSize) -> CGFloat? {
         abs(translation.width) > abs(translation.height) * 1.4 ? translation.width : nil
+    }
+}
+
+/// A sideways pan for swipe actions on rows inside a vertical scroll view. It declines to begin unless the
+/// movement is mostly horizontal, and it never blocks the scroll view's own pan.
+@available(iOS 18, *)
+struct HorizontalPanGesture: UIGestureRecognizerRepresentable {
+    /// The horizontal translation while the pan moves.
+    let changed: (CGFloat) -> Void
+    /// The final horizontal translation, or zero when the pan is cancelled.
+    let ended: (CGFloat) -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let translation = recognizer.translation(in: recognizer.view)
+        switch recognizer.state {
+        case .began, .changed:
+            changed(translation.x)
+        case .ended:
+            ended(abs(translation.x) > abs(translation.y) * 1.4 ? translation.x : 0)
+        case .cancelled, .failed:
+            ended(0)
+        default:
+            break
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return true }
+            let translation = pan.translation(in: pan.view)
+            let velocity = pan.velocity(in: pan.view)
+            let movement = translation == .zero ? velocity : translation
+            return abs(movement.x) > abs(movement.y) * 1.4
+        }
+
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
     }
 }
 
