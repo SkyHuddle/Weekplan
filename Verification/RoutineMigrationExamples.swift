@@ -3,6 +3,7 @@
 func verifyRoutineMigration(at url: URL, addRoutine: Bool) throws {
     let model = try ModelContainer(for: Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self,
                                    RoutineDefinition.self, RoutineRevision.self, RoutineOccurrenceRecord.self, PlanningPreference.self,
+                                   TypeMemory.self,
                                    configurations: ModelConfiguration(url: url))
     let context = model.mainContext
     var calendar = Calendar(identifier: .gregorian)

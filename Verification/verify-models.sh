@@ -10,6 +10,9 @@ audit_source() {
   git show "$baseline:$1"
 }
 
+# The last build before a routine step could belong to one time, for the step-times migration check.
+step_times_baseline="cbbae6a"
+
 entry_model() {
   sed -n '/^@Model/,/^@main/{ /^@main/!p; }'
 }
@@ -31,6 +34,22 @@ models() {
   entry_lifecycle < Weekplan/HistoryScreen.swift
   sed '/^struct PlanningPreferencesScreen: View {/,$d' Weekplan/PlanningPreferences.swift
   cat Weekplan/RoutineAvailability.swift
+  cat Weekplan/TypeMemory.swift Weekplan/RoutineNotifications.swift
+}
+
+# The same models as models(), as they were at commit $1.
+models_at() {
+  echo 'import SwiftData'
+  git show "$1:Weekplan/RoutinePlanning.swift"
+  git show "$1:Weekplan/Planning.swift"
+  git show "$1:Weekplan/RoutineCapture.swift"
+  git show "$1:Weekplan/WeekplanApp.swift" | entry_model
+  for file in TagStore ReviewSession Recurrence RoutineStore; do
+    git show "$1:Weekplan/$file.swift"
+  done
+  git show "$1:Weekplan/HistoryScreen.swift" | entry_lifecycle
+  git show "$1:Weekplan/PlanningPreferences.swift" | sed '/^struct PlanningPreferencesScreen: View {/,$d'
+  git show "$1:Weekplan/RoutineAvailability.swift"
 }
 
 planning > "$checks/tags.swift"
@@ -41,7 +60,18 @@ planning > "$checks/routine-capture.swift"
 cat Verification/RoutineCaptureExamples.swift >> "$checks/routine-capture.swift"
 swift "$checks/routine-capture.swift"
 
-for check in TagStoreExamples ReviewSessionExamples RoutineExamples RoutinePlanningPreferencesExamples; do
+planning > "$checks/routine-types.swift"
+cat Verification/RoutineTypeExamples.swift >> "$checks/routine-types.swift"
+swift "$checks/routine-types.swift"
+
+{
+  planning
+  cat Weekplan/RoutineNotifications.swift
+  cat Verification/RoutineNotificationExamples.swift
+} > "$checks/routine-notifications.swift"
+swift "$checks/routine-notifications.swift"
+
+for check in TagStoreExamples ReviewSessionExamples RoutineExamples RoutinePlanningPreferencesExamples RoutineStepTimesExamples; do
   models > "$checks/$check.swift"
   cat "Verification/$check.swift" >> "$checks/$check.swift"
   swift "$checks/$check.swift"
@@ -63,3 +93,12 @@ cat Verification/RoutineMigrationExamples.swift >> "$checks/migration.swift"
 swift "$checks/baseline.swift" "$checks/upgrade.store"
 swift "$checks/migration.swift" "$checks/upgrade.store" --add-routine
 swift "$checks/migration.swift" "$checks/upgrade.store"
+
+{
+  models_at "$step_times_baseline"
+  cat Verification/RoutineStepTimesMigrationFixture.swift
+} > "$checks/step-times-baseline.swift"
+models > "$checks/step-times-migration.swift"
+cat Verification/RoutineStepTimesMigrationExamples.swift >> "$checks/step-times-migration.swift"
+swift "$checks/step-times-baseline.swift" "$checks/step-times.store"
+swift "$checks/step-times-migration.swift" "$checks/step-times.store"
