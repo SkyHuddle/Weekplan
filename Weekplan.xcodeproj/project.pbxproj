@@ -31,6 +31,7 @@
 		100000000000000000000025 /* Archivo-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000026; };
 		100000000000000000000026 /* PebbleCharacter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000027; };
 		100000000000000000000027 /* TypeMemory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000028; };
+		100000000000000000000028 /* RoutineNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000029; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -72,6 +73,7 @@
 		200000000000000000000026 = {isa = PBXFileReference; lastKnownFileType = text; path = "Fonts/Archivo-OFL.txt"; sourceTree = "<group>"; };
 		200000000000000000000027 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PebbleCharacter.swift; sourceTree = "<group>"; };
 		200000000000000000000028 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypeMemory.swift; sourceTree = "<group>"; };
+		200000000000000000000029 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutineNotifications.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -102,6 +104,7 @@
 				200000000000000000000026,
 				200000000000000000000027,
 				200000000000000000000028,
+				200000000000000000000029,
 				200000000000000000000010,
 			);
 			path = Weekplan;
@@ -183,6 +186,7 @@
 				100000000000000000000023,
 				100000000000000000000026,
 				100000000000000000000027,
+				100000000000000000000028,
 				100000000000000000000010,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
