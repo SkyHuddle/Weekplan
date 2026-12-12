@@ -111,7 +111,7 @@ struct WeekplanApp: App {
         }
         .modelContainer(for: [Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self,
                               RoutineDefinition.self, RoutineRevision.self, RoutineOccurrenceRecord.self,
-                              PlanningPreference.self], inMemory: demo)
+                              PlanningPreference.self, TypeMemory.self], inMemory: demo)
     }
 }
 

@@ -40,11 +40,17 @@ struct CaptureDraft: Identifiable, Codable, Equatable {
     var routine: RoutineSpec?
     var routineIssues: [RoutineCaptureIssue]
     var requiresTaskRepeatChoice: Bool
+    /// What sort of routine or list this is, when Slate recognised one or the person chose one.
+    var itemType: ItemType?
+    var itemTypeSource: TypeSource?
+    /// nil means the routine notifies only at its clock times.
+    var routineNotify: RoutineNotifyChoice?
 
     init(id: UUID = UUID(), kind: EntryKind, title: String, day: Date? = nil, minutes: Int? = nil,
          ambiguousTime: Bool = false, category: Category = .projects, tagNames: [String] = [],
          deadline: Date? = nil, routine: RoutineSpec? = nil, routineIssues: [RoutineCaptureIssue] = [],
-         requiresTaskRepeatChoice: Bool = false) {
+         requiresTaskRepeatChoice: Bool = false, itemType: ItemType? = nil, itemTypeSource: TypeSource? = nil,
+         routineNotify: RoutineNotifyChoice? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -57,6 +63,9 @@ struct CaptureDraft: Identifiable, Codable, Equatable {
         self.routine = routine
         self.routineIssues = routineIssues
         self.requiresTaskRepeatChoice = requiresTaskRepeatChoice
+        self.itemType = itemType
+        self.itemTypeSource = itemTypeSource
+        self.routineNotify = routineNotify
     }
 
     init(from decoder: Decoder) throws {
@@ -73,6 +82,9 @@ struct CaptureDraft: Identifiable, Codable, Equatable {
         routine = try fields.decodeIfPresent(RoutineSpec.self, forKey: .routine)
         routineIssues = try fields.decodeIfPresent([RoutineCaptureIssue].self, forKey: .routineIssues) ?? []
         requiresTaskRepeatChoice = try fields.decodeIfPresent(Bool.self, forKey: .requiresTaskRepeatChoice) ?? false
+        itemType = try fields.decodeIfPresent(ItemType.self, forKey: .itemType)
+        itemTypeSource = try fields.decodeIfPresent(TypeSource.self, forKey: .itemTypeSource)
+        routineNotify = try fields.decodeIfPresent(RoutineNotifyChoice.self, forKey: .routineNotify)
     }
 
     var canApprove: Bool {
@@ -103,6 +115,8 @@ struct CaptureParser {
     let category: Category
     var defaultTags: [String] = []
     var knownTags: [String] = []
+    /// Types the person set before, so the same name gets the same type again.
+    var typeMemory: ItemTypeMemory = ItemTypeMemory()
 
     private let weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
@@ -330,7 +344,9 @@ struct CaptureParser {
                 guard !RoutineCapture.isExistingItemRequest(part) else { return nil }
                 if let routine = capturedRoutine(in: part) {
                     return CaptureDraft(kind: .plan, title: routine.title, category: category,
-                                        tagNames: clause.tags, routine: routine.spec, routineIssues: routine.issues)
+                                        tagNames: clause.tags, routine: routine.spec, routineIssues: routine.issues,
+                                        itemType: routine.type, itemTypeSource: routine.type == nil ? nil : .recognised,
+                                        routineNotify: routine.notify)
                 }
                 if RoutineCapture.requiresTaskRepeatChoice(part) {
                     let phrase = part.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,!?;")))
@@ -371,7 +387,7 @@ struct CaptureParser {
     }
 
     private func capturedRoutine(in text: String) -> RoutineCapture? {
-        RoutineCapture.parse(text, today: today, calendar: calendar, resolveDay: permittedDay)
+        RoutineCapture.parse(text, today: today, calendar: calendar, resolveDay: permittedDay, memory: typeMemory)
     }
 
     func containsExistingRoutineRequest(_ text: String) -> Bool {
@@ -480,6 +496,7 @@ struct CaptureParser {
                 draft.kind = kind
                 draft.routine = nil
                 draft.routineIssues = []
+                draft.routineNotify = nil
                 if kind == .idea {
                     draft.day = nil
                     draft.deadline = nil
@@ -496,7 +513,10 @@ struct CaptureParser {
                     }
                     if let schedule = RoutineCapture.scheduleCorrection(word, routine: routine) {
                         if let rule = schedule.rule { routine.rule = rule }
-                        if let slots = schedule.slots { routine.slots = slots }
+                        if let slots = schedule.slots {
+                            routine.slots = slots
+                            routine.keepStepsOnExistingTimes()
+                        }
                         draft.routine = routine
                         draft.routineIssues = draft.routineIssues.filter {
                             if case .reminder = $0 { return true }
@@ -529,8 +549,7 @@ struct CaptureParser {
                         return .clarification("Which step in “\(draft.title)” did you mean? Use its full name.")
                     }
                     if let replacement {
-                        let id = routine.steps[matches[0]].id
-                        routine.steps[matches[0]] = RoutineStep(id: id, title: replacement)
+                        routine.steps[matches[0]].title = replacement
                     } else {
                         routine.steps.remove(at: matches[0])
                     }

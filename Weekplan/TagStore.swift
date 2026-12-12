@@ -218,7 +218,10 @@ struct TagStore {
                     spec.title = title
                     spec.tagKeys = tags.map(\.key)
                     spec.tagLabels = Dictionary(uniqueKeysWithValues: tags.map { ($0.key, $0.name) })
-                    let definition = try routineStore.stageCreation(spec, key: draft.id, now: routineNow)
+                    let definition = try routineStore.stageCreation(spec, key: draft.id, now: routineNow,
+                                                                    type: draft.itemType,
+                                                                    typeSource: draft.itemTypeSource,
+                                                                    notify: draft.routineNotify)
                     routineRevisions[definition.key] = definition.revisionMarker
                     keys.append(definition.key)
                     continue

@@ -10,6 +10,10 @@ struct RoutineCapture {
     let title: String
     let spec: RoutineSpec
     let issues: [RoutineCaptureIssue]
+    /// The type Slate recognised, if any.
+    let type: ItemType?
+    /// What the person asked for ("remind me") or the type's defaults. nil means clock times only.
+    let notify: RoutineNotifyChoice?
 
     static func isLeadingSchedule(_ text: String) -> Bool {
         !matches(#"^\s*(?:every\s+|daily\b|twice\s+daily\b|(?:on\s+)?weekdays\b|(?:on\s+)?weekends\b)"#, in: text).isEmpty
@@ -29,54 +33,106 @@ struct RoutineCapture {
         guard hasRecurrenceCue(text), matches(#"\broutine\b"#, in: text).isEmpty else { return false }
         let obligation = #"\b(?:pay|submit|file|renew|deliver|send|email|report|invoice|publish|book|confirm|review|buy|call)\b"#
         if !matches(obligation, in: text).isEmpty { return true }
-        let habit = #"\b(?:skincare|exercise|walk|run|jog|read|stretch|meditate|journal|practice|workout|cleanse|brush|moisturize)\b"#
-        return !isLeadingSchedule(text) && matches(dayparts + "|" + habit, in: text).isEmpty
+        let habit = #"\b(?:skincare|exercise|walk|run|jog|read|stretch|meditate|journal|practice|workout|cleanse|brush|moisturi[sz]e|floss|shave|wash\s+my\s+face|face\s+wash)\b"#
+        // "Take" is a habit word only with a medicine word ("take vitamin D every morning").
+        let takesMedicine = !matches(#"\btake\b"#, in: text).isEmpty && TypeRecognizer.hasMedicineWord(text)
+        return !isLeadingSchedule(text) && !takesMedicine && matches(dayparts + "|" + habit, in: text).isEmpty
     }
 
     private static func hasRecurrenceCue(_ text: String) -> Bool {
         !matches(#"\b(?:every|daily|nightly|weekly|weekdays?|weekends?|twice\s+(?:daily|a\s+day))\b"#, in: text).isEmpty
     }
 
+    /// Words that make a routine without "every": two or more parts of the day ("morning, noon and night"),
+    /// "N times a day", or "for N days" said with a time or a "take".
+    private static func hasRoutineCue(_ text: String) -> Bool {
+        if hasRecurrenceCue(text) || timesPerDay(in: text) != nil { return true }
+        let parts = Set(partSlots(in: text).map(\.daypart).filter { $0 != .anytime })
+        if parts.count >= 2 { return true }
+        guard !matches(durationPattern, in: text).isEmpty else { return false }
+        return !matches(dayparts + "|" + clocks, in: text).isEmpty ||
+            !matches(#"^\s*(?:(?:i|we)\s+(?:need\s+to\s+|have\s+to\s+)?)?take\b"#, in: text).isEmpty
+    }
+
+    /// A part of the day, a clock time, a weekday or a repeat cue.
+    static func hasTimingWords(_ text: String) -> Bool {
+        if hasRecurrenceCue(text) || timesPerDay(in: text) != nil { return true }
+        if !matches(dayparts + "|" + clocks, in: text).isEmpty { return true }
+        return !matches(#"\b(?:"# + weekdayNames.joined(separator: "|") + #")s?\b"#, in: text).isEmpty
+    }
+
     static func parse(_ input: String, today: Date, calendar: Calendar,
-                      resolveDay: (String) -> Date?) -> RoutineCapture? {
+                      resolveDay: (String) -> Date?, memory: ItemTypeMemory = ItemTypeMemory()) -> RoutineCapture? {
         let text = clean(input)
         guard !text.isEmpty, !isExistingItemRequest(text), !requiresTaskRepeatChoice(text) else { return nil }
         let explicitRoutine = !matches(#"\broutine\b"#, in: text).isEmpty
-        guard explicitRoutine || hasRecurrenceCue(text) else { return nil }
+        guard explicitRoutine || hasRoutineCue(text) else { return nil }
 
-        let schedule = rule(in: text)
+        // "until Friday" ends the routine; it is not a repeat day.
+        let schedule = rule(in: replace(untilPattern, in: text))
         var issues = schedule.issue.map { [$0] } ?? []
         let starts = matches(#"\bstart(?:ing|s)?\s+(?:on\s+)?(today|tomorrow|[0-9]{4}-[0-9]{2}-[0-9]{2})\b"#, in: text).first
         let start = starts.flatMap { group(1, in: $0, text: text) }.flatMap(resolveDay) ?? today
         if starts == nil, !matches(#"\bstart(?:ing|s)\b"#, in: text).isEmpty {
             issues.append(.schedule("Choose the first day for this routine."))
         }
+        let startDay = RoutineDay(start, calendar: calendar)
+        let lastDay = endDay(in: text, from: startDay, resolveDay: resolveDay, calendar: calendar)
 
-        let timing = timing(in: text)
-        issues.append(contentsOf: timing.issues)
-        let reminder = matches(#"(?:,\s*|\s+)(?:(?:and\s+)?remind\s+me\b|(?:with\s+)?(?:a\s+)?reminder\b).*$"#, in: text).first
+        let times = timing(in: text)
+        issues.append(contentsOf: times.issues)
+        // Nothing delivers routine notifications yet, so Review keeps saying so; the request is still recorded.
+        let reminder = matches(reminderPattern, in: text).first
         if reminder != nil { issues.append(.reminder) }
-
-        let stepLead = matches(#"\b(?:steps?\s*:\s*|(?:is|are)\s+made\s+up\s+of\s+|(?:consists?|made)\s+of\s+)"#, in: text).first
-        var title = text
-        var steps: [RoutineStep] = []
-        if let stepLead, let range = Range(stepLead.range, in: text) {
-            title = String(text[..<range.lowerBound])
-            steps = stepNames(in: String(text[range.upperBound...])).map { RoutineStep(title: $0) }
+        var spoken = text
+        if let reminder, let range = Range(reminder.range, in: text) {
+            spoken = String(text[..<range.lowerBound])
         }
-        title = removingCaptureWords(title)
-        if steps.isEmpty, isLeadingSchedule(text) {
-            let list = stepNames(in: title)
-            if list.count > 1 {
-                steps = list.map { RoutineStep(title: $0) }
-                title = contextTitle(for: timing.slots.first?.daypart ?? .anytime)
+
+        let stepLead = matches(#"\b(?:steps?\s*:\s*|(?:is|are)\s+made\s+up\s+of\s+|(?:consists?|made)\s+of\s+)|\s*:(?![0-9])\s*"#, in: spoken).first
+        var titleText = spoken
+        var stepText: String? = nil
+        if let stepLead, let range = Range(stepLead.range, in: spoken) {
+            titleText = String(spoken[..<range.lowerBound])
+            stepText = String(spoken[range.upperBound...])
+        }
+
+        var steps: [RoutineStep] = []
+        var saidTitle = ""
+        if let byTime = stepsByTime(in: stepText ?? spoken, slots: times.slots) {
+            steps = byTime
+            saidTitle = stepText == nil ? "" : removingCaptureWords(titleText)
+        } else {
+            if let stepText { steps = makeSteps(stepNames(in: removingScheduleWords(stepText))) }
+            saidTitle = removingCaptureWords(titleText)
+            if steps.isEmpty, isLeadingSchedule(text) {
+                let list = stepNames(in: saidTitle)
+                if list.count > 1 {
+                    steps = makeSteps(list)
+                    saidTitle = ""
+                }
             }
         }
-        if title.isEmpty { title = contextTitle(for: timing.slots.first?.daypart ?? .anytime) }
 
-        let spec = RoutineSpec(title: title, rule: schedule.rule, slots: timing.slots, steps: steps,
-                               startDay: RoutineDay(start, calendar: calendar))
-        return RoutineCapture(title: title, spec: spec, issues: issues)
+        let items = steps.isEmpty ? (saidTitle.isEmpty ? [] : [saidTitle]) : steps.map(recognitionText)
+        let recognised = TypeRecognizer.recognise(title: saidTitle, items: items, phrase: text, memory: memory)
+        let type = recognised.type
+
+        var title = saidTitle
+        if title.isEmpty {
+            if let type, times.slots.count >= 2 {
+                title = TypeRecognizer.routineName(for: type, items: items)
+            } else {
+                title = contextTitle(for: times.slots.first?.daypart ?? .anytime)
+            }
+        }
+
+        let remindMe = reminder != nil
+        let notify: RoutineNotifyChoice? = type == .medicine || remindMe
+            ? RoutineNotifyChoice.defaults(for: type, remindMe: remindMe) : nil
+        let spec = RoutineSpec(title: title, rule: schedule.rule, slots: times.slots, steps: steps,
+                               startDay: startDay, endDay: lastDay)
+        return RoutineCapture(title: title, spec: spec, issues: issues, type: type, notify: notify)
     }
 
     static func scheduleCorrection(_ text: String, routine: RoutineSpec)
@@ -111,13 +167,22 @@ struct RoutineCapture {
     }
 
     private static let weekdayNames = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
-    private static let dayparts = #"\b(?:before\s+(?:going\s+to\s+the\s+gym|bed)|after\s+(?:dinner|work)|when\s+i\s+wake\s+up|mornings?|afternoons?|evenings?|nightly|nights?|anytime)\b"#
+    private static let dayparts = #"\b(?:before\s+(?:going\s+to\s+the\s+gym|bed)|after\s+(?:dinner|work|breakfast)|with\s+(?:dinner|breakfast|lunch)|at\s+lunch|lunchtime|when\s+i\s+wake\s+up|mornings?|noon|midday|afternoons?|evenings?|nightly|nights?(?!\s+(?:cream|serum|mask|oil)\b)|anytime)\b"#
     private static let clockWords = ["one", "two", "three", "four", "five", "six",
                                      "seven", "eight", "nine", "ten", "eleven", "twelve"]
     private static let clocks = #"\bat\s+([0-9]{1,2}|"# + clockWords.joined(separator: "|") + #")(?::([0-9]{2}))?(?:\s*([ap])\.?m\.?)?(?![\w:/])"#
+    private static let numberWords = ["one", "two", "three", "four", "five", "six", "seven",
+                                      "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen"]
+    private static let reminderPattern = #"(?:,\s*|\s+)(?:(?:and\s+)?(?:remind|notify)\s+me\b|(?:with\s+)?(?:a\s+)?reminder\b).*$"#
+    private static let timesPerDayPattern = #"\b(?:(?:once|twice)\s+(?:a|per)\s+day|twice\s+daily|(?:one|two|three|four|five|six|seven|eight|nine|ten|[0-9]{1,2})\s+times\s+(?:a|per)\s+day|[0-9]{1,2}\s*x\s+(?:a|per)\s+day)\b"#
+    /// "for 7 days", "for a week", "for two weeks". Group 1 is the number, group 2 the unit.
+    private static let durationPattern = #"\bfor\s+(a|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|[0-9]{1,3})\s+(days?|weeks?)\b"#
+    /// "until Friday", "until Dec 18". Group 1 is a day word, groups 2 and 3 a month and a day of the month.
+    private static let untilPattern = #"\buntil\s+(?:(today|tomorrow|[0-9]{4}-[0-9]{2}-[0-9]{2}|sunday|monday|tuesday|wednesday|thursday|friday|saturday)|(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+([0-9]{1,2})(?:st|nd|rd|th)?)\b"#
+    private static let amountUnits = #"(?:tablets?|capsules?|pills?|drops?|puffs?|sprays?|sachets?|mg|mcg|µg|g|ml|iu|teaspoons?|tsp)\b"#
 
     private static func rule(in text: String) -> (rule: RoutineRule, issue: RoutineCaptureIssue?) {
-        if !matches(#"\b(?:every\s+(?:other\s+|\d+\s+)|(?:three|four|five|[3-9])\s+times\s+(?:a|per)\b|(?:once|twice|two\s+times)\s+(?:a|per)\s+(?:week|month|year)\b|monthly|yearly|every\s+(?:month|year|week)\b)"#, in: text).isEmpty {
+        if !matches(#"\b(?:every\s+(?:other\s+|\d+\s+(?!hours?\b))|(?:three|four|five|[3-9])\s+times\s+(?:a|per)\s+(?!day\b)|(?:once|twice|two\s+times)\s+(?:a|per)\s+(?:week|month|year)\b|monthly|yearly|every\s+(?:month|year|week)\b)"#, in: text).isEmpty {
             return (.daily, .schedule("Choose Daily or specific weekdays for this routine."))
         }
         if !matches(#"\b(?:weekdays?|workdays?)\b"#, in: text).isEmpty { return (.weekdays(Set(2...6)), nil) }
@@ -132,34 +197,79 @@ struct RoutineCapture {
         return (.daily, nil)
     }
 
-    private static func timing(in text: String) -> (slots: [RoutineSlot], issues: [RoutineCaptureIssue]) {
+    /// "twice a day" is 2, "three times a day" is 3, "once a day" is 1.
+    private static func timesPerDay(in text: String) -> Int? {
+        guard let match = matches(timesPerDayPattern, in: text).first,
+              let phrase = group(0, in: match, text: text)?.lowercased() else { return nil }
+        if phrase.hasPrefix("once") { return 1 }
+        if phrase.hasPrefix("twice") { return 2 }
+        let digits = String(phrase.prefix { $0.isNumber })
+        if !digits.isEmpty { return Int(digits) }
+        let word = String(phrase.prefix { $0.isLetter })
+        return numberWords.firstIndex(of: word).map { $0 + 1 }
+    }
+
+    /// The parts of the day a number of times a day stands for, so each time can notify.
+    private static func defaultParts(_ count: Int) -> [RoutineDaypart] {
+        switch count {
+        case 2: return [.morning, .evening]
+        case 3: return [.morning, .afternoon, .evening]
+        case 4: return [.morning, .afternoon, .evening, .beforeBed]
+        default: return []
+        }
+    }
+
+    private static func slotSignature(_ raw: String) -> (part: RoutineDaypart, context: String?, minutes: Int?) {
+        let value = raw.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        switch value {
+        case "before bed": return (.beforeBed, nil, nil)
+        case "after dinner": return (.evening, "After dinner", nil)
+        case "with dinner": return (.evening, "With dinner", nil)
+        case "after work": return (.anytime, "After work", nil)
+        case "when i wake up": return (.morning, "When I wake up", nil)
+        case "after breakfast": return (.morning, "After breakfast", nil)
+        case "with breakfast": return (.morning, "With breakfast", nil)
+        case "before going to the gym": return (.anytime, "Before going to the gym", nil)
+        case "morning", "mornings": return (.morning, nil, nil)
+        case "noon", "midday": return (.afternoon, nil, 12 * 60)
+        case "at lunch", "with lunch", "lunchtime": return (.afternoon, "At lunch", nil)
+        case "afternoon", "afternoons": return (.afternoon, nil, nil)
+        case "evening", "evenings": return (.evening, nil, nil)
+        case "night", "nights", "nightly": return (.beforeBed, "At night", nil)
+        default: return (.anytime, nil, nil)
+        }
+    }
+
+    private static func partSlots(in text: String) -> [RoutineSlot] {
         var slots: [RoutineSlot] = []
         for match in matches(dayparts, in: text) {
-            guard let value = group(0, in: match, text: text)?.lowercased() else { continue }
-            let part: RoutineDaypart
-            let context: String?
-            switch value {
-            case "before bed": part = .beforeBed; context = nil
-            case "after dinner": part = .evening; context = "After dinner"
-            case "after work": part = .anytime; context = "After work"
-            case "when i wake up": part = .morning; context = "When I wake up"
-            case "before going to the gym": part = .anytime; context = "Before going to the gym"
-            case "morning", "mornings": part = .morning; context = nil
-            case "afternoon", "afternoons": part = .afternoon; context = nil
-            case "evening", "evenings": part = .evening; context = nil
-            case "night", "nights", "nightly": part = .beforeBed; context = "At night"
-            default: part = .anytime; context = nil
-            }
-            if !slots.contains(where: { $0.daypart == part && $0.context == context }) {
-                slots.append(RoutineSlot(daypart: part, context: context))
+            guard let value = group(0, in: match, text: text) else { continue }
+            let signature = slotSignature(value)
+            if !slots.contains(where: {
+                $0.daypart == signature.part && $0.context == signature.context && $0.minutes == signature.minutes
+            }) {
+                slots.append(RoutineSlot(daypart: signature.part, minutes: signature.minutes, context: signature.context))
             }
         }
-        let twice = !matches(#"\b(?:twice\s+daily|(?:twice|two\s+times|2\s+times)\s+(?:a|per)\s+day)\b"#, in: text).isEmpty
+        return slots
+    }
+
+    private static func timing(in text: String) -> (slots: [RoutineSlot], issues: [RoutineCaptureIssue]) {
+        var slots = partSlots(in: text)
+        var issues: [RoutineCaptureIssue] = []
+        let perDay = timesPerDay(in: text) ?? 1
+        if perDay >= 5 || !matches(#"\bevery\s+[0-9]+\s+hours?\b"#, in: text).isEmpty {
+            // No interval maths: the person picks the times.
+            issues.append(.schedule("Choose the times for this routine."))
+        } else if perDay >= 2 {
+            for part in defaultParts(perDay) where slots.count < perDay && !slots.contains(where: { $0.daypart == part }) {
+                slots.append(RoutineSlot(daypart: part))
+            }
+        }
         let timeMatches = matches(clocks, in: text)
-        let targetCount = max(1, slots.count, timeMatches.count, twice ? 2 : 1)
+        let targetCount = max(1, slots.count, timeMatches.count, perDay <= 4 ? perDay : 1)
         while slots.count < targetCount { slots.append(RoutineSlot()) }
 
-        var issues: [RoutineCaptureIssue] = []
         if slots.count > 1, timeMatches.count == 1 {
             issues.append(.schedule("Choose which slot should use the stated clock time."))
             return (slots, issues)
@@ -197,20 +307,125 @@ struct RoutineCapture {
         }
     }
 
-    private static func removingCaptureWords(_ value: String) -> String {
+    /// "for 7 days" ends on the start day plus 6; "until Friday" ends on the next Friday on or after the start.
+    private static func endDay(in text: String, from start: RoutineDay, resolveDay: (String) -> Date?,
+                               calendar: Calendar) -> RoutineDay? {
+        if let match = matches(durationPattern, in: text).first,
+           let number = group(1, in: match, text: text)?.lowercased(),
+           let unit = group(2, in: match, text: text)?.lowercased() {
+            var count = Int(number) ?? 0
+            if number == "a" {
+                count = 1
+            } else if let index = numberWords.firstIndex(of: number) {
+                count = index + 1
+            }
+            let days = unit.hasPrefix("week") ? count * 7 : count
+            return days >= 1 ? start.adding(days: days - 1) : nil
+        }
+        guard let match = matches(untilPattern, in: text).first else { return nil }
+        if let word = group(1, in: match, text: text)?.lowercased() {
+            if let index = weekdayNames.firstIndex(of: word) {
+                for offset in 0..<7 {
+                    if let day = start.adding(days: offset), day.weekday == index + 1 { return day }
+                }
+                return nil
+            }
+            return resolveDay(word).map { RoutineDay($0, calendar: calendar) }
+        }
+        let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+        guard let month = group(2, in: match, text: text).flatMap({ months.firstIndex(of: String($0.lowercased().prefix(3))) }),
+              let dayOfMonth = group(3, in: match, text: text).flatMap({ Int($0) }) else { return nil }
+        let year = start.rawValue / 10_000
+        let candidate = RoutineDay(rawValue: year * 10_000 + (month + 1) * 100 + dayOfMonth)
+        let resolved = candidate < start ? RoutineDay(rawValue: candidate.rawValue + 10_000) : candidate
+        return resolved.weekday == nil ? nil : resolved
+    }
+
+    /// Steps said with their own times ("vitamin D and omega 3 in the morning, magnesium before bed").
+    /// Each comma-separated clause that names one part of the day gives its steps to that time; a clause
+    /// without one gives its steps to every time. Needs at least two clauses with a time and something to do.
+    private static func stepsByTime(in text: String, slots: [RoutineSlot]) -> [RoutineStep]? {
+        guard slots.count > 1 else { return nil }
+        var steps: [RoutineStep] = []
+        var timedClauses = 0
+        for piece in text.components(separatedBy: CharacterSet(charactersIn: ",;")) {
+            let found = matches(dayparts, in: piece).compactMap { group(0, in: $0, text: piece) }.map(slotSignature)
+            var times: [UUID]? = nil
+            if let first = found.first {
+                let sameTime = found.allSatisfy { $0.part == first.part && $0.context == first.context && $0.minutes == first.minutes }
+                guard sameTime, let slot = slots.first(where: {
+                    $0.daypart == first.part && $0.context == first.context && (first.minutes == nil || $0.minutes == first.minutes)
+                }) else { return nil }
+                times = [slot.id]
+                timedClauses += 1
+            }
+            let withoutTake = replace(#"^\s*(?:(?:i|we)\s+(?:need\s+to\s+|have\s+to\s+)?)?take\s+"#, in: piece)
+            let names = stepNames(in: removingScheduleWords(withoutTake))
+            if names.isEmpty {
+                if times != nil { return nil }
+                continue
+            }
+            for var step in makeSteps(names) {
+                step.slotIDs = times
+                steps.append(step)
+            }
+        }
+        return timedClauses >= 2 ? steps : nil
+    }
+
+    /// Moves an amount out of a step's name: "2 tablets of ibuprofen" is Ibuprofen (2 tablets),
+    /// "magnesium 200 mg" is Magnesium (200 mg). Amounts are never read as times.
+    private static func makeSteps(_ names: [String]) -> [RoutineStep] {
+        let number = #"[0-9]+(?:[.,][0-9]+)?"#
+        let amount = number + #"\s*"# + amountUnits + #"|[0-9]+\s*[x×]\s*[0-9]+|[0-9]+\s+sets?\s+of\s+[0-9]+"#
+        let leading = #"^("# + amount + #")\s+(?:of\s+)?(.+)$"#
+        let trailing = #"^(.+?)\s+("# + amount + #")$"#
+        return names.map { name in
+            if let match = matches(leading, in: name).first,
+               let value = group(1, in: match, text: name), let title = group(2, in: match, text: name) {
+                return RoutineStep(title: sentenceCase(clean(title)), amount: clean(value))
+            }
+            if let match = matches(trailing, in: name).first,
+               let title = group(1, in: match, text: name), let value = group(2, in: match, text: name) {
+                return RoutineStep(title: sentenceCase(clean(title)), amount: clean(value))
+            }
+            return RoutineStep(title: name)
+        }
+    }
+
+    private static func recognitionText(_ step: RoutineStep) -> String {
+        guard let amount = step.amount else { return step.title }
+        return step.title + " " + amount
+    }
+
+    /// Removes the words that set the schedule, leaving what the routine is.
+    private static func removingScheduleWords(_ value: String) -> String {
         let weekdays = weekdayNames.joined(separator: "|")
+        let lead = #"(?:\b(?:in\s+the|at)\s+)?"#
         let patterns = [
             #"\bstart(?:ing|s)?\s+(?:on\s+)?(?:today|tomorrow|[0-9]{4}-[0-9]{2}-[0-9]{2})\b"#,
-            #"(?:,\s*|\s+)(?:(?:and\s+)?remind\s+me\b|(?:with\s+)?(?:a\s+)?reminder\b).*$"#,
+            reminderPattern,
+            durationPattern,
+            untilPattern,
+            timesPerDayPattern,
+            #"\bevery\s+[0-9]+\s+hours?\b"#,
             clocks,
             #"\b(?:every\s+)?(?:"#+weekdays+#")s?(?:(?:\s*(?:,|and)\s*)(?:"#+weekdays+#")s?)*\b"#,
             #"\b(?:twice\s+daily|(?:twice|two\s+times|2\s+times)\s+(?:a|per)\s+day|(?:every\s+)?(?:days?|weekly|daily|monthly|yearly|weekdays?|weekends?|workdays?))\b"#,
-            dayparts + #"(?:\s+and\s+"# + dayparts + #")*"#,
-            #"\bevery\b\s*"#,
+            lead + dayparts + #"(?:\s*,?\s*(?:and\s+)?"# + lead + dayparts + #")*"#,
+            #"\bevery\b\s*"#
+        ]
+        return patterns.reduce(value) { text, pattern in
+            clean(replace(pattern, in: text))
+        }
+    }
+
+    private static func removingCaptureWords(_ value: String) -> String {
+        let patterns = [
             #"^\s*(?:(?:also\s+)?(?:add|create|make|start)\s+)?(?:(?:i|we)\s+(?:want|need|have)\s+to\s+)?(?:do\s+)?(?:an?\s+|my\s+)?"#,
             #"\s*\broutine\s+(?:for|to)\s*|\s+routine$|^routine\s+"#
         ]
-        let result = patterns.reduce(value) { text, pattern in
+        let result = patterns.reduce(removingScheduleWords(value)) { text, pattern in
             let updated = replace(pattern, in: text)
             return clean(updated)
         }
@@ -254,4 +469,309 @@ struct RoutineCapture {
     private static func group(_ index: Int, in match: NSTextCheckingResult, text: String) -> String? {
         Range(match.range(at: index), in: text).map { String(text[$0]) }
     }
+}
+
+/// One remembered correction, as stored: "name:morning pill" or "word:cream".
+struct TypeMemoryEntry: Equatable {
+    var key: String
+    /// For a name, the person's type (nil is "no type"). For a word, the type it now counts toward, if any.
+    var type: ItemType?
+    /// For a word, the type it must stop counting toward.
+    var notType: ItemType?
+}
+
+/// The corrections the person made, read before recognising anything.
+struct ItemTypeMemory: Equatable {
+    struct NameChoice: Equatable {
+        var type: ItemType?
+    }
+
+    struct WordChoice: Equatable {
+        var type: ItemType?
+        var notType: ItemType?
+    }
+
+    var names: [String: NameChoice] = [:]
+    var words: [String: WordChoice] = [:]
+
+    init() {}
+
+    init(entries: [TypeMemoryEntry]) {
+        for entry in entries {
+            if entry.key.hasPrefix("name:") {
+                names[String(entry.key.dropFirst(5))] = NameChoice(type: entry.type)
+            } else if entry.key.hasPrefix("word:") {
+                words[String(entry.key.dropFirst(5))] = WordChoice(type: entry.type, notType: entry.notType)
+            }
+        }
+    }
+}
+
+struct TypeResult: Equatable {
+    /// The applied type, or nil when nothing reached 4 points with a lead of 2.
+    var type: ItemType?
+    var points: [ItemType: Double]
+    var signals: [String]
+    var fromMemory: Bool
+
+    func score(_ type: ItemType) -> Double { points[type] ?? 0 }
+
+    /// The highest-scoring type with any points, whether or not it was applied.
+    var leader: ItemType? {
+        var best: ItemType? = nil
+        for type in ItemType.allCases where score(type) > 0 {
+            if let current = best, score(current) >= score(type) { continue }
+            best = type
+        }
+        return best
+    }
+}
+
+/// Recognises what sort of list or routine something is from its words, on the iPhone, with no model.
+/// Points: a title word 5; items in the type's lexicon 4 × matching ÷ all, rounded to 0.5; phrasing 2;
+/// structure 1. A type is applied at 4 points or more with a lead of 2. Medicine also needs a medicine word.
+enum TypeRecognizer {
+    static func recognise(title: String, items: [String], phrase: String = "",
+                          memory: ItemTypeMemory = ItemTypeMemory()) -> TypeResult {
+        let name = normalisedName(title)
+        if !name.isEmpty, let remembered = memory.names[name] {
+            return TypeResult(type: remembered.type, points: [:], signals: ["Remembered name: \(name)"], fromMemory: true)
+        }
+        let titleText = words(title)
+        let itemTexts = items.map { words($0) }.filter { !$0.isEmpty }
+        let spoken = phrase.isEmpty ? ([title] + items).joined(separator: ", ") : phrase
+        let timed = RoutineCapture.hasTimingWords(spoken)
+        var points: [ItemType: Double] = [:]
+        var signals: [String] = []
+        var lexical: Set<ItemType> = []
+        for type in ItemType.allCases {
+            var score = 0.0
+            if !titleText.isEmpty, (titleWords[type] ?? []).contains(where: { matchesWords($0, in: titleText) }) {
+                score += 5
+                lexical.insert(type)
+                signals.append("\(type.title): title")
+            }
+            let matching = itemTexts.filter { itemMatches($0, type: type, memory: memory) }.count
+            if matching > 0 {
+                let share = 4 * Double(matching) / Double(itemTexts.count)
+                score += (share * 2).rounded() / 2
+                lexical.insert(type)
+                signals.append("\(type.title): \(matching) of \(itemTexts.count) items")
+            }
+            if let pattern = phrasing[type], !matches(pattern, in: spoken).isEmpty {
+                score += 2
+                signals.append("\(type.title): phrasing")
+            }
+            let structured: [ItemType] = timed ? [.medicine, .personalCare, .workout, .chores] : [.shopping, .packing]
+            if structured.contains(type) { score += 1 }
+            points[type] = score
+        }
+        let scores = ItemType.allCases.map { points[$0] ?? 0 }.sorted(by: >)
+        let best = scores.first ?? 0
+        let runnerUp = scores.count > 1 ? scores[1] : 0
+        var applied: ItemType? = nil
+        if best >= 4, best - runnerUp >= 2,
+           let top = ItemType.allCases.first(where: { (points[$0] ?? 0) == best }),
+           top != .medicine || lexical.contains(.medicine) {
+            applied = top
+        }
+        return TypeResult(type: applied, points: points, signals: signals, fromMemory: false)
+    }
+
+    /// The entry point for lists. Daysera has no lists yet; list capture calls this with the list's name and items.
+    static func recogniseList(title: String, items: [String], memory: ItemTypeMemory = ItemTypeMemory()) -> TypeResult {
+        recognise(title: title, items: items, phrase: "", memory: memory)
+    }
+
+    /// The corrections to remember when the person sets a type: the name, and the words that misled the rules.
+    /// When there was no type before, the words that misled are those of the type that scored highest.
+    static func corrections(title: String, items: [String], from oldType: ItemType?, to newType: ItemType?,
+                            recognised: TypeResult? = nil) -> [TypeMemoryEntry] {
+        var entries: [TypeMemoryEntry] = []
+        let name = normalisedName(title)
+        if !name.isEmpty { entries.append(TypeMemoryEntry(key: "name:" + name, type: newType, notType: nil)) }
+        guard let misled = oldType ?? recognised?.leader, misled != newType else { return entries }
+        var seen = Set<String>()
+        for item in items {
+            for entry in matchedEntries(in: words(item), for: misled) where seen.insert(entry).inserted {
+                entries.append(TypeMemoryEntry(key: "word:" + entry, type: newType, notType: misled))
+            }
+        }
+        return entries
+    }
+
+    /// A routine with a type and two or more times, said without a name, is named after its type.
+    static func routineName(for type: ItemType, items: [String]) -> String {
+        switch type {
+        case .medicine:
+            let texts = items.map { words($0) }.filter { !$0.isEmpty }
+            let supplementsOnly = !texts.isEmpty && texts.allSatisfy { text in
+                supplements.contains(where: { matchesWords($0, in: text) })
+            }
+            return supplementsOnly ? "Vitamins" : "Medicine"
+        case .personalCare:
+            return "Skincare"
+        case .shopping, .packing, .workout, .chores:
+            return type.title
+        }
+    }
+
+    static func hasMedicineWord(_ text: String) -> Bool {
+        let normalised = words(text)
+        if !matchedEntries(in: normalised, for: .medicine).isEmpty { return true }
+        return (titleWords[.medicine] ?? []).contains(where: { matchesWords($0, in: normalised) })
+    }
+
+    /// Lowercase, trimmed, without "my", "the", "a", "list", "routine" and a trailing plural "s".
+    static func normalisedName(_ name: String) -> String {
+        let dropped: Set<String> = ["my", "the", "a", "list", "routine"]
+        var result = words(name).split(separator: " ").map(String.init).filter { !dropped.contains($0) }
+            .joined(separator: " ")
+        if result.count > 1, result.hasSuffix("s") { result.removeLast() }
+        return result
+    }
+
+    /// The lexicon entries of one type found in an item, after the person's corrections.
+    static func matchedEntries(in item: String, for type: ItemType,
+                               memory: ItemTypeMemory = ItemTypeMemory()) -> [String] {
+        var found = (lexicon[type] ?? []).filter { matchesWords($0, in: item) }
+        if type == .medicine {
+            let suffixed = item.split(separator: " ").map(String.init).filter { word in
+                medicineSuffixes.contains(where: { word.hasSuffix($0) && word.count >= $0.count + 3 })
+            }
+            found += suffixed
+        }
+        return found.filter { memory.words[$0]?.notType != type }
+    }
+
+    private static func itemMatches(_ item: String, type: ItemType, memory: ItemTypeMemory) -> Bool {
+        if !matchedEntries(in: item, for: type, memory: memory).isEmpty { return true }
+        for (word, choice) in memory.words where choice.type == type && matchesWords(word, in: item) {
+            return true
+        }
+        return false
+    }
+
+    /// Lowercase words separated by single spaces, without punctuation.
+    static func words(_ text: String) -> String {
+        var result = ""
+        var pendingSpace = false
+        for scalar in text.lowercased().unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                if pendingSpace && !result.isEmpty { result += " " }
+                pendingSpace = false
+                result.unicodeScalars.append(scalar)
+            } else {
+                pendingSpace = true
+            }
+        }
+        return result
+    }
+
+    /// An entry matches as whole words, also as a plural ("egg" matches "eggs", "tomato" matches "tomatoes").
+    private static func matchesWords(_ entry: String, in text: String) -> Bool {
+        let padded = " " + text + " "
+        return padded.contains(" " + entry + " ") || padded.contains(" " + entry + "s ") ||
+            padded.contains(" " + entry + "es ")
+    }
+
+    private static func matches(_ pattern: String, in text: String) -> [NSTextCheckingResult] {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return [] }
+        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+    }
+
+    private static let titleWords: [ItemType: [String]] = [
+        .shopping: ["grocery", "groceries", "shopping", "supermarket", "food shop", "hardware store"],
+        .packing: ["packing", "pack", "trip", "holiday", "vacation", "suitcase"],
+        .medicine: ["medicine", "meds", "medication", "pill", "tablet", "vitamin", "supplement", "prescription",
+                    "antibiotic", "inhaler"],
+        .personalCare: ["skincare", "skin care", "face wash", "facial", "grooming", "teeth", "haircare", "hair care",
+                        "self care"],
+        .workout: ["workout", "gym", "training", "exercise", "leg day", "push day", "run plan"],
+        .chores: ["chores", "chore", "cleaning", "housework", "tidy", "tidying"]
+    ]
+
+    private static let phrasing: [ItemType: String] = [
+        .medicine: #"\btake\b|\b(?:once|twice|[0-9]+\s+times|(?:two|three|four)\s+times)\s+(?:a|per)\s+day\b|\bfor\s+(?:a|[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:days?|weeks?)\b|\bwith\s+food\b|\b[0-9]+(?:\.[0-9]+)?\s*(?:mg|mcg|ml|iu|tablets?|capsules?|pills?|drops?|puffs?)\b"#,
+        .packing: #"\bpack\b|\bfor\s+(?:the|my|our)\s+trip\b"#,
+        .shopping: #"\b(?:buy|get|pick\s+up)\b|\bfrom\s+the\s+(?:store|shop|supermarket)\b"#,
+        .workout: #"\b[0-9]+\s+(?:sets|reps)\b|\b[0-9]+\s*[x×]\s*[0-9]+\b"#,
+        .chores: #"\bclean\b|\bwash\s+the\b|\btake\s+out\b"#
+    ]
+
+    private static let medicineSuffixes = ["cillin", "mycin", "cycline", "pril", "sartan", "olol", "statin",
+                                           "prazole", "azole", "dronate"]
+
+    /// The supplements part of the Medicine lexicon. A routine of only these is named "Vitamins".
+    private static let supplements = [
+        "vitamin", "multivitamin", "omega 3", "magnesium", "iron", "zinc", "probiotic", "melatonin", "fish oil",
+        "calcium", "folic acid", "b12", "biotin", "collagen", "turmeric", "glucosamine", "cod liver oil",
+        "electrolyte", "vitamin d", "vitamin c"
+    ]
+
+    // A first version of each lexicon, kept short enough to read; more entries are data plus tests.
+    private static let lexicon: [ItemType: [String]] = [
+        .shopping: [
+            "milk", "egg", "bread", "banana", "apple", "orange", "lemon", "lime", "avocado", "tomato", "potato",
+            "onion", "garlic", "carrot", "cucumber", "lettuce", "spinach", "broccoli", "pepper", "mushroom",
+            "berries", "strawberries", "blueberries", "raspberries", "grape", "pear", "peach", "melon", "butter",
+            "cheese", "yogurt", "yoghurt", "cream", "sour cream", "chicken", "beef", "pork", "mince", "bacon", "ham",
+            "sausage", "fish", "salmon", "tuna", "shrimp", "prawn", "rice", "pasta", "noodle", "flour", "sugar",
+            "salt", "olive oil", "vinegar", "cereal", "oats", "granola", "coffee", "tea", "juice", "sparkling water",
+            "soda", "beer", "wine", "chocolate", "biscuit", "cookie", "cracker", "chips", "crisps", "nut",
+            "peanut butter", "jam", "honey", "ketchup", "mayo", "mayonnaise", "mustard", "soup", "bean", "lentil",
+            "chickpea", "tofu", "hummus", "bagel", "tortilla", "wrap", "cake", "ice cream", "pea", "corn", "celery",
+            "zucchini", "courgette", "aubergine", "eggplant", "cabbage", "kale", "basil", "parsley", "coriander",
+            "cilantro", "ginger", "stock", "broth", "yeast", "toilet paper", "paper towel", "kitchen roll",
+            "dish soap", "washing up liquid", "detergent", "bin bag", "trash bag", "battery", "batteries",
+            "light bulb", "tape", "foil", "cling film", "sponge", "tissue", "nappies", "diaper", "pet food",
+            "cat food", "dog food"
+        ],
+        .packing: [
+            "passport", "charger", "phone charger", "adapter", "travel adapter", "plug adapter", "toothbrush",
+            "toothpaste", "swimsuit", "swimming costume", "bathing suit", "swim shorts", "sock", "underwear",
+            "pyjamas", "pajamas", "sunglasses", "boarding pass", "ticket", "visa", "headphones", "earphones",
+            "earbuds", "laptop", "jacket", "raincoat", "umbrella", "hat", "sandal", "flip flops", "hiking boots",
+            "beach towel", "travel pillow", "neck pillow", "luggage", "wallet", "camera", "power bank",
+            "toiletries", "shorts", "t shirt", "jeans", "swimwear", "snorkel", "guidebook", "travel insurance"
+        ],
+        .medicine: [
+            "tablet", "capsule", "pill", "drops", "eye drops", "ear drops", "inhaler", "nasal spray", "spray",
+            "patch", "injection", "dose", "mg", "mcg", "ml", "iu", "vitamin", "multivitamin", "omega 3",
+            "magnesium", "iron", "zinc", "probiotic", "melatonin", "fish oil", "calcium", "folic acid", "b12",
+            "biotin", "collagen", "turmeric", "glucosamine", "cod liver oil", "electrolyte", "antibiotic",
+            "antihistamine", "ibuprofen", "paracetamol", "acetaminophen", "aspirin", "naproxen", "codeine",
+            "tramadol", "morphine", "metformin", "insulin", "levothyroxine", "thyroxine", "amlodipine",
+            "ranitidine", "famotidine", "sertraline", "fluoxetine", "citalopram", "escitalopram", "paroxetine",
+            "venlafaxine", "duloxetine", "bupropion", "mirtazapine", "trazodone", "amitriptyline", "gabapentin",
+            "pregabalin", "prednisone", "prednisolone", "hydrocortisone", "cetirizine", "loratadine",
+            "fexofenadine", "salbutamol", "albuterol", "montelukast", "warfarin", "apixaban", "rivaroxaban",
+            "clopidogrel", "furosemide", "hydrochlorothiazide", "spironolactone", "levetiracetam", "lamotrigine",
+            "valproate", "lithium", "methotrexate", "allopurinol", "colchicine", "ciprofloxacin", "nitrofurantoin",
+            "finasteride", "tamsulosin", "sildenafil", "estradiol", "progesterone", "methylphenidate"
+        ],
+        .personalCare: [
+            "cleanser", "cleanse", "toner", "serum", "moisturizer", "moisturiser", "moisturize", "moisturise",
+            "sunscreen", "spf", "retinol", "retinoid", "eye cream", "night cream", "face cream", "cream", "floss",
+            "mouthwash", "brush teeth", "brush my teeth", "teeth", "shave", "makeup remover", "make up remover",
+            "conditioner", "shampoo", "hair mask", "face mask", "sheet mask", "exfoliate", "exfoliator",
+            "wash face", "wash my face", "face wash", "lip balm", "deodorant", "lotion", "body lotion",
+            "micellar water", "cleansing oil", "face oil", "hair oil", "hyaluronic acid", "niacinamide", "skincare"
+        ],
+        .workout: [
+            "squat", "push up", "pushup", "press up", "plank", "lunge", "deadlift", "bench press", "rep", "sets",
+            "warm up", "cool down", "stretch", "stretching", "run", "running", "jog", "jogging", "km", "mile",
+            "pull up", "pullup", "chin up", "burpee", "crunch", "sit up", "situp", "yoga", "pilates", "cardio",
+            "rowing", "bicep curl", "curl", "shoulder press", "overhead press", "leg press", "calf raise",
+            "hip thrust", "kettlebell", "dumbbell", "barbell", "treadmill", "cycling", "swim", "swimming", "hiit",
+            "abs", "mobility", "foam roll", "jump rope", "jumping jacks"
+        ],
+        .chores: [
+            "vacuum", "hoover", "laundry", "dishes", "dishwasher", "bin", "bins", "trash", "rubbish", "recycling",
+            "mop", "dust", "dusting", "wipe", "change the sheets", "change sheets", "clean the bathroom",
+            "clean the kitchen", "iron", "ironing", "sweep", "tidy", "declutter", "fold laundry", "fold clothes",
+            "wash the car", "mow the lawn", "mow", "water the plants", "water plants", "take out the trash",
+            "empty the dishwasher", "clean the fridge", "scrub", "make the bed", "washing up", "clean the windows"
+        ]
+    ]
 }

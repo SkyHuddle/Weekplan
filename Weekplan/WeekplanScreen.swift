@@ -1750,7 +1750,7 @@ struct WeekplanScreen: View {
 
     /// The words after a routine's progress bar: the next step, the first step, or its repeat.
     private func routineMeta(_ occurrence: RoutineOccurrence) -> String {
-        let steps = occurrence.spec.steps
+        let steps = occurrence.steps
         if let next = occurrence.nextUncheckedStep, occurrence.completedStepCount > 0 {
             return "Next: \(next.title)"
         }
@@ -1766,7 +1766,7 @@ struct WeekplanScreen: View {
     private func routineRow(_ occurrence: RoutineOccurrence, on date: Date, separated: Bool) -> some View {
         let large = dynamicTypeSize.isAccessibilitySize
         let title = occurrence.spec.title
-        let steps = occurrence.spec.steps
+        let steps = occurrence.steps
         let next = occurrence.nextUncheckedStep
         let partial = occurrence.completedStepCount > 0 && next != nil
         let meta = routineMeta(occurrence)
@@ -1885,9 +1885,9 @@ struct WeekplanScreen: View {
             let message: String
             if let step = occurrence.nextUncheckedStep {
                 receipt = try routineStore.toggle(occurrence, stepID: step.id)
-                message = occurrence.completedStepCount + 1 == occurrence.spec.steps.count
+                message = occurrence.completedStepCount + 1 == occurrence.steps.count
                     ? "\(title) completed" : "Checked off \(step.title)"
-            } else if occurrence.spec.steps.isEmpty {
+            } else if occurrence.steps.isEmpty {
                 receipt = try routineStore.toggle(occurrence)
                 message = "\(title) completed"
             } else {
@@ -3041,7 +3041,8 @@ struct WeekplanScreen: View {
         return CaptureLaunch(
             parser: CaptureParser(calendar: calendar, today: today, week: week, defaultDay: defaultDay,
                                   defaultKind: kind, category: source?.category ?? selectedCategory,
-                                  defaultTags: defaultTags, knownTags: names),
+                                  defaultTags: defaultTags, knownTags: names,
+                                  typeMemory: (try? TypeMemoryStore(context: context).memory()) ?? ItemTypeMemory()),
             mode: voice ? (demo ? .demo : .voice) : .type,
             sourceTitle: source?.title,
             sourceIdea: source?.key,
