@@ -80,10 +80,10 @@ struct RoutineDaySection: View {
         let featured = partial ?? single
         let relevant = occurrences.filter { $0.skippedAt == nil }
         let title = featured?.spec.title ?? "Daily routines"
-        let quickCheck = single?.spec.steps.isEmpty == true
+        let quickCheck = single?.steps.isEmpty == true
         let finished = featured.map { $0.completedAt != nil || $0.skippedAt != nil }
             ?? relevant.allSatisfy { $0.completedAt != nil }
-        let steps = featured?.spec.steps.count ?? 0
+        let steps = featured?.steps.count ?? 0
         let count = featured.map { occurrence in
             if occurrence.skippedAt != nil { return "Skipped" }
             if steps == 0 { return occurrence.status(asOf: today).rawValue }
@@ -671,7 +671,7 @@ private struct RoutineOccurrenceList: View {
     }
 
     private func focusedOccurrence(_ occurrence: RoutineOccurrence) -> some View {
-        let hasSteps = !occurrence.spec.steps.isEmpty
+        let hasSteps = !occurrence.steps.isEmpty
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
                 Text(occurrence.spec.title)
@@ -687,7 +687,7 @@ private struct RoutineOccurrenceList: View {
                     .foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                RoutineProgressMeter(completed: occurrence.completedStepCount, total: occurrence.spec.steps.count,
+                RoutineProgressMeter(completed: occurrence.completedStepCount, total: occurrence.steps.count,
                                      quiet: occurrence.completedAt != nil || occurrence.skippedAt != nil)
             }
             if !focusedTags.isEmpty {
@@ -729,15 +729,15 @@ private struct RoutineOccurrenceList: View {
             details.append(date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))
         }
         details.append(timeText(occurrence.slot, calendar: calendar))
-        if !occurrence.spec.steps.isEmpty {
-            details.append("\(occurrence.completedStepCount) of \(occurrence.spec.steps.count) steps")
+        if !occurrence.steps.isEmpty {
+            details.append("\(occurrence.completedStepCount) of \(occurrence.steps.count) steps")
         }
         if occurrence.skippedAt != nil { details.append("Skipped") }
         return details.joined(separator: " · ")
     }
 
     private func occurrenceRow(_ occurrence: RoutineOccurrence) -> some View {
-        let hasSteps = !occurrence.spec.steps.isEmpty
+        let hasSteps = !occurrence.steps.isEmpty
         let status = occurrence.status(asOf: today)
         let done = status == .completed
         let skipped = status == .skipped
@@ -770,7 +770,7 @@ private struct RoutineOccurrenceList: View {
 
     private func checklistDisclosure(_ occurrence: RoutineOccurrence, timing: String,
                                      status: RoutineOccurrenceStatus) -> some View {
-        let count = "\(occurrence.completedStepCount) of \(occurrence.spec.steps.count) steps"
+        let count = "\(occurrence.completedStepCount) of \(occurrence.steps.count) steps"
         let done = status == .completed
         let details = status == .skipped ? "\(timing) · \(count) · Skipped" : "\(timing) · \(count)"
         return Button {
@@ -863,7 +863,7 @@ private struct RoutineOccurrenceList: View {
         let nextID = reservesNextCue && occurrence.completedAt == nil
             ? occurrence.nextUncheckedStep?.id : nil
         return VStack(alignment: .leading, spacing: 0) {
-            ForEach(occurrence.spec.steps, id: \.id) { step in
+            ForEach(occurrence.steps, id: \.id) { step in
                 stepRow(step, in: occurrence, isNext: step.id == nextID, reservesNextCue: reservesNextCue)
                     .id(step.id)
                 Line().padding(.leading, 44)
@@ -893,6 +893,11 @@ private struct RoutineOccurrenceList: View {
                 Text(step.title)
                     .foregroundStyle(checked ? Theme.muted : .white)
                     .fixedSize(horizontal: false, vertical: true)
+                if let amount = step.amount, !amount.isEmpty {
+                    Text(amount)
+                        .foregroundStyle(Theme.muted)
+                        .padding(.leading, 6)
+                }
                 Spacer(minLength: 8)
                 if reservesNextCue {
                     Text("Next")
@@ -910,7 +915,7 @@ private struct RoutineOccurrenceList: View {
         }
         .buttonStyle(.plain)
         .disabled(!canRecord || occurrence.skippedAt != nil)
-        .accessibilityLabel(step.title)
+        .accessibilityLabel(step.amount.map { "\(step.title), \($0)" } ?? step.title)
         .accessibilityValue(checked ? "Done" : isNext ? "Next. Not checked off" : "Not checked off")
         .accessibilityHint(checked ? "Reopen step" : "Complete step")
         .accessibilityFocused($focusedStep, equals: step.id)
@@ -1565,6 +1570,12 @@ struct RoutineSpecFields: View {
         }
         .buttonStyle(.plain)
         .tint(.white)
+        .onChange(of: spec.slots) { _, _ in
+            // A step whose only time was removed moves to every time instead of disappearing.
+            var updated = spec
+            updated.keepStepsOnExistingTimes()
+            if updated.steps != spec.steps { spec.steps = updated.steps }
+        }
     }
 
     private var weekdays: Set<Int> {

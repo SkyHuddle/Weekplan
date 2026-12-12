@@ -6,11 +6,29 @@ final class RoutineDefinition {
     var key: UUID
     var createdAt: Date
     var revisionMarker: UUID
+    // Type and notification choices apply at once, so they live here rather than in the dated spec.
+    // All three are optional so stores written before they existed open unchanged.
+    var typeName: String? = nil
+    var typeSourceName: String? = nil
+    var notifyData: Data? = nil
 
     init(key: UUID, createdAt: Date, revisionMarker: UUID) {
         self.key = key
         self.createdAt = createdAt
         self.revisionMarker = revisionMarker
+    }
+}
+
+extension RoutineDefinition {
+    var itemType: ItemType? { typeName.flatMap(ItemType.init(rawValue:)) }
+    var typeSource: TypeSource? { typeSourceName.flatMap(TypeSource.init(rawValue:)) }
+
+    /// A routine with no stored choice notifies only at its clock times.
+    var notifyChoice: RoutineNotifyChoice {
+        guard let notifyData, let choice = try? JSONDecoder().decode(RoutineNotifyChoice.self, from: notifyData) else {
+            return RoutineNotifyChoice()
+        }
+        return choice
     }
 }
 
@@ -119,7 +137,8 @@ struct RoutineStore {
 
     /// Capture can stage this inside its own transaction with the approval receipt.
     @discardableResult
-    func stageCreation(_ spec: RoutineSpec, key: UUID, now: Date = .now) throws -> RoutineDefinition {
+    func stageCreation(_ spec: RoutineSpec, key: UUID, now: Date = .now, type: ItemType? = nil,
+                       typeSource: TypeSource? = nil, notify: RoutineNotifyChoice? = nil) throws -> RoutineDefinition {
         if let existing = try definition(key) { return existing }
         let effective = RoutineDay(now, calendar: calendar)
         let normalized = try normalizedSpec(spec, defaultStart: effective)
@@ -128,17 +147,58 @@ struct RoutineStore {
         }
         let data = try JSONEncoder().encode(normalized)
         let definition = RoutineDefinition(key: key, createdAt: now, revisionMarker: UUID())
+        if let type {
+            definition.typeName = type.rawValue
+            definition.typeSourceName = (typeSource ?? .recognised).rawValue
+        }
+        if let notify { definition.notifyData = try JSONEncoder().encode(notify) }
         context.insert(definition)
         context.insert(RoutineRevision(routineID: key, effective: min(start, effective), sequence: 0,
                                        specData: data, state: .active))
         return definition
     }
 
-    func create(_ spec: RoutineSpec, key: UUID = UUID(), now: Date = .now) throws -> RoutineUndo {
+    func create(_ spec: RoutineSpec, key: UUID = UUID(), now: Date = .now, type: ItemType? = nil,
+                typeSource: TypeSource? = nil, notify: RoutineNotifyChoice? = nil) throws -> RoutineUndo {
         try transaction {
-            let definition = try stageCreation(spec, key: key, now: now)
+            let definition = try stageCreation(spec, key: key, now: now, type: type, typeSource: typeSource, notify: notify)
             return RoutineUndo(change: .creation, routineID: key, mutationID: definition.revisionMarker)
         }
+    }
+
+    /// Sets or clears a routine's type at once (no dated revision). Notification choices that still equal the
+    /// old type's defaults follow the new type; anything the person chose stays. Returns the previous values.
+    @discardableResult
+    func setType(_ type: ItemType?, source: TypeSource = .person, for id: UUID) throws -> (type: ItemType?, notify: RoutineNotifyChoice) {
+        try transaction {
+            guard let definition = try definition(id) else { throw RoutineError.missing }
+            let oldType = definition.itemType
+            let oldChoice = definition.notifyChoice
+            let choice = oldChoice.adjusted(from: oldType, to: type)
+            definition.typeName = type?.rawValue
+            definition.typeSourceName = type == nil ? nil : source.rawValue
+            if choice != oldChoice || definition.notifyData != nil {
+                definition.notifyData = try JSONEncoder().encode(choice)
+            }
+            return (type: oldType, notify: oldChoice)
+        }
+    }
+
+    /// Notification choices apply from now, today included.
+    func setNotifyChoice(_ choice: RoutineNotifyChoice, for id: UUID) throws {
+        try transaction {
+            guard let definition = try definition(id) else { throw RoutineError.missing }
+            definition.notifyData = try JSONEncoder().encode(choice)
+        }
+    }
+
+    /// The stored choice of every routine, for the notification planner.
+    func notifyChoices() throws -> [UUID: RoutineNotifyChoice] {
+        var result: [UUID: RoutineNotifyChoice] = [:]
+        for definition in try context.fetch(FetchDescriptor<RoutineDefinition>()) {
+            result[definition.key] = definition.notifyChoice
+        }
+        return result
     }
 
     /// Used by capture so deletion and reopening the draft are one save.
@@ -206,6 +266,8 @@ struct RoutineStore {
             byKey[record.key] = try persistedOccurrence(record, histories: histories, decoded: &decoded)
         }
 
+        let definitions = try context.fetch(FetchDescriptor<RoutineDefinition>())
+        let created = Dictionary(definitions.map { ($0.key, $0.createdAt) }, uniquingKeysWith: { first, _ in first })
         var day = start
         while day <= end {
             for (id, versions) in histories {
@@ -217,6 +279,7 @@ struct RoutineStore {
                 for slot in spec.slots {
                     let key = RoutineOccurrence.key(routineID: id, day: day, slotID: slot.id)
                     if !recordedKeys.contains(key) {
+                        if let createdAt = created[id], endedBeforeCreation(slot, on: day, createdAt: createdAt) { continue }
                         byKey[key] = makeOccurrence(routineID: id, revision: revision, spec: spec, slot: slot, origin: day)
                     }
                 }
@@ -260,7 +323,7 @@ struct RoutineStore {
     func toggle(_ occurrence: RoutineOccurrence, stepID: UUID? = nil, now: Date = .now) throws -> RoutineUndo {
         try update(occurrence) { values in
             try ensureRecordable(values, now: now)
-            let steps = occurrence.spec.steps
+            let steps = occurrence.steps
             if let stepID {
                 guard steps.contains(where: { $0.id == stepID }) else { throw RoutineError.changed }
                 values.completedSteps[stepID] = values.completedSteps[stepID] == nil ? now : nil
@@ -276,7 +339,7 @@ struct RoutineStore {
     func markAllDone(_ occurrence: RoutineOccurrence, now: Date = .now) throws -> RoutineUndo {
         try update(occurrence) { values in
             try ensureRecordable(values, now: now)
-            let steps = occurrence.spec.steps
+            let steps = occurrence.steps
             for step in steps where values.completedSteps[step.id] == nil { values.completedSteps[step.id] = now }
             if steps.isEmpty {
                 values.completedAt = values.completedAt ?? now
@@ -299,7 +362,7 @@ struct RoutineStore {
                 values.skippedAt = nil
             } else if values.completedAt != nil {
                 // Reopen one step and keep the rest of the checklist's progress intact.
-                let steps = occurrence.spec.steps
+                let steps = occurrence.steps
                 let lastCompleted = steps.reversed().max {
                     (values.completedSteps[$0.id] ?? .distantPast) < (values.completedSteps[$1.id] ?? .distantPast)
                 }
@@ -393,6 +456,13 @@ struct RoutineStore {
         }
     }
 
+    /// The first-day rule: on the day a routine is made, a time whose part of the day had already ended is not shown.
+    private func endedBeforeCreation(_ slot: RoutineSlot, on day: RoutineDay, createdAt: Date) -> Bool {
+        guard day == RoutineDay(createdAt, calendar: calendar), let end = slot.firstDayEnd,
+              let instant = day.instant(at: end, in: calendar) else { return false }
+        return createdAt > instant
+    }
+
     private func ensureRecordable(_ values: RoutineProgress, now: Date) throws {
         guard values.skippedAt == nil else { throw RoutineError.invalid("Reopen this skipped occurrence first.") }
         guard values.scheduledDay <= RoutineDay(now, calendar: calendar) else {
@@ -476,7 +546,18 @@ struct RoutineStore {
         var result = spec
         result.title = result.title.trimmingCharacters(in: .whitespacesAndNewlines)
         result.startDay = result.startDay ?? defaultStart
-        result.steps = result.steps.map { RoutineStep(id: $0.id, title: $0.title.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        result.steps = result.steps.map { step in
+            let amount = step.amount?.trimmingCharacters(in: .whitespacesAndNewlines)
+            var times: [UUID]? = nil
+            if let slotIDs = step.slotIDs {
+                var unique = Set<UUID>()
+                times = slotIDs.filter { unique.insert($0).inserted }
+            }
+            return RoutineStep(id: step.id, title: step.title.trimmingCharacters(in: .whitespacesAndNewlines),
+                               amount: amount?.isEmpty == false ? amount : nil, slotIDs: times)
+        }
+        // An empty list of times, or one that names every time, means every time.
+        result.keepStepsOnExistingTimes()
         var seen = Set<UUID>()
         result.tagKeys = result.tagKeys.filter { seen.insert($0).inserted }
         if !result.tagKeys.isEmpty {

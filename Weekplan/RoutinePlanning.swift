@@ -109,11 +109,31 @@ struct RoutineSlot: Codable, Equatable, Identifiable {
         if let context, !context.isEmpty { return context }
         return daypart.rawValue
     }
+
+    /// The minute of the day after which this time can no longer be done on the day the routine is made.
+    /// A clock time lasts an hour; Morning ends at noon and Afternoon at 5 PM. nil means it lasts all day.
+    var firstDayEnd: Int? {
+        if let minutes { return minutes + 60 < 1_440 ? minutes + 60 : nil }
+        switch daypart {
+        case .morning: return 12 * 60
+        case .afternoon: return 17 * 60
+        case .evening, .beforeBed, .anytime: return nil
+        }
+    }
 }
 
 struct RoutineStep: Codable, Equatable, Identifiable {
     var id: UUID = UUID()
     var title: String
+    /// Free text such as "2 tablets" or "500 mg". It is shown as written and never read, counted or checked.
+    var amount: String? = nil
+    /// The times this step belongs to. nil means every time of the routine.
+    var slotIDs: [UUID]? = nil
+
+    func belongs(to slotID: UUID) -> Bool {
+        guard let slotIDs else { return true }
+        return slotIDs.contains(slotID)
+    }
 }
 
 struct RoutineSpec: Codable, Equatable {
@@ -138,6 +158,21 @@ struct RoutineSpec: Codable, Equatable {
         (startDay.map { day >= $0 } ?? true) && (endDay.map { day <= $0 } ?? true) && rule.includes(day)
     }
 
+    /// The steps that belong to one time, in list order.
+    func steps(for slotID: UUID) -> [RoutineStep] {
+        steps.filter { step in step.belongs(to: slotID) }
+    }
+
+    /// A step whose times were all removed belongs to every time again, so nothing silently disappears.
+    mutating func keepStepsOnExistingTimes() {
+        let ids = Set(slots.map(\.id))
+        for index in steps.indices {
+            guard let current = steps[index].slotIDs else { continue }
+            let kept = current.filter { ids.contains($0) }
+            steps[index].slotIDs = kept.isEmpty || Set(kept) == ids ? nil : kept
+        }
+    }
+
     func validate() throws {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw RoutineError.invalid("Enter a routine name.")
@@ -156,6 +191,16 @@ struct RoutineSpec: Codable, Equatable {
             $0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }) {
             throw RoutineError.invalid("Give each step a name.")
+        }
+        let slotIDs = Set(slots.map(\.id))
+        for step in steps {
+            if let times = step.slotIDs, times.isEmpty || !Set(times).isSubset(of: slotIDs) {
+                let name = step.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw RoutineError.invalid("Choose a time for \(name).")
+            }
+            if let amount = step.amount, amount.count > 40 {
+                throw RoutineError.invalid("Use 40 characters or fewer for an amount.")
+            }
         }
         if let startDay, let endDay, endDay < startDay {
             throw RoutineError.invalid("The end date must be on or after the start date.")
@@ -208,10 +253,13 @@ struct RoutineOccurrence: Identifiable, Equatable {
         "\(routineID.uuidString)/\(day.rawValue)/\(slotID.uuidString)"
     }
 
-    var completedStepCount: Int { spec.steps.filter { completedSteps[$0.id] != nil }.count }
+    /// The steps of this time only. A time without its own steps is ticked once, like a routine without steps.
+    var steps: [RoutineStep] { spec.steps(for: slot.id) }
+
+    var completedStepCount: Int { steps.filter { completedSteps[$0.id] != nil }.count }
 
     var nextUncheckedStep: RoutineStep? {
-        spec.steps.first { completedSteps[$0.id] == nil }
+        steps.first { completedSteps[$0.id] == nil }
     }
 
     /// Step timestamps survive relaunch. The occurrence key breaks ties between simultaneous updates.
@@ -220,7 +268,7 @@ struct RoutineOccurrence: Identifiable, Equatable {
             guard occurrence.isScheduled, occurrence.scheduledDay == today,
                   occurrence.completedAt == nil, occurrence.skippedAt == nil,
                   occurrence.nextUncheckedStep != nil,
-                  let lastCheck = occurrence.spec.steps.compactMap({ occurrence.completedSteps[$0.id] }).max()
+                  let lastCheck = occurrence.steps.compactMap({ occurrence.completedSteps[$0.id] }).max()
             else { return nil }
             return (occurrence, lastCheck)
         }.max { ($0.1, $0.0.id) < ($1.1, $1.0.id) }?.0
@@ -251,5 +299,99 @@ enum RoutineError: LocalizedError {
         case .missing: return "This routine is no longer available."
         case .collision: return "This routine already has an occurrence on that day."
         }
+    }
+}
+
+/// What sort of list or routine something is. A type only sets defaults; it never changes the kind.
+enum ItemType: String, Codable, CaseIterable, Identifiable {
+    case shopping, packing, medicine, personalCare, workout, chores
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .shopping: return "Shopping"
+        case .packing: return "Packing"
+        case .medicine: return "Medicine"
+        case .personalCare: return "Personal care"
+        case .workout: return "Workout"
+        case .chores: return "Chores"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .shopping: return "basket"
+        case .packing: return "suitcase"
+        case .medicine: return "pills"
+        case .personalCare: return "sparkles"
+        case .workout: return "figure.strengthtraining.traditional"
+        case .chores: return "house"
+        }
+    }
+}
+
+enum TypeSource: String, Codable {
+    case recognised, person
+}
+
+extension RoutineSpec {
+    /// The icon rule: a symbol the person chose, otherwise the type's glyph, otherwise the routine arrows.
+    func displaySymbol(type: ItemType?) -> String {
+        if symbol != "repeat" { return symbol }
+        return type?.symbol ?? "repeat"
+    }
+}
+
+/// Which times of a routine notify, and how. Stored on the routine's definition, not in its dated spec,
+/// so a change applies at once.
+struct RoutineNotifyChoice: Codable, Equatable {
+    enum Mode: String, Codable {
+        case timedOnly, everyTime, off
+    }
+
+    var mode: Mode
+    /// nil means no follow-up; otherwise 30, 60 or 120.
+    var followUpMinutes: Int?
+    /// true means notification text names neither the routine nor its steps.
+    var privateText: Bool
+    var timeSensitive: Bool
+    /// Times the person turned off one by one.
+    var silentSlotIDs: [UUID]
+
+    init(mode: Mode = .timedOnly, followUpMinutes: Int? = nil, privateText: Bool = false,
+         timeSensitive: Bool = false, silentSlotIDs: [UUID] = []) {
+        self.mode = mode
+        self.followUpMinutes = followUpMinutes
+        self.privateText = privateText
+        self.timeSensitive = timeSensitive
+        self.silentSlotIDs = silentSlotIDs
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try fields.decodeIfPresent(Mode.self, forKey: .mode) ?? .timedOnly
+        followUpMinutes = try fields.decodeIfPresent(Int.self, forKey: .followUpMinutes)
+        privateText = try fields.decodeIfPresent(Bool.self, forKey: .privateText) ?? false
+        timeSensitive = try fields.decodeIfPresent(Bool.self, forKey: .timeSensitive) ?? false
+        silentSlotIDs = try fields.decodeIfPresent([UUID].self, forKey: .silentSlotIDs) ?? []
+    }
+
+    /// Defaults when a routine is made: Timed only, except Medicine (every time, a follow-up after 1 hr,
+    /// private text) and a routine the person asked to be reminded about (every time).
+    static func defaults(for type: ItemType?, remindMe: Bool = false) -> Self {
+        if type == .medicine { return Self(mode: .everyTime, followUpMinutes: 60, privateText: true) }
+        return Self(mode: remindMe ? .everyTime : .timedOnly)
+    }
+
+    /// After a type change, only the values that still equal the old type's defaults follow the new type.
+    func adjusted(from oldType: ItemType?, to newType: ItemType?) -> Self {
+        let old = Self.defaults(for: oldType)
+        let new = Self.defaults(for: newType)
+        var result = self
+        if mode == old.mode { result.mode = new.mode }
+        if followUpMinutes == old.followUpMinutes { result.followUpMinutes = new.followUpMinutes }
+        if privateText == old.privateText { result.privateText = new.privateText }
+        return result
     }
 }

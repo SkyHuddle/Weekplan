@@ -675,7 +675,7 @@ struct HistoryScreen: View {
         let state = occurrence.status(asOf: today)
         let timing = routineTiming(occurrence)
         let date = day.formatted(date: .complete, time: .omitted)
-        let progress = state == .partial ? "\(occurrence.completedStepCount) of \(occurrence.spec.steps.count) steps" : nil
+        let progress = state == .partial ? "\(occurrence.completedStepCount) of \(occurrence.steps.count) steps" : nil
         let summary = [timing, progress].compactMap { $0 }.joined(separator: " · ")
         let metadata = [kind == .all ? "Routine" : nil, summary,
                         group == .thisWeek || group == .older ? day.formatted(date: .abbreviated, time: .omitted) : nil]
