@@ -1288,6 +1288,10 @@ struct WeekplanScreen: View {
         return pieces
     }
 
+    private var agendaTransition: AnyTransition {
+        .asymmetric(insertion: .opacity, removal: .identity)
+    }
+
     private func todayAgenda(for date: Date, schedule: [Date: [Entry]]) -> some View {
         let pinLine = bandOverlap
         return VStack(alignment: .leading, spacing: 0) {
@@ -1345,14 +1349,18 @@ struct WeekplanScreen: View {
             if !overdue.isEmpty {
                 fromEarlierCard(overdue, on: date)
             }
+            // Once the check has held, remove the old card in place. The remaining
+            // cards still animate their layout without passing through its labels.
             ForEach(Array(parts.enumerated()), id: \.element.label) { position, part in
                 daypartCard(part, on: date, next: next, now: now, addsTask: position == 0,
                             dayEnd: dayEnd.flatMap { daypartLabel(minutes: $0) == part.label ? $0 : nil })
                     .zIndex(part.layer)
+                    .transition(agendaTransition)
             }
             if parts.isEmpty {
                 TodayCard { todayAddRow(on: date) }
                     .zIndex(Double(TodayDaypart.order.count + 1))
+                    .transition(agendaTransition)
             }
             if planned.isEmpty && occurrences.isEmpty && overdue.isEmpty {
                 emptyHint
@@ -1360,6 +1368,7 @@ struct WeekplanScreen: View {
             if !done.isEmpty {
                 doneCard(done, on: date)
                     .zIndex(Double(TodayDaypart.order.count + 2))
+                    .transition(agendaTransition)
             }
         }
     }
@@ -1584,10 +1593,19 @@ struct WeekplanScreen: View {
                             .modifier(SavedRowWash(landing: wash, id: entry.key))
                             .transition(.opacity)
                     }
-                    if addsTask {
-                        Line().padding(.leading, TodayMetrics.leadingColumn)
-                        todayAddRow(on: date)
+                    // Keep a local slot in each card so Add is revealed below
+                    // the tasks as the card grows, never over a moving task title.
+                    VStack(spacing: 0) {
+                        if addsTask {
+                            VStack(spacing: 0) {
+                                Line().padding(.leading, TodayMetrics.leadingColumn)
+                                todayAddRow(on: date)
+                            }
+                            .transition(agendaTransition)
+                        }
                     }
+                    .clipped()
+                    .contentShape(.interaction, Rectangle())
                     if let dayEnd {
                         TodayDayEndRow(time: clockLabel(dayEnd, on: date, calendar: calendar)) {
                             // Suggest the next half hour after the day's last time, no earlier than 6:00 PM.
