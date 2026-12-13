@@ -9,6 +9,12 @@ How to use it:
 - Sizes S, M, L and XL are relative. There are no dates.
 - "Never parallel" groups are listed at the end of each section. Two packages from one group never run at the same time.
 
+## Work in progress
+
+Branches with work that is pushed but not merged. Remove a line when its branch merges.
+
+- **`wp/routine-logic`** (12 December 2026), four commits on `simulator-preview`. Spec: [`specs/routines-and-recognised-lists-spec.md`](specs/routines-and-recognised-lists-spec.md); the owner approved all five of its decisions on 12 December 2026. Built: routine steps that belong to some times and carry free-text amounts; the six recognised types (Shopping, Packing, Medicine, Personal care, Workout, Chores) with remembered corrections; the routine capture fixes; a pure notification planner that delivers nothing yet. No new screens. CI run 49041575206 passed on 12 December 2026. Not merged. It covers parts of the spec's new packages R1-28 and R1-30 (a), which the list below does not name yet.
+
 ## Foundations
 
 - [ ] **F00** Land the redesign (S). Needs: nothing. Wait for a green run on `today-redesign`, owner screenshot review, then a pull request from `today-redesign` into `simulator-preview` (a fast-forward). Tag `archive/today-redesign`. After this, `simulator-preview` is the integration branch.

@@ -183,7 +183,7 @@ Specs: [`specs/borrowed-1-spec.md`](specs/borrowed-1-spec.md) (M2 to M7) and [`s
 
 | Topic | Decision | Code | Status |
 |---|---|---|---|
-| Essentials strip | One optional strip on Today only, off until a tracker is turned on; one 44 pt row between the week strip and the first card; water and steps first; at most four items. Draft rules in [`specs/essentials-spec.md`](specs/essentials-spec.md). | E5 | Open (draft rules, not decided) |
+| Essentials strip | One optional strip on Today only, off until a tracker is turned on; one 44 pt row between the week strip and the first card; water and steps first; at most four items. Rules in [`specs/essentials-spec.md`](specs/essentials-spec.md). | E5; E2, C3, W1, P2 | Decided (the spec copied on 12 December 2026 records the owner's choice; this row first said "Open") |
 
 ## Known disagreements
 
@@ -202,3 +202,12 @@ Each needs one answer; until then, follow the newer source named here and ask th
 11. **What tapping the title does.** D4 and motion spec section 4 say the title block stays plain and "never becomes a button"; tapping it on another day returns to today. M5 makes the title on Today a button that opens the month (on another day it still returns to today). The borrowed-motion part 1 spec accepts the two meanings and asks to watch for confusion in testing. The current code also uses touch and hold on the title for week, filter and routine shortcuts.
 12. **New routine.** The Settings spec creates routines with the existing editor; M4 creates a new routine from a popover with the minimum, and the routine's own page offers the rest (M4's bridge rule). Follow M4.
 13. **DESIGN.md** (in the repository root) predates these decisions in places: it still describes green completion outside Today, red for destructive actions, the graphite fallback on older iOS and the old Pebble. The specs and this list are newer.
+
+## Added 12 December 2026
+
+Specs copied into [`specs/`](specs/index.md) on 12 December 2026 record decisions made after this list was written. They have not been folded into the tables above; until they are, follow the spec for its topic and ask the owner where it contradicts a row here.
+
+- **Routines and recognised types** ([`specs/routines-and-recognised-lists-spec.md`](specs/routines-and-recognised-lists-spec.md)): on 12 December 2026 the owner approved all five decisions as recommended. Medicine routines notify at every time by default; medicine notifications are private by default; types are not tags; Before bed notifies at 9:30 PM and Anytime has no default time; six types in Release 1 (Shopping, Packing, Medicine, Personal care, Workout, Chores), Watch and read in Release 2. Decided.
+- **Lists** ([`specs/lists-spec.md`](specs/lists-spec.md)): the middle tab becomes Lists (Plan, Lists, Inbox), with Ideas on the same page. This changes the M1 tabs row above. Approved by the owner.
+- **Reminders** ([`specs/reminders-spec.md`](specs/reminders-spec.md)), **habits and focus**, **calendar and week**, **the record and the morning brief**, and the kit-wide **rules** ([`specs/rules.md`](specs/rules.md)): decided on 8 and 9 December 2026; each spec lists its own assumed and open points.
+- **Icon family** ([`specs/icon-family-spec.md`](specs/icon-family-spec.md)): green done marks and a red-banded calendar page with purple retired. This conflicts with the Completion colour and Kind colours rows above. Open until the owner says which wins.
