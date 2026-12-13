@@ -1,4 +1,47 @@
 import SwiftUI
+import UIKit
+
+/// Anchor the hold to the first displayed update. A slow render must not consume
+/// the time the person has to undo. Only the first two refreshes need a display link.
+@MainActor
+private final class CheckDisplay: NSObject {
+    private var arrived: CheckedContinuation<Void, Never>?
+    private var firstFrame = true
+
+    func waitForPresentation() async {
+        await withCheckedContinuation { continuation in
+            arrived = continuation
+            let link = CADisplayLink(target: self, selector: #selector(refresh(_:)))
+            link.add(to: .main, forMode: .common)
+        }
+    }
+
+    @objc private func refresh(_ link: CADisplayLink) {
+        if firstFrame { firstFrame = false; return }
+        link.invalidate()
+        arrived?.resume()
+        arrived = nil
+    }
+}
+
+@MainActor
+final class CompletionPresses {
+    private var down: Set<String> = []
+
+    func update(_ key: String, pressed: Bool) {
+        if pressed { down.insert(key) } else { down.remove(key) }
+    }
+
+    func hold(_ key: String, animation: Duration, duration: Duration) async throws {
+        await CheckDisplay().waitForPresentation()
+        try await Task.sleep(for: animation + duration)
+        // The Button owns release/cancellation. Keep its target pinned while
+        // the finger is still down, even if the normal deadline has passed.
+        while down.contains(key) { try await Task.sleep(for: .milliseconds(16)) }
+    }
+
+    func reset() { down.removeAll() }
+}
 
 /// The checked control still represents this exact saved change until its hold expires.
 struct RoutineMark {

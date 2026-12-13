@@ -205,10 +205,7 @@ final class WeekplanFlowTests: XCTestCase {
         let words = openTypedCapture(in: app)
         words.tap()
         words.typeText("For Huddle, fix signup and email the designer Friday. For family, book dinner. Also save an idea for Bruut about program sharing.")
-        let review = app.buttons["Review"]
-        XCTAssertTrue(review.waitForExistence(timeout: 5))
-        if !review.isHittable { app.swipeUp() }
-        review.tap()
+        submitTypedCapture(in: app)
 
         let addAll = app.buttons["Add all 4"]
         XCTAssertTrue(addAll.waitForExistence(timeout: 12))
@@ -730,9 +727,7 @@ final class WeekplanFlowTests: XCTestCase {
         let words = openTypedCapture(in: app)
         words.tap()
         words.typeText("Add skincare every evening.")
-        let review = app.buttons["Review"]
-        if !review.isHittable { app.swipeUp() }
-        review.tap()
+        submitTypedCapture(in: app)
 
         let approve = app.buttons["Add routine Skincare"]
         XCTAssertTrue(approve.waitForExistence(timeout: 8))
@@ -768,10 +763,7 @@ final class WeekplanFlowTests: XCTestCase {
         let words = openTypedCapture(in: app)
         words.tap()
         words.typeText("Every evening, I want to cleanse my face, apply my serum, and moisturize.")
-        let review = app.buttons["Review"]
-        XCTAssertTrue(review.waitForExistence(timeout: 5))
-        if !review.isHittable { app.swipeUp() }
-        review.tap()
+        submitTypedCapture(in: app)
 
         let approve = app.buttons["Add routine Evening routine"]
         XCTAssertTrue(approve.waitForExistence(timeout: 8))
@@ -851,7 +843,7 @@ final class WeekplanFlowTests: XCTestCase {
     private func openTypedCapture(in app: XCUIApplication) -> XCUIElement {
         continueAfterFailure = false
         let orb = app.buttons["dock.capture"]
-        XCTAssertTrue(orb.waitForExistence(timeout: 12))
+        waitUntilHittable(orb, timeout: 30)
         let type = app.buttons["Type a capture"]
         // The dock's context menu can be slow to appear on a busy simulator; touch and hold again if needed.
         for _ in 0..<3 where !type.exists {
@@ -860,10 +852,39 @@ final class WeekplanFlowTests: XCTestCase {
         }
         XCTAssertTrue(type.exists)
         type.tap()
-        // A multiline SwiftUI field may be exposed as a text view or a text field.
-        let editor = app.descendants(matching: .any)["capture.input"].firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 8), "Typed capture must present an editable input.")
+        return captureEditor(in: app)
+    }
+
+    @MainActor
+    private func captureEditor(in app: XCUIApplication) -> XCUIElement {
+        let editor = app.textViews.matching(identifier: "capture.input").firstMatch
+        waitForCaptureControl(editor)
         return editor
+    }
+
+    @MainActor
+    private func submitTypedCapture(in app: XCUIApplication) {
+        let review = app.buttons.matching(identifier: "capture.submit").firstMatch
+        waitForCaptureControl(review)
+        XCTAssertEqual(review.label, "Review")
+        review.tap()
+    }
+
+    /// During keyboard transitions the simulator can return a snapshot with a null
+    /// window frame. Asking for its hit point throws instead of returning false.
+    /// Require a real, enabled target and only then ask XCTest to hit-test it.
+    @MainActor
+    private func waitForCaptureControl(_ control: XCUIElement) {
+        let deadline = Date().addingTimeInterval(45)
+        repeat {
+            if control.exists {
+                let bounds = control.frame
+                if bounds.minX.isFinite && bounds.minY.isFinite && !bounds.isEmpty &&
+                    control.isEnabled && control.isHittable { return }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        } while Date() < deadline
+        XCTFail("Capture control never became hittable: \(control)")
     }
 
     // MARK: - M01 interaction recordings
@@ -887,14 +908,13 @@ final class WeekplanFlowTests: XCTestCase {
 
     @MainActor
     private func review(_ text: String, in app: XCUIApplication, frames: Bool = false) {
-        let field = openTypedCapture(in: app)
+        let field = app.launchArguments.contains("--preview-type")
+            ? captureEditor(in: app) : openTypedCapture(in: app)
         field.tap()
         if frames { frame(app, "C03-keyboard") }
         field.typeText(text)
         if frames { frame(app, "C05-typed-recognition") }
-        let button = app.buttons["Review"]
-        waitUntilHittable(button)
-        button.tap()
+        submitTypedCapture(in: app)
     }
 
     @MainActor
@@ -975,7 +995,8 @@ final class WeekplanFlowTests: XCTestCase {
 
     @MainActor
     func testM01ReviewMixed() {
-        let app = motionApp()
+        // Isolate mixed routing. Single and partial Undo each start at the dock.
+        let app = motionApp(["--preview-type"])
         review("Call Jo today. Save an idea for Garden sketch. Book tickets.", in: app)
         let batch = app.buttons["Add all 3"]
         waitUntilHittable(batch)
@@ -993,7 +1014,7 @@ final class WeekplanFlowTests: XCTestCase {
 
     @MainActor
     func testM01ReviewFailureRetry() {
-        let app = motionApp(["--preview-review-fail-first"])
+        let app = motionApp(["--preview-type", "--preview-review-fail-first"])
         review("Call Sam today. Send agenda today.", in: app)
         let batch = app.buttons["Add all 2"]
         waitUntilHittable(batch)
@@ -1046,9 +1067,9 @@ final class WeekplanFlowTests: XCTestCase {
     @MainActor
     private func speechFallback(_ reason: String) {
         let app = motionApp(["--preview-speech-\(reason)"])
-        XCTAssertTrue(app.descendants(matching: .any)["capture.issue"].firstMatch.waitForExistence(timeout: 18))
-        let field = app.descendants(matching: .any)["capture.input"].firstMatch
-        waitUntilHittable(field)
+        let issue = app.staticTexts.matching(identifier: "capture.issue").firstMatch
+        XCTAssertTrue(issue.waitForExistence(timeout: 45))
+        let field = captureEditor(in: app)
         frame(app, "C08-\(reason)")
         field.tap()
         if reason == "interrupted" {
@@ -1059,11 +1080,11 @@ final class WeekplanFlowTests: XCTestCase {
         if reason == "interrupted" {
             // Switching back to the scripted voice path must keep the edit intact.
             app.buttons["capture.voice"].tap()
-            waitUntilHittable(field)
+            waitForCaptureControl(field)
             XCTAssertEqual(field.value as? String, "Call Sam tomorrow")
         }
         frame(app, "C06-typing-after-\(reason)")
-        app.buttons["Review"].tap()
+        submitTypedCapture(in: app)
         XCTAssertTrue(app.buttons["Call Sam"].waitForExistence(timeout: 8))
     }
 
@@ -1089,9 +1110,9 @@ final class WeekplanFlowTests: XCTestCase {
         let progress = app.descendants(matching: .any)["plan.openDay.progress"].firstMatch
         waitUntilHittable(mark, timeout: 25)
         frame(app, "T01-before")
-        // A single two-tap event sequence reaches the same hit target during the hold.
-        // Two tap() requests wait for app quiescence between gestures.
-        mark.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
+        // Target the button in one native gesture. Resolving a relative coordinate
+        // repeatedly during event synthesis can outlast the hold on a busy Simulator.
+        mark.doubleTap()
         XCTAssertTrue(mark.waitForExistence(timeout: 5))
         XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
         XCTAssertFalse(app.buttons["plan.done"].exists)
@@ -1154,7 +1175,7 @@ final class WeekplanFlowTests: XCTestCase {
         waitUntilHittable(bed, timeout: 25)
         XCTAssertEqual(routine.value as? String, "2 of 4 steps done")
         frame(app, "RT01-before")
-        bed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
+        bed.doubleTap()
         XCTAssertTrue(bed.waitForExistence(timeout: 5))
         XCTAssertEqual(routine.value as? String, "2 of 4 steps done")
         XCTAssertFalse(schedule.exists)

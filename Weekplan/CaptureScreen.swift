@@ -135,7 +135,6 @@ struct CaptureScreen: View {
         let freshStage: Stage = initialDraft != nil ? .review : launch.mode == .type ? .typing : .listening
         let firstStage: Stage = restored.map { $0.drafts.isEmpty || $0.pendingInput != nil ? .typing : .review } ?? freshStage
         _stage = State(initialValue: firstStage)
-        _fieldFocused = State(initialValue: firstStage == .typing)
         let restoredText = restored?.drafts.isEmpty == true ? restored?.source ?? "" : launch.sourceTitle ?? ""
         _transcript = State(initialValue: restored?.pendingInput ?? restoredText)
         _hasStoredInput = State(initialValue: restored?.pendingInput != nil)
@@ -189,6 +188,7 @@ struct CaptureScreen: View {
     var body: some View {
         GeometryReader { viewport in
             captureScroll
+                .modifier(CaptureWordsReveal(progress: surfaceProgress, moving: inputMode && tileFrame != nil && !reduceMotion))
                 .padding(.top, inputMode ? max(0, 181 - viewport.safeAreaInsets.top) : 0)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     if !inputMode { header }
@@ -218,7 +218,7 @@ struct CaptureScreen: View {
         }
         .background {
             CaptureSurface(progress: surfaceProgress, opening: openingProgress, tile: tileFrame, input: inputMode, typing: stage == .typing,
-                           mood: captureMood, recorder: speech, active: scenePhase == .active && !closing,
+                           mood: captureMood, recorder: speech, active: scenePhase == .active && !closing && !fieldFocused,
                            reduced: reduceMotion)
         }
         .allowsHitTesting(!closing)
@@ -230,6 +230,8 @@ struct CaptureScreen: View {
         .dayseraFeedback(.success, trigger: approvedAt)
         .onAppear {
             guard !closing else { return }
+            // Request focus in the presentation transaction, after the screen is attached.
+            if stage == .typing { fieldFocused = true }
             withAnimation(TodayMotion.settle(reduceMotion)) {
                 surfaceProgress = 1
                 openingProgress = 1
@@ -526,11 +528,20 @@ struct CaptureScreen: View {
                 .padding(.vertical, 6)
                 .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity, minHeight: 50)
+                .background {
+                    // The material can reparent during a glass transition. Keep the real hit
+                    // target and its accessibility frame on the fixed, native button.
+                    Color.clear
+                        .weekplanGlass(in: Capsule(), interactive: false,
+                                       fallback: enabled ? Theme.dayBlue : Theme.todayControl,
+                                       tint: enabled ? Theme.dayBlue : nil)
+                        .captureGlassID("pill", in: barGlass)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 .contentShape(Capsule())
-                .weekplanGlass(in: Capsule(), fallback: enabled ? Theme.dayBlue : Theme.todayControl,
-                               tint: enabled ? Theme.dayBlue : nil)
-                .captureGlassID("pill", in: barGlass)
         }
+        .accessibilityIdentifier("capture.submit")
         .disabled(!enabled)
         .keyboardShortcut(.return, modifiers: .command)
     }
@@ -663,8 +674,9 @@ struct CaptureScreen: View {
         for entry in savedEntries where saved.contains(entry.key) && EntryLifecycle(entry).isActive {
             snapshots[entry.key] = EntrySnapshot(entry)
         }
-        return ApprovalDestination.groups(in: reviewState, calendar: parser.calendar,
-                                          today: parser.today, entries: snapshots)
+        let routines = RoutineStore(context: modelContext, calendar: parser.calendar)
+        return ApprovalDestination.liveGroups(in: reviewState, calendar: parser.calendar,
+                                              today: parser.today, entries: snapshots, store: routines)
     }
 
     private func primaryDestination(_ groups: [ApprovalDestination]) -> ApprovalDestination? {
@@ -716,7 +728,10 @@ struct CaptureScreen: View {
     private var review: some View {
         let groups = destinations
         let primary = primaryDestination(groups)
-        let detail = groups.map { "\(destinationTitle($0)) \($0.ids.count)" }.joined(separator: " · ")
+        let detail = groups.map { group in
+            let name = destinationTitle(group)
+            return groups.count == 1 && group.ids.count == saved.count ? name : "\(name) \(group.ids.count)"
+        }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 8) {
             reviewHeading
             reviewUtilities
@@ -746,6 +761,8 @@ struct CaptureScreen: View {
                 .frame(minHeight: 44)
             }
         }
+        .lineLimit(nil)
+        .multilineTextAlignment(.leading)
         .approvalOverlay(transfer, cancel: cancelApprovalFeedback)
         .onChange(of: reduceMotion) { _, _ in cancelApprovalFeedback() }
         .onChange(of: addedExpanded) { _, expanded in
@@ -761,7 +778,6 @@ struct CaptureScreen: View {
         }
         let prominentApproval = batchApprovalDrafts.isEmpty
         return LazyVStack(alignment: .leading, spacing: 0) {
-            if !rows.isEmpty { Line() }
             ForEach(rows) { draft in
                 if saved.contains(draft.id) {
                     addedRow(draft, group: groups.first { $0.ids.contains(draft.id) })
@@ -769,9 +785,13 @@ struct CaptureScreen: View {
                     reviewRow(at: index, prominentApproval: prominentApproval)
                         .accessibilityFocused($reviewFocus, equals: .draft(draft.id))
                 }
-                Line()
+                if draft.id != rows.last?.id {
+                    Line().padding(.leading, ReviewCard.textInset)
+                }
             }
         }
+        .padding(.horizontal, ReviewCard.inset)
+        .background(ReviewCard())
     }
 
     private func addedRow(_ draft: CaptureDraft, group: ApprovalDestination?) -> some View {
@@ -780,13 +800,9 @@ struct CaptureScreen: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
         return layout {
-            HStack(spacing: 10) {
-                Image(systemName: draft.approvalSymbol)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.nextBlue)
-                    .frame(width: 18)
+            HStack(spacing: ReviewCard.gap) {
+                ReviewKindMark(symbol: draft.approvalSymbol, saved: true)
                     .approvalMark(.draft(draft.id))
-                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     if let entry {
                         Button { receiptEntry = entry } label: {
@@ -817,6 +833,7 @@ struct CaptureScreen: View {
             Text(title).font(Theme.rowTitle)
                 .fixedSize(horizontal: false, vertical: true)
             Text(group.map { "Added · \(destinationTitle($0))" } ?? "Added")
+                .fixedSize(horizontal: false, vertical: true)
                 .font(.footnote)
                 .foregroundStyle(Theme.muted)
         }
@@ -1013,7 +1030,10 @@ struct CaptureScreen: View {
 
     private var batchApprovalDrafts: [CaptureDraft] {
         guard !fixesOnly, drafts.count > 1 else { return [] }
-        return reviewState.eligible.filter { duplicate(for: $0) == nil }
+        let eligible = reviewState.eligible.filter { duplicate(for: $0) == nil }
+        // A lone failed item already has a dedicated Retry action in its row.
+        if eligible.count == 1, let only = eligible.first, failed.contains(only.id) { return [] }
+        return eligible
     }
 
     private func reviewRow(at index: Int, prominentApproval: Bool) -> some View {
@@ -1023,7 +1043,7 @@ struct CaptureScreen: View {
         let swipeApproval: (() -> Void)? = flagged || duplicate != nil || !draft.canApprove ? nil : { approve([draft]) }
         return SwipeRow(leading: "Add", toggle: swipeApproval,
                         delete: { flagDraft(draft.id) }, trailing: "Needs changes",
-                        trailingColor: Theme.surface, trailingForeground: .white) {
+                        trailingColor: Theme.surface, trailingForeground: .white, rowBackground: .clear) {
             DraftReviewRow(
                 draft: $drafts[index], calendar: launch.parser.calendar,
                 duplicate: duplicate, prominentApproval: prominentApproval, timedEntries: savedEntries,
@@ -1056,7 +1076,7 @@ struct CaptureScreen: View {
                 return
             }
             #endif
-            if !closing && stage == .typing && scenePhase != .background && tagEdit == nil { fieldFocused = true }
+            break
         case .receipt:
             break
         case .review:
@@ -1869,31 +1889,29 @@ private struct DraftReviewRow: View {
                 }
                 if showsFieldNotes {
                     fieldNotes
-                        .padding(.leading, 28)
+                        .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : ReviewCard.textInset)
                         .padding(.bottom, 9)
                 }
                 if draft.kind == .plan && draft.ambiguousTime && draft.day != nil {
-                    timeChoices.padding(.leading, 28)
+                    timeChoices.padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : ReviewCard.textInset)
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { if initialEdit { editing = true } }
     }
 
     private var stackedRow: some View {
         VStack(alignment: .leading, spacing: 0) {
             draftSummary
-            compactAction.padding(.leading, 28)
+            compactAction.padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : ReviewCard.textInset)
         }
     }
 
     private var draftSummary: some View {
         Button { editing = true } label: {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.muted)
-                    .frame(width: 18)
+            HStack(alignment: .center, spacing: ReviewCard.gap) {
+                ReviewKindMark(symbol: symbol, saved: false)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
@@ -1937,12 +1955,15 @@ private struct DraftReviewRow: View {
     }
 
     private var editor: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
+        let heading = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return VStack(alignment: .leading, spacing: 8) {
+            heading {
                 Label("\(position) · \(kind)", systemImage: symbol)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Theme.muted)
-                Spacer(minLength: 0)
+                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 Button {
                     editing = false
                     clearFlag()
@@ -1979,7 +2000,7 @@ private struct DraftReviewRow: View {
                 }
             }
         }
-        .padding(.bottom, 8)
+        .padding(.vertical, 8)
     }
 
     private var showsFieldNotes: Bool {
@@ -2320,6 +2341,7 @@ private struct ReviewSaveButtonStyle: ButtonStyle {
             .font(.system(size == .primary ? .subheadline : .footnote, weight: .semibold))
             .foregroundStyle(foreground)
             .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, size == .primary ? 17 : 10)
             .padding(.vertical, 7)
             .frame(minWidth: 44, minHeight: size == .primary ? 48 : 32)
@@ -2338,6 +2360,24 @@ extension EnvironmentValues {
     var captureTileFrame: CGRect? {
         get { self[CaptureTileFrameKey.self] }
         set { self[CaptureTileFrameKey.self] = newValue }
+    }
+}
+
+// The editor remains mounted and can receive keystrokes throughout the rise. Only the words
+// wait for the tile to clear the label. Keyboard and inset controls do not share this modifier.
+private struct CaptureWordsReveal: AnimatableModifier {
+    static let crest: CGFloat = 0.82
+    var progress: CGFloat
+    let moving: Bool
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let visible = min(1, max(0, (progress - Self.crest) / (1 - Self.crest)))
+        content.opacity(moving ? Double(visible) : 1)
     }
 }
 
@@ -2366,7 +2406,7 @@ private struct CaptureSurface: View, Animatable {
             let collapse = input && !reduced && destination != nil
             let start = destination ?? .zero
             // Rise on a darkening full canvas, then join the crest. Only closing contracts the canvas.
-            let rise = collapse ? min(1, max(0, opening)) : 1
+            let rise = collapse ? min(1, max(0, opening / CaptureWordsReveal.crest)) : 1
             let fraction = collapse ? min(1, max(0, progress + 1 - opening)) : 1
             let width = start.width + (proxy.size.width - start.width) * fraction
             let height = start.height + (proxy.size.height - start.height) * fraction
@@ -2391,7 +2431,8 @@ private struct CaptureSurface: View, Animatable {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: fraction >= 1 ? 0 : 20 + 30 * sqrt(fraction),
                                                  style: .continuous))
-                    .opacity(Double(min(1, fraction / 0.28) * rise))
+                    // Cover Today from the first typed frame, including the keyboard's first layout.
+                    .opacity(Double(min(1, fraction / 0.28)))
                     if input {
                         CaptureFace(mood: mood, size: start.width + (58 - start.width) * fraction * rise,
                                     recorder: recorder, active: active)
@@ -2400,7 +2441,7 @@ private struct CaptureSurface: View, Animatable {
                 }
                 .frame(width: width, height: height)
                 .position(mid)
-                .opacity(collapse ? 1 : Double(progress))
+                .opacity(collapse ? 1 : Double(reduced ? progress : min(1, progress + 1 - opening)))
             }
         }
         .allowsHitTesting(false)
@@ -2493,8 +2534,8 @@ private struct CaptureTextView: UIViewRepresentable {
 
     func updateUIView(_ view: CaptureEditor, context: Context) {
         context.coordinator.owner = self
-        view.accessibilityLabel = label
-        view.accessibilityHint = placeholder
+        if view.accessibilityLabel != label { view.accessibilityLabel = label }
+        if view.accessibilityHint != placeholder { view.accessibilityHint = placeholder }
         if view.text != text && view.markedTextRange == nil {
             context.coordinator.updating = true
             view.text = text

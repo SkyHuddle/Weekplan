@@ -77,6 +77,7 @@ struct WeekplanScreen: View {
     private struct RetryCheck { let action: () -> Void }
     @State private var retryCheck: RetryCheck?
     @State private var completionIntent: DayseraFeedback = .light
+    @State private var completionPresses = CompletionPresses()
     @State private var taskTimers: [UUID: Task<Void, Never>] = [:]
     @State private var routineTimers: [String: Task<Void, Never>] = [:]
     @State private var pebbleTimer: Task<Void, Never>?
@@ -405,7 +406,9 @@ struct WeekplanScreen: View {
             #if DEBUG
             guard demo else { return }
             let arguments = ProcessInfo.processInfo.arguments
-            if arguments.contains(where: { $0.hasPrefix("--preview-speech-") }) {
+            if arguments.contains("--preview-type") {
+                capture = launch(voice: false)
+            } else if arguments.contains(where: { $0.hasPrefix("--preview-speech-") }) {
                 capture = launch(voice: true, simulateSpeech: true)
             } else if usesTodayPreview {
                 if let mood = previewArgument("--preview-pebble") {
@@ -974,6 +977,8 @@ struct WeekplanScreen: View {
                         .padding(.bottom, dockHeight + 64)
                     }
                     .coordinateSpace(name: "planViewport")
+                    // Keep the fixed controls clear even while the blue scrim is fading in.
+                    .mask { Rectangle().padding(.top, TodayMetrics.controlSize - TodayMetrics.topBarLift) }
                     .scrollIndicators(.hidden)
                     .task(id: savedLanding?.token) { await revealSaved(proxy) }
                     .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
@@ -1588,7 +1593,9 @@ struct WeekplanScreen: View {
         Button { finishTaskRow(entry) } label: {
             leadingCircle(completed: EntryLifecycle(entry).isComplete)
         }
-        .buttonStyle(TodayPressStyle(scale: 0.9))
+        .buttonStyle(TodayPressStyle(scale: 0.9, pressChanged: { pressed in
+            completionPresses.update(entry.key.uuidString, pressed: pressed)
+        }))
         .accessibilityLabel(isFinishing(entry) ? "Reopen \(entry.title)" : "Mark \(entry.title) done")
         .accessibilityValue(isFinishing(entry) ? "Done" : "Not done")
         .accessibilityIdentifier("plan.task.toggle.\(entry.key.uuidString)")
@@ -1934,11 +1941,17 @@ struct WeekplanScreen: View {
         return VStack(alignment: .leading, spacing: 0) {
             if separated { Line().padding(.leading, TodayMetrics.leadingColumn) }
             HStack(alignment: large ? .top : .center, spacing: 0) {
-                Button { tickRoutine(occurrence) } label: {
+                Button {
+                    // Never turn a delayed release of Undo into a check of the next step.
+                    if let mark, tickingRoutines[occurrence.id]?.token != mark.token { return }
+                    tickRoutine(occurrence)
+                } label: {
                     // A step tick fills the circle, then it empties again for the next step.
                     leadingCircle(completed: mark != nil)
                 }
-                .buttonStyle(TodayPressStyle(scale: 0.9))
+                .buttonStyle(TodayPressStyle(scale: 0.9, pressChanged: { pressed in
+                    completionPresses.update(occurrence.id, pressed: pressed)
+                }))
                 .disabled(!canRecord)
                 .accessibilityLabel(mark.map { "Undo " + ($0.step?.title ?? title) } ??
                     (steps.isEmpty || next == nil ? "Complete \(title)" : "Check off \(next?.title ?? title)"))
@@ -2072,7 +2085,10 @@ struct WeekplanScreen: View {
             }
             confirmedPulse(.light)
             routineTimers[id] = Task { @MainActor in
-                do { try await Task.sleep(for: TodayMotion.routineTickHold) } catch { return }
+                do {
+                    try await completionPresses.hold(id, animation: .milliseconds(reduceMotion ? 250 : 150),
+                                                     duration: TodayMotion.routineTickHold)
+                } catch { return }
                 guard !Task.isCancelled, tickingRoutines[id]?.token == mark.token else { return }
                 routineTimers[id] = nil
                 withAnimation(reduceMotion ? nil : TodayMotion.relocate(false)) { tickingRoutines[id] = nil }
@@ -2340,13 +2356,16 @@ struct WeekplanScreen: View {
                 .frame(width: leadingColumnWidth, height: 44, alignment: .leading)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(TodayPressStyle(scale: 0.9))
+        .buttonStyle(TodayPressStyle(scale: 0.9, pressChanged: { pressed in
+            completionPresses.update(entry.key.uuidString, pressed: pressed)
+        }))
         .accessibilityLabel(isFinishing(entry) ? "Reopen \(entry.title)" : "Mark \(entry.title) done")
         .accessibilityValue(isFinishing(entry) ? "Done" : "Not done")
         .accessibilityIdentifier("plan.task.toggle.\(entry.key.uuidString)")
     }
 
     private func clearHolds() {
+        completionPresses.reset()
         for timer in taskTimers.values { timer.cancel() }
         for timer in routineTimers.values { timer.cancel() }
         taskTimers.removeAll()
@@ -2383,7 +2402,10 @@ struct WeekplanScreen: View {
         taskTimers[key]?.cancel()
         finishingRows[key] = stamp
         taskTimers[key] = Task { @MainActor in
-            do { try await Task.sleep(for: TodayMotion.hold) } catch { return }
+            do {
+                try await completionPresses.hold(key.uuidString, animation: .milliseconds(reduceMotion ? 250 : 200),
+                                                 duration: TodayMotion.hold)
+            } catch { return }
             guard !Task.isCancelled, finishingRows[key] == stamp else { return }
             taskTimers[key] = nil
             withAnimation(reduceMotion ? nil : TodayMotion.relocate(false)) {

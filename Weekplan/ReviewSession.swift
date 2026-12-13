@@ -45,13 +45,41 @@ struct ApprovalDestination: Identifiable, Equatable {
     let ids: [UUID]
     var id: Target { target }
 
+    /// Navigation requires a visible occurrence, even when a restored receipt
+    /// still records the original approval. Share one projection per start week.
+    @MainActor
+    static func liveGroups(in review: ReviewState, calendar: Calendar, today: Date,
+                           entries: [UUID: EntrySnapshot], store: RoutineStore) -> [Self] {
+        let now = RoutineDay(today, calendar: calendar)
+        var windows: [RoutineDay: [UUID: RoutineDay]] = [:]
+        var dates: [UUID: Date] = [:]
+        for draft in review.drafts where review.approved.contains(draft.id) {
+            guard let spec = draft.routine else { continue }
+            let start = max(now, spec.startDay ?? now)
+            guard let end = start.adding(days: 7) else { continue }
+            if windows[start] == nil {
+                var first: [UUID: RoutineDay] = [:]
+                let rows = (try? store.occurrences(from: start, through: end)) ?? []
+                for row in rows where row.completedAt == nil && row.skippedAt == nil {
+                    first[row.routineID] = min(first[row.routineID] ?? end, row.scheduledDay)
+                }
+                windows[start] = first
+            }
+            dates[draft.id] = windows[start]?[draft.id]?.date(in: calendar)
+        }
+        return groups(in: review, calendar: calendar, today: today, entries: entries, liveRoutineDates: dates)
+    }
+
     static func groups(in review: ReviewState, calendar: Calendar, today: Date,
-                       entries: [UUID: EntrySnapshot]) -> [Self] {
+                       entries: [UUID: EntrySnapshot], liveRoutineDates: [UUID: Date]? = nil) -> [Self] {
         var order: [Target] = []
         var members: [Target: [UUID]] = [:]
         for draft in review.drafts where review.approved.contains(draft.id) {
             let target: Target
-            if let routine = draft.routine {
+            if draft.routine != nil, let liveRoutineDates {
+                guard let date = liveRoutineDates[draft.id] else { continue }
+                target = .day(calendar.startOfDay(for: date))
+            } else if let routine = draft.routine {
                 let first = routine.startDay ?? RoutineDay(today, calendar: calendar)
                 // Supported schedules are daily or a subset of weekdays.
                 guard let date = (0..<7).compactMap({ first.adding(days: $0) })

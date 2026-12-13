@@ -194,6 +194,31 @@ private func verifyApprovalDestinations() throws {
     precondition(restored.pending.map(\.id) == [c.id])
     let surviving = try TagStore(context: reopened.mainContext).approvedKeys(in: batch)
     precondition(Set(surviving) == [a.id, b.id])
+    // A restored receipt survives changes to the occurrence it originally opened.
+    let routines = RoutineStore(context: reopened.mainContext, calendar: calendar)
+    let day = RoutineDay(monday, calendar: calendar)
+    var daily = CaptureDraft(kind: .plan, title: "Stretch", day: monday)
+    daily.routine = RoutineSpec(title: daily.title, startDay: day, endDay: day.adding(days: 1))
+    let routineBatch = UUID()
+    let pending = ReviewState(source: "Stretch and call", drafts: [daily, a])
+    let ledger = TagStore(context: reopened.mainContext)
+    _ = ledger.saveReviewed([daily], batch: routineBatch, source: nil, demo: false,
+                            review: pending, calendar: calendar, routineNow: monday)
+    let records = try reopened.mainContext.fetch(FetchDescriptor<ReviewSession>())
+    let receipt = records.first { $0.key == routineBatch }!.review!
+    func live() -> [ApprovalDestination] {
+        ApprovalDestination.liveGroups(in: receipt, calendar: calendar, today: monday,
+                                       entries: [:], store: routines)
+    }
+    precondition(live().map(\.target) == [.day(monday)])
+    let firstOccurrence = try routines.occurrences(on: day).first!
+    _ = try routines.toggle(firstOccurrence, stepID: nil, now: monday)
+    let tuesday = day.adding(days: 1)!
+    precondition(live().map(\.target) == [.day(calendar.startOfDay(for: tuesday.date(in: calendar)!))])
+    let secondOccurrence = try routines.occurrences(on: tuesday).first!
+    _ = try routines.skip(secondOccurrence, now: monday)
+    precondition(live().isEmpty && groups(receipt).map(\.target) == [.day(monday)])
+    precondition(receipt.approved == [daily.id] && receipt.pending.map(\.id) == [a.id])
     print("Review counts, mixed destinations, retry, durable partial saves and removal of the last Friday passed.")
 }
 

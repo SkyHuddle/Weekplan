@@ -58,15 +58,47 @@ private struct TravelingApprovalMark: View {
     let from: CGRect
     let to: CGRect
     @State private var arrived = false
+    @Environment(\.dayseraContrast) private var contrast
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.footnote.weight(.semibold))
+            .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.white)
-            .frame(width: 24, height: 24)
+            .frame(width: 26, height: 26)
             .background(Theme.dayBlue, in: Circle())
+            .overlay { Circle().strokeBorder(.white.opacity(contrast == .increased ? 1 : 0.25), lineWidth: 1) }
             .position(x: arrived ? to.midX : from.midX, y: arrived ? to.midY : from.midY)
             .onAppear { withAnimation(TodayMotion.handoff(false)) { arrived = true } }
+    }
+}
+
+/// Shared column widths keep the row mark directly below the destination tray.
+struct ReviewCard: View {
+    static let inset: CGFloat = 12
+    static let icon: CGFloat = 34
+    static let gap: CGFloat = 10
+    static let textInset = icon + gap
+    @Environment(\.dayseraContrast) private var contrast
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
+        shape.fill(Theme.todayCard)
+            .overlay { shape.strokeBorder(contrast == .increased ? .white : Theme.line, lineWidth: 1) }
+            .allowsHitTesting(false)
+    }
+}
+
+struct ReviewKindMark: View {
+    let symbol: String
+    let saved: Bool
+    @Environment(\.dayseraContrast) private var contrast
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 16, weight: .medium))
+            .foregroundStyle(contrast == .increased ? .white : saved ? Theme.nextBlue : Theme.muted)
+            .frame(width: ReviewCard.icon, height: ReviewCard.icon)
+            .accessibilityHidden(true)
     }
 }
 
@@ -79,42 +111,52 @@ struct AddedSummary: View {
     @Environment(\.dayseraContrast) private var contrast
 
     var body: some View {
-        Button(action: toggle) {
-            HStack(spacing: 12) {
-                Image(systemName: "tray")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(count == 0 ? Theme.muted : .white)
-                    .frame(width: 34, height: 34)
-                    .background(count == 0 ? Theme.raised : Theme.dayBlue, in: Circle())
-                    .approvalMark(.added)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Added · \(count)").font(.subheadline.weight(.semibold))
-                    Text(detail)
-                        .font(.footnote)
-                        .foregroundStyle(contrast == .increased ? .white : Theme.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .contentTransition(.opacity)
-                .animation(reduceMotion ? TodayMotion.handoff(true) : nil, value: count)
-                Spacer(minLength: 0)
-                Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                    .font(.caption.weight(.semibold))
-                    .opacity(count == 0 ? 0 : 1)
+        ZStack {
+            if count == 0 {
+                // Keep the empty destination readable without advertising a disabled action.
+                summary
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("review.added")
+            } else {
+                Button(action: toggle) { summary }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Added · \(count)")
+                    .accessibilityValue(detail)
+                    .accessibilityHint(expanded ? "Hide saved items" : "Show saved items and Undo actions")
+                    .accessibilityIdentifier("review.added")
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-            .background(Theme.todayCard, in: RoundedRectangle(cornerRadius: 19))
-            .overlay {
-                RoundedRectangle(cornerRadius: 19)
-                    .strokeBorder(contrast == .increased ? .white : Theme.line, lineWidth: 1)
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .disabled(count == 0)
-        .accessibilityLabel("Added · \(count)")
-        .accessibilityValue(detail)
-        .accessibilityHint(expanded ? "Hide saved items" : "Show saved items and Undo actions")
-        .accessibilityIdentifier("review.added")
+        .animation(reduceMotion ? TodayMotion.handoff(true) : nil, value: count == 0)
+    }
+
+    private var summary: some View {
+        HStack(spacing: ReviewCard.gap) {
+            Image(systemName: "tray")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(count == 0 && contrast != .increased ? Theme.muted : .white)
+                .frame(width: ReviewCard.icon, height: ReviewCard.icon)
+                .accessibilityHidden(true)
+                .background(count == 0 ? Theme.raised : Theme.dayBlue, in: Circle())
+                .approvalMark(.added)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Added · \(count)").font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(contrast == .increased ? .white : Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .contentTransition(.opacity)
+            .animation(reduceMotion ? TodayMotion.handoff(true) : nil, value: count)
+            Spacer(minLength: 0)
+            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                .font(.caption.weight(.semibold))
+                .opacity(count == 0 ? 0 : 1)
+        }
+        .padding(ReviewCard.inset)
+        .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+        .background(ReviewCard())
+        .contentShape(Rectangle())
     }
 }
