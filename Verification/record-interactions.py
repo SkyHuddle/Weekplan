@@ -27,7 +27,7 @@ def complete_movie(source):
 
 
 selected, attachments, output = map(Path, sys.argv[1:])
-expected = {name for name in selected.read_text().splitlines() if name.startswith("testM01")}
+expected = set(selected.read_text().splitlines())
 if not expected:
     sys.exit(0)
 
@@ -44,10 +44,12 @@ for test in manifest:
             continue
         if not complete_movie(source):
             continue
-        target = output / (name + source.suffix)
-        shutil.copyfile(source, target)
+        # Keep all recordings in the attachment archive. Only duplicate the
+        # named motion journeys in the smaller standalone movie artifact.
+        if name.startswith("testM01"):
+            shutil.copyfile(source, output / (name + source.suffix))
         recorded.add(name)
-        print(f'{name}: {item["deviceName"]}, {source.name} ({target.stat().st_size} bytes)')
+        print(f'{name}: {item["deviceName"]}, {source.name} ({source.stat().st_size} bytes)')
         break
 
 if expected - recorded:

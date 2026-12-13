@@ -229,7 +229,6 @@ jobs:
             available_destination
           fi
           xcrun simctl terminate "$WEEKPLAN_SIMULATOR" app.weekplan.ios || true
-          result="$RUNNER_TEMP/weekplan-tests.xcresult"
           test_options=(-parallel-testing-enabled NO -test-timeouts-enabled YES
             -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 480
             CODE_SIGN_IDENTITY=- ONLY_ACTIVE_ARCH=YES)
@@ -268,19 +267,42 @@ jobs:
             sed -i '' 's/<TestAction /<TestAction systemAttachmentLifetime="keepNever" userAttachmentLifetime="keepNever" /' "$scheme"
             export TEST_RUNNER_WEEKPLAN_SCREENSHOTS=0
           else
-            printf '%s\n' "${methods[@]}" > "$RUNNER_TEMP/weekplan-selected-tests.txt"
             # Retain per-test system recordings even when the test succeeds.
             scheme=Weekplan.xcodeproj/xcshareddata/xcschemes/Weekplan-CI.xcscheme
             sed -i '' 's/<TestAction /<TestAction systemAttachmentLifetime="keepAlways" userAttachmentLifetime="keepAlways" /' "$scheme"
           fi
-          for method in "${methods[@]}"; do
-            test_options+=("-only-testing:WeekplanFlowTests/WeekplanFlowTests/$method")
+          printf '%s\n' "${methods[@]}" > "$RUNNER_TEMP/weekplan-selected-tests.txt"
+          # Bound the lifetime of XCTest's recording session and the Simulator
+          # services. Keep the same device, installed runtime and build products.
+          diagnostics() {
+            date -u
+            vm_stat || true
+            sysctl vm.swapusage || true
+            df -h "$RUNNER_TEMP" || true
+            ps -axo rss,comm | sort -nr | head -12 || true
+          }
+          status=0
+          for ((start=0; start<${#methods[@]}; start+=10)); do
+            if (( start > 0 )); then
+              xcrun simctl shutdown "$WEEKPLAN_SIMULATOR"
+              xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
+              available_destination
+              TEST_ACTION=test-without-building
+            fi
+            diagnostics
+            batch=("${test_options[@]}")
+            for method in "${methods[@]:start:10}"; do
+              batch+=("-only-testing:WeekplanFlowTests/WeekplanFlowTests/$method")
+            done
+            # Continue collecting evidence after assertion failures but never
+            # let a later successful batch hide an earlier nonzero exit.
+            xcodebuild -project Weekplan.xcodeproj -scheme Weekplan-CI -configuration Debug \
+              -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
+              "${batch[@]}" -resultBundlePath "$RUNNER_TEMP/weekplan-tests-$start.xcresult" \
+              OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" "$TEST_ACTION" || status=$?
+            diagnostics
           done
-          xcodebuild -project Weekplan.xcodeproj -scheme Weekplan-CI -configuration Debug \
-            -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
-            "${test_options[@]}" \
-            -resultBundlePath "$result" \
-            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" "$TEST_ACTION"
+          exit "$status"
 
       - name: Upload interaction test log
         if: always()
@@ -296,18 +318,21 @@ jobs:
         timeout-minutes: 8
         shell: bash
         run: |
-          result="$RUNNER_TEMP/weekplan-tests.xcresult"
-          if [[ -d "$result" ]]; then
-            xcrun xcresulttool get test-results summary --path "$result" || true
-            xcrun xcresulttool export attachments --path "$result" --output-path interaction-screenshots || true
-          fi
-          # Simulator app crashes are written on the host; keep any from this job with the screenshots.
           shopt -s nullglob
+          for result in "$RUNNER_TEMP"/weekplan-tests-*.xcresult; do
+            xcrun xcresulttool get test-results summary --path "$result" || true
+            xcrun xcresulttool export attachments --path "$result" --output-path "${result%.xcresult}-attachments" || true
+          done
+          # Simulator app crashes are written on the host; keep any from this job with the screenshots.
           reports=(~/Library/Logs/DiagnosticReports/Weekplan*)
           if (( ${#reports[@]} )); then
             mkdir -p interaction-screenshots/crash-reports
             cp "${reports[@]}" interaction-screenshots/crash-reports/
             echo "::warning::Found ${#reports[@]} Weekplan crash report(s)"
+          fi
+
+          if [[ -f "$RUNNER_TEMP/weekplan-selected-tests.txt" ]]; then
+            python3 Verification/collect-interactions.py "$RUNNER_TEMP" interaction-screenshots
           fi
 
       - name: Verify motion recording coverage
