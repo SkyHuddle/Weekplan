@@ -572,24 +572,10 @@ struct CaptureScreen: View {
         } label: {
             Text(showsVoiceCapture ? "Stop" : submitLabel)
                 .font(.body.weight(.semibold))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 6)
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity, minHeight: 50)
-                .background {
-                    // The material can reparent during a glass transition. Keep the real hit
-                    // target and its accessibility frame on the fixed, native button.
-                    Color.clear
-                        .weekplanGlass(in: Capsule(), interactive: false,
-                                       fallback: enabled ? Theme.dayBlue : Theme.todayControl,
-                                       tint: enabled ? Theme.dayBlue : nil)
-                        .captureGlassID("pill", in: barGlass)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-                .contentShape(Capsule())
         }
+        // Keep title and opaque fill in the same button layer. A glass background can
+        // reparent above its title when the keyboard changes the inset.
+        .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true, appearance: .accent))
         .accessibilityIdentifier("capture.submit")
         .disabled(!enabled)
         .keyboardShortcut(.return, modifiers: .command)
@@ -2504,6 +2490,11 @@ private struct CaptureSurface: View, Animatable {
             }
             let collapse = input && !reduced && destination != nil
             let start = destination ?? .zero
+            // Keep the typing canvas opaque while the native keyboard enters. Under
+            // Reduce Motion, fade the wave and face with the words above that canvas.
+            let fadeArtwork = reduced && typing
+            let artworkOpacity = fadeArtwork ? Double(opening) : 1
+            let surfaceOpacity = reduced && !typing ? progress : min(1, progress + 1 - opening)
             // Rise on a darkening full canvas, then join the crest. Only closing contracts the canvas.
             let rise = collapse ? min(1, max(0, opening / CaptureWordsReveal.crest)) : 1
             let fraction = collapse ? min(1, max(0, progress + 1 - opening)) : 1
@@ -2526,6 +2517,7 @@ private struct CaptureSurface: View, Animatable {
                             CaptureWave(edge: edge, compact: typing ? 1 : 0, active: active && !reduced,
                                         recorder: recorder)
                                 .animation(reduced ? nil : TodayMotion.settle(false), value: typing)
+                                .opacity(artworkOpacity)
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: fraction >= 1 ? 0 : 20 + 30 * sqrt(fraction),
@@ -2536,11 +2528,12 @@ private struct CaptureSurface: View, Animatable {
                         CaptureFace(mood: mood, size: start.width + (58 - start.width) * fraction * rise,
                                     recorder: recorder, active: active)
                             .position(x: faceX, y: faceY)
+                            .opacity(artworkOpacity)
                     }
                 }
                 .frame(width: width, height: height)
                 .position(mid)
-                .opacity(collapse ? 1 : Double(reduced ? progress : min(1, progress + 1 - opening)))
+                .opacity(collapse ? 1 : Double(surfaceOpacity))
             }
         }
         .allowsHitTesting(false)
