@@ -94,6 +94,7 @@ struct WeekplanScreen: View {
     @State private var routineIssue: String?
     @State private var previewScroll: String?
     @State private var tickingRoutines: [String: RoutineMark] = [:]
+    @State private var savingRoutine: RoutineOccurrence?
     /// 0 at the top of Today, 1 once the list has scrolled under the pinned band.
     @State private var bandProgress = 0.0
     /// The greeting rises and its counts roll up from zero on the first open of each day.
@@ -1413,7 +1414,10 @@ struct WeekplanScreen: View {
             .filter { EntryLifecycle($0).isActive || isFinishing($0) }
             .sorted { ($0.minutes ?? 1440, $0.created) < ($1.minutes ?? 1440, $1.created) }
         for entry in visible { parts[daypartLabel(minutes: entry.minutes)]?.tasks.append(entry) }
-        for occurrence in routines where occurrence.skippedAt == nil {
+        for current in routines where current.skippedAt == nil {
+            // SwiftData can publish the new next step before toggle returns its receipt.
+            // Keep the previous row intact until the check and the receipt are ready together.
+            let occurrence = savingRoutine.flatMap { $0.id == current.id ? $0 : nil } ?? current
             let label = daypartLabel(occurrence)
             parts[label]?.routineTotal += 1
             if occurrence.completedAt == nil || heldMark(occurrence) != nil {
@@ -2072,12 +2076,15 @@ struct WeekplanScreen: View {
             guard occurrence.completedAt == nil, occurrence.skippedAt == nil else { return }
             let step = occurrence.nextUncheckedStep
             guard step != nil || occurrence.spec.steps.isEmpty else { return }
-            let receipt = try routineStore.toggle(occurrence, stepID: step?.id)
-            let mark = RoutineMark(step: step, receipt: receipt)
-            let message = step.map { "Checked off " + $0.title } ?? occurrence.spec.title + " completed"
-            withAnimation(TodayMotion.check(reduceMotion)) {
-                feedback = .routine(receipt, message: message)
+            savingRoutine = occurrence
+            let mark = try withAnimation(TodayMotion.check(reduceMotion)) {
+                defer { savingRoutine = nil }
+                let receipt = try routineStore.toggle(occurrence, stepID: step?.id)
+                let mark = RoutineMark(step: step, receipt: receipt)
+                let message = step.map { "Checked off " + $0.title } ?? occurrence.spec.title + " completed"
                 tickingRoutines[id] = mark
+                feedback = .routine(receipt, message: message)
+                return mark
             }
             confirmedPulse(.light)
             routineTimers[id] = Task { @MainActor in
