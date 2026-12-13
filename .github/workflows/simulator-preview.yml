@@ -34,7 +34,7 @@ jobs:
       matrix:
         shard: ${{ fromJSON((inputs.skip_tests || contains(github.event.head_commit.message, '[plan only]') || inputs.shard == 'preview') && '["preview"]' || inputs.shard == 'typed-capture' && '["typed-capture"]' || '["preview","typed-capture"]') }}
     runs-on: macos-26-intel
-    timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || 120 }}
+    timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || (inputs.capture == true && !inputs.skip_tests && 165) || 120 }}
     env:
       PLAN_ONLY: ${{ contains(github.event.head_commit.message, '[plan only]') }}
       PLAN_DIAGNOSTIC: ${{ matrix.shard == 'preview' && contains(github.event.head_commit.message, '[plan diagnostic]') }}
@@ -96,11 +96,23 @@ jobs:
           set -euo pipefail
           xcodebuild -version
           device="$(xcrun simctl list devices booted available -j | python3 -c 'import sys,json; print(next((d["udid"] for group in json.load(sys.stdin)["devices"].values() for d in group if d["name"].startswith("iPhone")), ""))')"
+          if [[ "${{ matrix.shard }}" == typed-capture && "${{ inputs.capture }}" == true ]]; then
+            compact=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          groups = json.load(sys.stdin)["devices"]
+          print(next((d["udid"] for runtime in sorted(groups, reverse=True)
+                      for d in groups[runtime] if d["name"] in ("iPhone 16e", "iPhone 17e")), ""))')
+            if [[ -n "$compact" && "$compact" != "$device" ]]; then
+              xcrun simctl bootstatus "$compact" -b
+              device="$compact"
+            fi
+          fi
           if [[ -z "$device" ]]; then
             device="$(xcrun simctl list devices available -j | python3 -c 'import sys,json; groups=json.load(sys.stdin)["devices"]; phones=[d for runtime in sorted(groups,reverse=True) if ".iOS-" in runtime for d in groups[runtime] if d["name"].startswith("iPhone")]; print(next((d["udid"] for d in phones if d["name"] in ("iPhone 17", "iPhone 16")), phones[0]["udid"] if phones else ""))')"
             test -n "$device"
             xcrun simctl boot "$device"
           fi
+          xcrun simctl list devices available | grep -F "$device"
           echo "WEEKPLAN_SIMULATOR=$device" >> "$GITHUB_ENV"
 
       - name: Build Weekplan and its simulator tests
@@ -206,6 +218,13 @@ jobs:
           bash Verification/capture-screens.sh "$simulator" "$app" screenshots ||
             echo "::warning::Some screens were not captured; see the -unmatched frames"
 
+      - name: Check compact and large phone layouts
+        if: ${{ matrix.shard == 'preview' && inputs.capture == true && !inputs.only }}
+        timeout-minutes: 12
+        continue-on-error: true
+        shell: bash
+        run: bash Verification/capture-sizes.sh "$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app" screenshots
+
       - name: Upload screenshots
         if: ${{ always() && matrix.shard == 'preview' && inputs.capture != false && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         uses: actions/upload-artifact@v4
@@ -217,7 +236,7 @@ jobs:
 
       - name: Run iPhone interaction checks
         if: ${{ !inputs.skip_tests }}
-        timeout-minutes: 60
+        timeout-minutes: 105
         env:
           SHARD: ${{ matrix.shard }}
           CAPTURE: ${{ inputs.capture == false && 'false' || 'true' }}
@@ -240,7 +259,7 @@ jobs:
             # Keep typed capture separate. New tests run on the preview shard by default.
             while IFS= read -r method; do
               case "$method" in
-                testFlaggedDraftSurvivesClosingAndIsExcludedFromBatchApproval|testRoutineCaptureApprovalAndIndependentNextWeek|testRoutineChecklistKeepsStepsVisibleAndUndoesOneChange)
+                testM01Review*|testM01Speech*|testM01Inbox*|testM01LargeText*|testM01ReducedMotion*|testFlaggedDraftSurvivesClosingAndIsExcludedFromBatchApproval|testRoutineCaptureApprovalAndIndependentNextWeek|testRoutineChecklistKeepsStepsVisibleAndUndoesOneChange)
                   group=typed-capture ;;
                 *) group=preview ;;
               esac
@@ -267,6 +286,10 @@ jobs:
             scheme=Weekplan.xcodeproj/xcshareddata/xcschemes/Weekplan-CI.xcscheme
             sed -i '' 's/<TestAction /<TestAction systemAttachmentLifetime="keepNever" userAttachmentLifetime="keepNever" /' "$scheme"
             export TEST_RUNNER_WEEKPLAN_SCREENSHOTS=0
+          else
+            # Retain per-test system recordings even when the test succeeds.
+            scheme=Weekplan.xcodeproj/xcshareddata/xcschemes/Weekplan-CI.xcscheme
+            sed -i '' 's/<TestAction /<TestAction systemAttachmentLifetime="keepAlways" userAttachmentLifetime="keepAlways" /' "$scheme"
           fi
           for method in "${methods[@]}"; do
             test_options+=("-only-testing:WeekplanFlowTests/WeekplanFlowTests/$method")
@@ -275,7 +298,22 @@ jobs:
             -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
             "${test_options[@]}" \
             -resultBundlePath "$result" \
-            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" "$TEST_ACTION"
+            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" "$TEST_ACTION" 2>&1 |
+            if [[ "$CAPTURE" == true ]]; then
+              python3 Verification/record-interactions.py
+            else
+              cat
+            fi
+
+      - name: Upload motion recordings
+        if: ${{ always() && inputs.capture != false && !inputs.skip_tests }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekplan-motion-${{ matrix.shard }}
+          path: motion-recordings/*.mov
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 14
 
       - name: Upload interaction test log
         if: always()
@@ -288,7 +326,7 @@ jobs:
 
       - name: Collect iPhone interaction results
         if: always()
-        timeout-minutes: 3
+        timeout-minutes: 8
         shell: bash
         run: |
           result="$RUNNER_TEMP/weekplan-tests.xcresult"
@@ -311,5 +349,6 @@ jobs:
         with:
           name: ${{ matrix.shard == 'preview' && 'weekplan-interaction-screenshots' || format('weekplan-interaction-screenshots-{0}', matrix.shard) }}
           path: interaction-screenshots/
+          compression-level: 0
           if-no-files-found: ignore
           retention-days: 14
