@@ -217,29 +217,20 @@ jobs:
           if [[ "$SHARD" == typed-capture && "$TEST_ACTION" == test-without-building ]]; then
             xcrun simctl shutdown "$WEEKPLAN_SIMULATOR"
           fi
-          # A booted Simulator can be absent from Xcode destinations. Check
-          # both services before running any tests and recover only that device.
-          xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
-          available_destination() {
-            python3 - "$WEEKPLAN_SIMULATOR" <<'PYTHON'
-          import subprocess, sys
-          try:
-              destinations = subprocess.check_output([
-                  "xcodebuild", "-project", "Weekplan.xcodeproj", "-scheme", "Weekplan-CI",
-                  "-showdestinations"], timeout=150, text=True, stderr=subprocess.STDOUT)
-          except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-              print(error)
-              sys.exit(1)
-          if sys.argv[1] not in destinations:
-              print(destinations)
-              sys.exit(1)
-          PYTHON
+          # SpringBoard can be ready before Xcode has discovered any concrete
+          # devices. Poll for this exact phone, then reboot it once if needed.
+          wait_for_destination() {
+            python3 Verification/wait-for-destination.py "$WEEKPLAN_SIMULATOR"
           }
-          if ! available_destination; then
-            xcrun simctl shutdown "$WEEKPLAN_SIMULATOR" || true
+          prepare_session() {
             xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
-            available_destination
-          fi
+            if ! wait_for_destination; then
+              xcrun simctl shutdown "$WEEKPLAN_SIMULATOR"
+              xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
+              wait_for_destination
+            fi
+          }
+          prepare_session
           xcrun simctl terminate "$WEEKPLAN_SIMULATOR" app.weekplan.ios || true
           test_options=(-parallel-testing-enabled NO -test-timeouts-enabled YES
             -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 480
@@ -297,8 +288,7 @@ jobs:
           for ((start=0; start<${#methods[@]}; start+=10)); do
             if (( start > 0 )); then
               xcrun simctl shutdown "$WEEKPLAN_SIMULATOR"
-              xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
-              available_destination
+              prepare_session
               TEST_ACTION=test-without-building
             fi
             diagnostics
@@ -309,7 +299,7 @@ jobs:
             # Continue collecting evidence after assertion failures but never
             # let a later successful batch hide an earlier nonzero exit.
             xcodebuild -project Weekplan.xcodeproj -scheme Weekplan-CI -configuration Debug \
-              -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
+              -destination "id=$WEEKPLAN_SIMULATOR" -destination-timeout 120 -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
               "${batch[@]}" -resultBundlePath "$RUNNER_TEMP/weekplan-tests-$start.xcresult" \
               OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" "$TEST_ACTION" || status=$?
             diagnostics
