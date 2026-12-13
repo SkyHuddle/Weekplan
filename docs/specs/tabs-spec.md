@@ -1,6 +1,6 @@
 # Weekplan Inbox and Ideas: build hand-off
 
-> Copied into the repository on 8 December 2026 from the design working folder, unchanged except for links. Decided frames: [`frames/tabs/`](frames/tabs/). The live mock page (`inbox-ideas.html`) and the design tools named below are kept outside the repository; see [the specs index](index.md). Where this spec and [`../decisions.md`](../decisions.md) disagree, the decisions list is newer.
+> Copied into the repository on 8 December 2026 and updated on 12 December 2026 from the design working folder, unchanged except for links. Decided frames: [`frames/tabs/`](frames/tabs/). The live mock page (`inbox-ideas.html`) and the design tools named below are kept outside the repository; see [the specs index](index.md). The sections dated 9 December 2026 (kit v2.16, the `refresh/v41-numo` round) are newer than [`../decisions.md`](../decisions.md) and have no frames in the repository; elsewhere, where this spec and the decisions list disagree, the decisions list is newer.
 
 
 Decided design: `inbox-ideas.html` (section "Decided"), frames in `frames/`. Dark only, cobalt `#085FF6`, iOS 26 Liquid Glass.
@@ -50,10 +50,18 @@ Sizes below are in points (the mock-ups are drawn at 0.8: 35 px = 44 pt). Motion
 | Full swipe right | Accept |
 | Swipe left | Pick a day (grey `#48484D`), Delete (grey `#2E2E32`) |
 | Full swipe left | Opens Pick a day; never deletes |
-| Tap | Item sheet: what was said, Slate's suggestion on a week row, a matching idea to link, Idea and "Add to <day>" |
+| Tap | Item sheet: what was said, Slate's suggestion on a week row, a matching idea to link, Idea and "Add to <day>"; v2.16: a **Kind** row (see below) |
 | Long press | Menu including Mark done (not drawn) |
 
 Accepting: the button fills (Tap), the row holds 0.6 s for undo (Hold), fades (Out), the list closes (Settle), the count rolls. Accept all: the same on each row, 40 ms apart. The last item plays the success haptic and Slate's proud hop once.
+
+### Kind row in the item sheet (owner, December 9, 2026; kit v2.16)
+The Inbox item sheet (`components.inbox_item_sheet`) gains one row under the source line: **Kind**, its value the item's kind (Task, Idea,
+On Groceries, Routine) and a chevron. A tap opens the same kind menu as the capture review (`components.kind_menu`, rules §16, task spec
+*Capture review*): single choice with the cobalt check. Choosing Idea makes it an idea and the sheet becomes the idea's (it leaves Inbox, the
+count rolls, receipt “Saved as an idea · Undo”); a list puts it on that list (“Added to Groceries · Undo”); a routine opens the routine
+sheet with the title filled in (nothing saved until Done). Undo puts the item back in Inbox with its suggestion. Release 1. VoiceOver:
+“Kind, Task, button”.
 
 ### Select
 Header becomes All, "2 selected", Done (cobalt). Rows get select circles; accept buttons hide. The tab bar and Slate give way to a glass bar: Accept, Today, Pick a day, Idea, Delete. The bar takes a darker glass base (`rgba(16,16,22,.74)`) for 4.5:1 labels.

@@ -1,6 +1,6 @@
 # Weekplan first run: hand-off
 
-> Copied into the repository on 8 December 2026 from the design working folder, unchanged except for links. Decided frames: [`frames/first-run/`](frames/first-run/). The live mock page (`first-run.html`) and the design tools named below are kept outside the repository; see [the specs index](index.md). Where this spec and [`../decisions.md`](../decisions.md) disagree, the decisions list is newer.
+> Copied into the repository on 8 December 2026 and updated on 12 December 2026 from the design working folder, unchanged except for links. Decided frames: [`frames/first-run/`](frames/first-run/). The live mock page (`first-run.html`) and the design tools named below are kept outside the repository; see [the specs index](index.md). The sections dated 9 December 2026 (kit v2.16, the `refresh/v41-numo` round) are newer than [`../decisions.md`](../decisions.md) and have no frames in the repository; elsewhere, where this spec and the decisions list disagree, the decisions list is newer.
 
 
 Pictures: `first-run.html`, section Decided (frames D-01 to D-16), and the live I6 demo. Frames are in `frames/`.
@@ -94,6 +94,12 @@ The total is about 3.4 s, roughly 2 s more than C1 alone.
 - `tipsShown`: H2 uses TipKit with display frequency daily.
 
 The greeting reveal already stores its day in `todayGreetingRevealDay`.
+
+## Note from the Numo round (owner, December 9, 2026)
+
+First run is **not** reopened: no full-dump invitation, no new step. Two kit-wide behaviours reach it unchanged: the first “Say it” is capture
+one, so while listening and before any word, the one example line shows under the meter (rules §23; it goes when words arrive, as in
+D-13); and “Type it” shows the typed hint under “Adding to …” while the field is empty (task spec, typed sheet).
 
 ## Open checks
 

@@ -1,10 +1,10 @@
 # Design specs
 
-The agreed design specs, copied on 8 December 2026 out of a temporary working folder so they survive. They are the source for every UI package. Read the spec for your package before you write code, and name the frames you cover in your pull request.
+The agreed design specs, copied on 8 December 2026 out of a temporary working folder so they survive, and brought up to date on 12 December 2026 (eight specs added; the essentials, task, tabs and first-run specs updated). They are the source for every UI package. Read the spec for your package before you write code, and name the frames you cover in your pull request.
 
-- Decisions and their status, across all specs: [`../decisions.md`](../decisions.md). It is newer than the specs and lists where they disagree.
+- Decisions and their status, across all specs: [`../decisions.md`](../decisions.md). It is newer than the specs copied on 8 December and lists where they disagree; the specs added or updated on 12 December are newer than it in places (each says so at the top).
 - Every spec uses the shared motion tokens from [`motion-spec.md`](motion-spec.md) (Tap, Settle, Glide, Out, In, Count up, Hold, Slate body, Reduced).
-- Frames are PNG renders from the design pages, drawn at 0.8 of the phone (35 px = 44 pt, a 402 pt wide phone). Only the decided frames are kept. The motion and borrowed-motion film strips are stored at half size with a 256-colour palette; the full-size originals stay outside the repository.
+- Frames are PNG renders from the design pages, drawn at 0.8 of the phone (35 px = 44 pt, a 402 pt wide phone). Only the decided frames are kept, and only for the specs copied on 8 December; the specs added on 12 December have no frames here (their pages and frames stay outside the repository, see below). The motion and borrowed-motion film strips are stored at half size with a 256-colour palette; the full-size originals stay outside the repository.
 - Sample data in every frame is fictional: Monday, 7 December 2026, 8:42 AM, 11 tasks and 1 routine.
 - Specs were written for "iOS 26". The floor stays iOS 26, but iOS 27 has shipped since; re-check any API marked unverified.
 
@@ -23,7 +23,15 @@ The agreed design specs, copied on 8 December 2026 out of a temporary working fo
 | [`celebrate-spec.md`](celebrate-spec.md) | Slate's celebrations: Y3 Wave every day, Y6 Takeover for the week and the first task, the Celebrations setting and the frequency rule; replacement text for motion spec section 6. | Y3, Y6, Y5 | Decided; Small (Y5) assumed | [`frames/celebrate/`](frames/celebrate/) |
 | [`borrowed-1-spec.md`](borrowed-1-spec.md) | Six accepted motion pieces: the result lands in the sentence, the running routine chip, the popover from the plus (and when to use a sheet), pull down for the month, the tick press squash, row swipes with physics and Undo receipts. | M2 to M7 (M1 not chosen) | Decided | [`frames/borrowed-1/`](frames/borrowed-1/) |
 | [`borrowed-2-spec.md`](borrowed-2-spec.md) | Seven accepted motion pieces: the task sheet that fills in, the weekly wrap, collapsing into Slate, the bar riding the keyboard, the idea card zoom, the connect pill, hold to delete. | M8 to M14, H5 | Decided | [`frames/borrowed-2/`](frames/borrowed-2/) |
-| [`essentials-spec.md`](essentials-spec.md) | Release 2 essentials strip on Today (water, steps and later trackers): placement, size, icons that fill, captions with "as of" times, colours, at most four items, tap behaviour, order. | E5 | **Draft**: rules only, not decided by the owner | none yet |
+| [`essentials-spec.md`](essentials-spec.md) | Release 2 essentials strip on Today (water, steps and later trackers): placement, size, icons that fill, captions with "as of" times, colours, the pace line, at most four items, tap behaviour, order, the water and steps sheets. | E2, C3, W1, P2, E5 | Decided (8 December); some points assumed. Replaces the draft copied earlier | none in the repository |
+| [`habits-focus-spec.md`](habits-focus-spec.md) | Release 2 habits on Today, the habit sheets, the weekly pace line, focus started from a task, the session, rounds and breaks, the strip items for habits and focus; yesterday stays tickable (9 December). | H1, HI1, GR3, C1 to C5, N1 to N3, S1 to S3, F2, P1, P2, B1, B2, D1 to D4, O1 to O5 | Decided (8 December); some points assumed | none in the repository |
+| [`calendar-week-spec.md`](calendar-week-spec.md) | Connecting the calendar, how events read, overlaps and their warnings, the week view. | K1, K4 to K12, KA2, KM1, X3, XM1 to XM3, V2, VN1, VN2 | Decided (8 December); some points settled by the coordinator for the owner | none in the repository |
+| [`brief-record-spec.md`](brief-record-spec.md) | "Why this happened" (the change record opened from every Undo receipt) and the morning brief. | Y1, Y2, Y4, Y6, Y8 to Y17, Y19 to Y21; B1, B11, B16 to B21 (Y3 dropped) | Decided (8 December); some points settled by the coordinator for the owner | none in the repository |
+| [`icon-family-spec.md`](icon-family-spec.md) | One soft, rendered style for pictorial icons; sizes; the done and to-do marks; the calendar date rule; colours. | CK3, round 32 | Decided set (8 December), but section 8 conflicts with the cobalt-tick and kind-colour rules; ask the owner | none in the repository |
+| [`rules.md`](rules.md) | Kit-wide rules from round v36-core and later (kit v2.16): space above the list, the brief, hues, marks, rows, gestures, dates, Slate, privacy, top three, swipes and chips, Lists, Reminders, the Numo round (9 December). | S1 to S7 and the round's numbered decisions | Owner-approved rules; assumptions marked | none in the repository |
+| [`lists-spec.md`](lists-spec.md) | Lists, version 1: Lists as the middle tab (Plan, Lists, Inbox) with Ideas on the same page, list pages, capture into lists, data model. | L1 | Approved by the owner | none in the repository |
+| [`reminders-spec.md`](reminders-spec.md) | Reminders you can trust: Notify, the notification, the 64-request budget and refills, permission states, deadlines, moving the rest of today, trackers off until turned on, device tests. | round v40 | Decided by the owner on 9 December; open items in section 16 | none in the repository |
+| [`routines-and-recognised-lists-spec.md`](routines-and-recognised-lists-spec.md) | Routines for medicine and care (steps by time, amounts, notify modes, follow-ups, private text) and the six types Slate recognises for lists and routines. | owner decisions 1 to 5 | Approved 12 December; partly built on `wp/routine-logic` (not merged) | none (no mockups yet) |
 
 ## Design sources
 
@@ -106,6 +114,11 @@ These stay in the design working folder and are not committed: they are large, t
 | `v23-celebrate/celebrate.html` | 0.2 MB | Live prototype for [`celebrate-spec.md`](celebrate-spec.md) |
 | `v24-borrowed-a/borrowed-motion-1.html` | 0.4 MB | Live prototype for [`borrowed-1-spec.md`](borrowed-1-spec.md) |
 | `v25-borrowed-b/borrowed-motion-2.html` | 0.4 MB | Live prototype for [`borrowed-2-spec.md`](borrowed-2-spec.md) |
-| `v27-essentials/` (essentials drawings and tools) | | Work in progress when this folder was copied; re-copy the spec and its frames once the owner decides |
-| The product plan page, market research, name research | | Not for the public repository |
+| `v27-essentials/essentials.html` | 3.8 MB | Mock page for [`essentials-spec.md`](essentials-spec.md) |
+| `v28-habits-focus/habits-focus.html` | 2.4 MB | Mock page for [`habits-focus-spec.md`](habits-focus-spec.md) |
+| `v30-calendar-week/calendar-week.html` | 2.4 MB | Mock page for [`calendar-week-spec.md`](calendar-week-spec.md) |
+| `v31-brief-record/brief-record.html` | 2.1 MB | Mock page for [`brief-record-spec.md`](brief-record-spec.md) |
+| `icon-family.html`, the rendered icons, the Blender scene and the owner's reference images | | Working files; the rules are in [`icon-family-spec.md`](icon-family-spec.md) |
+| The kit (`v36-core/kit`, its data, tools and snapshots) and the later rounds (`lists.html`, `reminders.html`, the Numo round) with their frames | | Working files; the rules are in [`rules.md`](rules.md) and the specs above |
+| The product plan page (`v26-plan/`), the engineering plan, the scope audit, market and competitor research, name research | | Not for the public repository |
 | Every other frame (option rounds, explorations) | about 1 GB | Not decided |
