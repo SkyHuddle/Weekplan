@@ -2,7 +2,7 @@ name: iPhone simulator preview
 
 on:
   push:
-    branches: [simulator-preview]
+    branches: [simulator-preview, wp/M01-interaction-motion]
   workflow_dispatch:
     inputs:
       skip_tests:
@@ -34,8 +34,10 @@ jobs:
       matrix:
         shard: ${{ fromJSON((inputs.skip_tests || contains(github.event.head_commit.message, '[plan only]') || inputs.shard == 'preview') && '["preview"]' || inputs.shard == 'typed-capture' && '["typed-capture"]' || '["preview","typed-capture"]') }}
     runs-on: macos-26-intel
-    timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || (inputs.capture == true && !inputs.skip_tests && 195) || 120 }}
+    timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || ((inputs.capture == true || (github.event_name == 'push' && github.ref == 'refs/heads/wp/M01-interaction-motion')) && !inputs.skip_tests && 195) || 120 }}
     env:
+      # Branch pushes have no dispatch inputs. Capture the complete M01 review on both phones.
+      CAPTURE: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/wp/M01-interaction-motion') || inputs.capture == true) && 'true' || 'false' }}
       PLAN_ONLY: ${{ contains(github.event.head_commit.message, '[plan only]') }}
       PLAN_DIAGNOSTIC: ${{ matrix.shard == 'preview' && contains(github.event.head_commit.message, '[plan diagnostic]') }}
     steps:
@@ -96,7 +98,7 @@ jobs:
           set -euo pipefail
           xcodebuild -version
           device="$(xcrun simctl list devices booted available -j | python3 -c 'import sys,json; print(next((d["udid"] for group in json.load(sys.stdin)["devices"].values() for d in group if d["name"].startswith("iPhone")), ""))')"
-          if [[ "${{ matrix.shard }}" == typed-capture && "${{ inputs.capture }}" == true ]]; then
+          if [[ "${{ matrix.shard }}" == typed-capture && "$CAPTURE" == true ]]; then
             compact=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
           groups = json.load(sys.stdin)["devices"]
@@ -198,7 +200,6 @@ jobs:
         timeout-minutes: 105
         env:
           SHARD: ${{ matrix.shard }}
-          CAPTURE: ${{ inputs.capture == false && 'false' || 'true' }}
           ONLY: ${{ inputs.only }}
           TEST_ACTION: ${{ (env.PLAN_DIAGNOSTIC == 'true' || (matrix.shard == 'preview' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]'))) && 'test-without-building' || 'test' }}
         shell: bash
@@ -336,7 +337,7 @@ jobs:
           fi
 
       - name: Verify motion recording coverage
-        if: ${{ always() && inputs.capture != false && !inputs.skip_tests }}
+        if: ${{ always() && env.CAPTURE == 'true' && !inputs.skip_tests }}
         shell: bash
         run: |
           selected="$RUNNER_TEMP/weekplan-selected-tests.txt"
@@ -345,7 +346,7 @@ jobs:
           fi
 
       - name: Upload motion recordings
-        if: ${{ always() && inputs.capture != false && !inputs.skip_tests }}
+        if: ${{ always() && env.CAPTURE == 'true' && !inputs.skip_tests }}
         uses: actions/upload-artifact@v4
         with:
           name: weekplan-motion-${{ matrix.shard }}
@@ -365,7 +366,7 @@ jobs:
           retention-days: 14
 
       - name: Capture the redesigned screens
-        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && matrix.shard == 'preview' && inputs.capture != false && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && matrix.shard == 'preview' && env.CAPTURE == 'true' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -392,7 +393,7 @@ jobs:
             echo "::warning::Some screens were not captured; see the -unmatched frames"
 
       - name: Upload screenshots
-        if: ${{ always() && matrix.shard == 'preview' && inputs.capture != false && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
+        if: ${{ always() && matrix.shard == 'preview' && env.CAPTURE == 'true' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
         uses: actions/upload-artifact@v4
         with:
           name: weekplan-iphone-preview
@@ -403,7 +404,7 @@ jobs:
       # The preview runner already captures the full baseline set. Use the other
       # runner for size extremes once its interactions and their uploads finish.
       - name: Check compact and large phone layouts
-        if: ${{ always() && !cancelled() && inputs.capture == true && !inputs.only && matrix.shard == ((inputs.skip_tests || inputs.shard == 'preview') && 'preview' || 'typed-capture') }}
+        if: ${{ always() && !cancelled() && env.CAPTURE == 'true' && !inputs.only && matrix.shard == ((inputs.skip_tests || inputs.shard == 'preview') && 'preview' || 'typed-capture') }}
         timeout-minutes: 30
         shell: bash
         run: bash Verification/capture-sizes.sh "$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app" phone-sizes
