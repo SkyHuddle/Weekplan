@@ -105,6 +105,14 @@ struct RoutineUndo {
     fileprivate let change: Change
     fileprivate let routineID: UUID
     fileprivate let mutationID: UUID
+
+    func matches(_ occurrence: RoutineOccurrence) -> Bool {
+        mutationID == occurrence.mutationID && routineID == occurrence.routineID
+    }
+
+    func sameMutation(as other: RoutineUndo) -> Bool {
+        mutationID == other.mutationID
+    }
 }
 
 /// All mutations are serialized on the main actor with the other Weekplan writes.

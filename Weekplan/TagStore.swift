@@ -192,6 +192,39 @@ struct TagStore {
         return result
     }
 
+    /// The common case (including a 30-item capture) needs one transaction. If that
+    /// transaction rolls back, isolate the bad draft without losing its siblings.
+    func saveReviewed(_ drafts: [CaptureDraft], batch: UUID, source: Entry?, demo: Bool,
+                      review: ReviewState, calendar: Calendar, routineNow: Date)
+        -> (state: ReviewState, issue: String?) {
+        var state = review
+        var issue: String?
+        var seen = state.approved.union(state.discarded)
+        let candidates = drafts.filter { seen.insert($0.id).inserted }
+        guard !candidates.isEmpty else { return (state, nil) }
+        func commit(_ items: [CaptureDraft]) throws {
+            let result = try save(items, batch: batch, source: source, demo: demo,
+                                  linkedNote: state.sourceNote, sourceKey: state.sourceIdea,
+                                  review: state, calendar: calendar, routineNow: routineNow)
+            if let committed = result.committedReview { state = committed }
+        }
+        do {
+            try commit(candidates)
+        } catch {
+            if candidates.count == 1 {
+                state.failed.insert(candidates[0].id)
+            } else {
+                for draft in candidates {
+                    do { try commit([draft]) }
+                    catch { state.failed.insert(draft.id) }
+                }
+            }
+            do { try storeReview(state, key: batch) }
+            catch { issue = "Couldn’t preserve the review. Keep it open and try again." }
+        }
+        return (state, issue)
+    }
+
     func save(_ drafts: [CaptureDraft], batch: UUID, source: Entry?, demo: Bool,
               linkedNote: String? = nil, sourceKey: UUID? = nil, review: ReviewState? = nil,
               calendar: Calendar = .current, routineNow: Date = .now) throws -> OrganizationReceipt {

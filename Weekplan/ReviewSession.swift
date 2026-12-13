@@ -14,6 +14,11 @@ struct ReviewState: Codable {
     var routineApprovalRevisions: [UUID: UUID]? = nil
     var sourceIdea: UUID?
     var sourceNote: String? = nil
+    // Optional so older reviews still decode. An interrupted correction isn't a new task.
+    var pendingInput: String? = nil
+    var pendingCorrection: Bool? = nil
+    var inputTags: [String]? = nil
+    var inputDay: Date? = nil
 
     var pending: [CaptureDraft] {
         drafts.filter { !approved.contains($0.id) && !discarded.contains($0.id) }
@@ -23,7 +28,70 @@ struct ReviewState: Codable {
         pending.filter { !flagged.contains($0.id) && $0.canApprove }
     }
 
-    var waitingCount: Int { drafts.isEmpty && !source.isEmpty ? 1 : pending.count }
+    var waitingCount: Int {
+        if pendingInput?.isEmpty == false { return max(1, pending.count) }
+        return drafts.isEmpty && !source.isEmpty ? 1 : pending.count
+    }
+}
+
+/// Derive navigation and counts together, in draft order, from surviving approvals.
+/// Each routine contributes one definition ID, regardless of its number of times.
+struct ApprovalDestination: Identifiable, Equatable {
+    enum Target: Hashable {
+        case day(Date), ideas, inbox
+    }
+
+    let target: Target
+    let ids: [UUID]
+    var id: Target { target }
+
+    static func groups(in review: ReviewState, calendar: Calendar, today: Date,
+                       entries: [UUID: EntrySnapshot]) -> [Self] {
+        var order: [Target] = []
+        var members: [Target: [UUID]] = [:]
+        for draft in review.drafts where review.approved.contains(draft.id) {
+            let target: Target
+            if let routine = draft.routine {
+                let first = routine.startDay ?? RoutineDay(today, calendar: calendar)
+                // Supported schedules are daily or a subset of weekdays.
+                guard let date = (0..<7).compactMap({ first.adding(days: $0) })
+                    .first(where: { routine.includes($0) })?.date(in: calendar) else { continue }
+                target = .day(calendar.startOfDay(for: date))
+            } else if let entry = entries[draft.id] {
+                if entry.kind == .idea { target = .ideas }
+                else if let day = entry.day { target = .day(calendar.startOfDay(for: day)) }
+                else { target = .inbox }
+            } else {
+                continue
+            }
+            if members[target] == nil { order.append(target) }
+            members[target, default: []].append(draft.id)
+        }
+        return order.map { Self(target: $0, ids: members[$0, default: []]) }
+    }
+
+    func title(today: Date, calendar: Calendar) -> String {
+        switch target {
+        case .ideas: return "Ideas"
+        case .inbox: return "Inbox"
+        case .day(let day):
+            if calendar.isDate(day, inSameDayAs: today) { return "Today" }
+            let formatter = DateFormatter()
+            formatter.calendar = calendar
+            formatter.timeZone = calendar.timeZone
+            let distance = calendar.dateComponents([.day], from: calendar.startOfDay(for: today), to: day).day ?? 7
+            formatter.setLocalizedDateFormatFromTemplate((1...6).contains(distance) ? "EEEE" : "EEE MMM d")
+            return formatter.string(from: day)
+        }
+    }
+
+    func identifier(calendar: Calendar) -> String {
+        switch target {
+        case .ideas: return "review.show.ideas"
+        case .inbox: return "review.show.inbox"
+        case .day(let date): return "review.show.day.\(RoutineDay(date, calendar: calendar).rawValue)"
+        }
+    }
 }
 
 @Model

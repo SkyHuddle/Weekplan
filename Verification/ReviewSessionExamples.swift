@@ -124,3 +124,77 @@ func verifyDailyPriorities() throws {
 }
 
 try await verifyDailyPriorities()
+
+// Review handoff uses the saved IDs after each individual commit and reversal, including a cold reopen.
+@MainActor
+private func verifyApprovalDestinations() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appendingPathComponent("review-ledger.store")
+    func container() throws -> ModelContainer {
+        try ModelContainer(for: Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self,
+                           RoutineDefinition.self, RoutineRevision.self, RoutineOccurrenceRecord.self,
+                           configurations: ModelConfiguration(url: url))
+    }
+    let model = try container()
+    let store = TagStore(context: model.mainContext)
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+    let monday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 7))!
+    let friday = calendar.date(byAdding: .day, value: 4, to: monday)!
+    func groups(_ state: ReviewState) -> [ApprovalDestination] {
+        ApprovalDestination.groups(in: state, calendar: calendar, today: monday, entries: state.approvalSnapshots)
+    }
+
+    // Atomic happy path, mixed destinations, dropped retry taps and duplicate IDs.
+    for size in [1, 2, 4, 10, 30] {
+        let items = (0..<size).map { number in
+            CaptureDraft(kind: number % 3 == 1 ? .idea : .plan, title: "Sample \(size) \(number)",
+                         day: number % 3 == 0 ? monday : nil)
+        }
+        let batch = UUID()
+        let state = ReviewState(source: "Test", drafts: items)
+        let first = store.saveReviewed(items + [items[0]], batch: batch, source: nil, demo: false,
+                                       review: state, calendar: calendar, routineNow: monday)
+        precondition(first.issue == nil && first.state.approved == Set(items.map(\.id)))
+        let retry = store.saveReviewed(items, batch: batch, source: nil, demo: false,
+                                       review: first.state, calendar: calendar, routineNow: monday)
+        let ids = try store.approvedKeys(in: batch)
+        precondition(ids == items.map(\.id) && retry.state.approved == first.state.approved)
+        let destinations = groups(retry.state)
+        precondition(destinations.flatMap(\.ids).count == size)
+        if size >= 4 {
+            precondition(destinations.map(\.target) == [.day(monday), .ideas, .inbox])
+        }
+    }
+
+    let a = CaptureDraft(kind: .plan, title: "Call Sam", day: monday)
+    let b = CaptureDraft(kind: .plan, title: "Book dentist", day: monday)
+    let c = CaptureDraft(kind: .plan, title: "Send agenda", day: friday)
+    var invalid = b
+    invalid.title = ""
+    let batch = UUID()
+    let initial = ReviewState(source: "Two days", drafts: [a, b, c])
+    let partial = store.saveReviewed([a, invalid, c], batch: batch, source: nil, demo: false,
+                                     review: initial, calendar: calendar, routineNow: monday)
+    precondition(partial.state.approved == [a.id, c.id] && partial.state.failed == [b.id])
+    precondition(groups(partial.state).map(\.target) == [.day(monday), .day(friday)])
+    let retried = store.saveReviewed([b], batch: batch, source: nil, demo: false,
+                                     review: partial.state, calendar: calendar, routineNow: monday)
+    var after = retried.state
+    precondition(after.approved.count == 3 && after.failed.isEmpty)
+    after.approved.remove(c.id)
+    let snapshot = after.approvalSnapshots.removeValue(forKey: c.id)!
+    try store.undoApproval(c.id, batch: batch, snapshot: snapshot, review: after)
+    let reopened = try container()
+    let sessions = try reopened.mainContext.fetch(FetchDescriptor<ReviewSession>())
+    let restored = sessions.first { $0.key == batch }!.review!
+    precondition(groups(restored) == [ApprovalDestination(target: .day(monday), ids: [a.id, b.id])])
+    precondition(restored.pending.map(\.id) == [c.id])
+    let surviving = try TagStore(context: reopened.mainContext).approvedKeys(in: batch)
+    precondition(Set(surviving) == [a.id, b.id])
+    print("Review counts, mixed destinations, retry, durable partial saves and removal of the last Friday passed.")
+}
+
+try await verifyApprovalDestinations()
