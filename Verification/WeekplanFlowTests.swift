@@ -1310,6 +1310,46 @@ final class WeekplanFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testM01ContrastLongReview() {
+        let app = motionApp(["--preview-type", "--preview-solid-glass", "--preview-increase-contrast"])
+        review("Call Sam today. Send the meeting notes to the design team today. Book train tickets today. "
+               + "File receipts today. Check the revised conference schedule today. Confirm venue today.", in: app)
+        let batch = app.buttons["Add all 6"]
+        let more = app.buttons["Add more"]
+        let close = app.buttons["Close"]
+        waitUntilHittable(batch, timeout: 25)
+        XCTAssertTrue(close.isHittable)
+        XCTAssertTrue(more.isHittable)
+        frame(app, "A04-long-review")
+
+        let last = app.buttons["Confirm venue"]
+        let addLast = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "Add task Confirm venue to "
+        )).firstMatch
+        // Scroll the actual list even if a larger phone already exposes the last row.
+        app.swipeUp()
+        waitUntilHittable(last, timeout: 20)
+        waitUntilHittable(addLast, timeout: 20)
+        waitUntilHittable(batch)
+        XCTAssertTrue(close.isHittable)
+        XCTAssertTrue(more.isHittable)
+        XCTAssertLessThanOrEqual(last.frame.maxY, batch.frame.minY)
+        frame(app, "A04-last-draft")
+        batch.tap()
+
+        let show = app.buttons["review.show.day.20261206"]
+        waitUntilHittable(show, timeout: 20)
+        app.swipeDown()
+        let added = app.buttons["review.added"]
+        waitUntilHittable(added)
+        XCTAssertEqual(added.label, "Added · 6")
+        frame(app, "A04-batch-added")
+        show.tap()
+        XCTAssertTrue(app.buttons["Mark Call Sam done"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["Mark Confirm venue done"].waitForExistence(timeout: 12))
+    }
+
+    @MainActor
     func testM01Contrast() {
         let app = motionApp(["--preview-solid-glass", "--preview-increase-contrast", "--preview-blue-hour"])
         let routine = routineButton("Morning reset", in: app)

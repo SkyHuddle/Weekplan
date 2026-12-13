@@ -65,26 +65,43 @@ private struct TravelingApprovalMark: View {
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: 26, height: 26)
-            .background(Theme.dayBlue, in: Circle())
+            .background(contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue, in: Circle())
             .overlay { Circle().strokeBorder(.white.opacity(contrast == .increased ? 1 : 0.25), lineWidth: 1) }
             .position(x: arrived ? to.midX : from.midX, y: arrived ? to.midY : from.midY)
             .onAppear { withAnimation(TodayMotion.handoff(false)) { arrived = true } }
     }
 }
 
-/// Shared column widths keep the row mark directly below the destination tray.
-struct ReviewCard: View {
-    static let inset: CGFloat = 12
-    static let icon: CGFloat = 34
-    static let gap: CGFloat = 10
-    static let textInset = icon + gap
-    @Environment(\.dayseraContrast) private var contrast
+/// Match the Plan surface without showing its calendar or underlying dock.
+struct ReviewBackdrop: View {
+    let compact: Bool
+    let bandHeight: CGFloat
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
-        shape.fill(Theme.todayCard)
-            .overlay { shape.strokeBorder(contrast == .increased ? .white : Theme.line, lineWidth: 1) }
+        ZStack(alignment: .top) {
+            Theme.todayCanvas
+            TodayBleed().opacity(compact ? 0 : 1)
+            TodayCompactBand(height: bandHeight).opacity(compact ? 1 : 0)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Shared column widths keep the row mark directly below the destination tray.
+struct ReviewCard: View {
+    static let inset = TodayMetrics.rowInset
+    static let icon: CGFloat = 30
+    static let textInset = TodayMetrics.leadingColumn - inset
+    static let gap = textInset - icon
+
+    var body: some View {
+        // Use Today's solid surface and edge as a backdrop. Swipe actions and
+        // large accessibility labels stay outside the card's clipping mask.
+        TodayCard { Color.clear }
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
@@ -136,16 +153,19 @@ struct AddedSummary: View {
                 .foregroundStyle(count == 0 && contrast != .increased ? Theme.muted : .white)
                 .frame(width: ReviewCard.icon, height: ReviewCard.icon)
                 .accessibilityHidden(true)
-                .background(count == 0 ? Theme.raised : Theme.dayBlue, in: Circle())
+                .background(count == 0 ? Theme.todayControl :
+                            contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue, in: Circle())
                 .approvalMark(.added)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Added · \(count)").font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(detail)
-                    .font(.footnote)
-                    .foregroundStyle(contrast == .increased ? .white : Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(Theme.rowMetadata)
+                        .foregroundStyle(contrast == .increased ? .white : Theme.todayDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .contentTransition(.opacity)
             .animation(reduceMotion ? TodayMotion.handoff(true) : nil, value: count)
@@ -154,8 +174,9 @@ struct AddedSummary: View {
                 .font(.caption.weight(.semibold))
                 .opacity(count == 0 ? 0 : 1)
         }
-        .padding(ReviewCard.inset)
-        .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+        .padding(.horizontal, ReviewCard.inset)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, minHeight: TodayMetrics.rowHeight + 8, alignment: .leading)
         .background(ReviewCard())
         .contentShape(Rectangle())
     }

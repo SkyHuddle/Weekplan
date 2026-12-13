@@ -32,6 +32,7 @@ struct CaptureScreen: View {
     @Environment(\.captureTileFrame) private var tileFrame
     @Environment(\.dayseraReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.dayseraContrast) private var reviewContrast
     @Environment(\.scenePhase) private var scenePhase
     @State private var fieldFocused = false
     @State private var selection: NSRange?
@@ -44,6 +45,11 @@ struct CaptureScreen: View {
     @State private var surfaceProgress: CGFloat = 0
     @State private var openingProgress: CGFloat = 0
     @State private var foregroundReady = false
+    @State private var compactReview = false
+
+    private var reviewBarHeight: CGFloat {
+        TodayMetrics.controlSize - TodayMetrics.topBarLift + 8
+    }
     @State private var recordingID = UUID()
     @ScaledMetric(relativeTo: .title2) private var inputHeight: CGFloat = 106
     @Namespace private var barGlass
@@ -189,12 +195,17 @@ struct CaptureScreen: View {
         GeometryReader { viewport in
             captureScroll
                 .modifier(CaptureWordsReveal(progress: surfaceProgress, moving: inputMode && tileFrame != nil && !reduceMotion))
-                .padding(.top, inputMode ? max(0, 181 - viewport.safeAreaInsets.top) : 0)
+                .padding(.top, inputMode ? max(0, 181 - viewport.safeAreaInsets.top) :
+                            stage == .review ? reviewBarHeight : 0)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if !inputMode { header }
+                    if stage == .receipt { header }
                 }
                 .overlay(alignment: .top) {
-                    if inputMode {
+                    if stage == .review {
+                        reviewBar
+                            .padding(.top, -TodayMetrics.topBarLift)
+                            .accessibilitySortPriority(1)
+                    } else if inputMode {
                         Color.clear.frame(height: 44)
                             .overlay(alignment: .topTrailing) {
                                 if stage == .typing && fieldFocused {
@@ -213,6 +224,11 @@ struct CaptureScreen: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if stage == .review { reviewFooter }
                     if inputMode { inputBar }
+                }
+                .background(alignment: .top) {
+                    if stage == .review {
+                        ReviewBackdrop(compact: compactReview, bandHeight: viewport.safeAreaInsets.top + reviewBarHeight)
+                    }
                 }
                 .opacity(foregroundReady ? 1 : 0)
         }
@@ -238,7 +254,10 @@ struct CaptureScreen: View {
             }
             withAnimation(TodayMotion.enter(reduceMotion)) { foregroundReady = true }
         }
-        .onChange(of: stage) { _, _ in cancelApprovalFeedback() }
+        .onChange(of: stage) { _, _ in
+            compactReview = false
+            cancelApprovalFeedback()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { _ in
             cancelApprovalFeedback()
         }
@@ -317,8 +336,8 @@ struct CaptureScreen: View {
                 case .receipt: receiptView
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, inputMode ? 2 : 24)
+            .padding(.horizontal, stage == .review ? TodayMetrics.sideInset : 20)
+            .padding(.top, inputMode ? 2 : stage == .review ? 10 : 24)
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
@@ -359,13 +378,32 @@ struct CaptureScreen: View {
         }
     }
 
+    private var reviewBar: some View {
+        WeekplanGlassGroup(spacing: 8) {
+            HStack(spacing: 8) {
+                TodayGlassButton(systemImage: "xmark", label: "Close", action: exit)
+                Text(reviewTitle)
+                    .font(Theme.dateTitle(size: 21.25))
+                    .tracking(-0.25)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.85)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityShowsLargeContentViewer { Text(reviewTitle) }
+                reviewMenu
+            }
+        }
+        .frame(height: TodayMetrics.controlSize)
+        .padding(.horizontal, TodayMetrics.sideInset)
+    }
+
     private var header: some View {
         WeekplanGlassGroup(spacing: 10) {
             HStack {
-                if stage == .review { headerButton("Close", alignment: .leading, action: exit) }
                 Spacer()
-                if stage == .review { reviewMenu }
-                if stage == .receipt { headerButton("Done", alignment: .trailing, action: exit) }
+                headerButton("Done", alignment: .trailing, action: exit)
             }
         }
         .foregroundStyle(.white)
@@ -400,12 +438,14 @@ struct CaptureScreen: View {
             Button("Add routine", systemImage: "repeat") { startRoutineEntry() }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.headline)
-                .frame(width: 44, height: 44)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: TodayMetrics.controlSize, height: TodayMetrics.controlSize)
                 .contentShape(Circle())
-                .weekplanGlass(in: Circle(), fallback: Theme.surface)
+                .weekplanGlass(in: Circle(), fallback: Theme.todaySolidControl)
         }
         .accessibilityLabel("Review options")
+        .accessibilityShowsLargeContentViewer { Label("Review options", systemImage: "ellipsis") }
     }
 
     private var captureMood: PebbleMood {
@@ -732,12 +772,10 @@ struct CaptureScreen: View {
             let name = destinationTitle(group)
             return groups.count == 1 && group.ids.count == saved.count ? name : "\(name) \(group.ids.count)"
         }.joined(separator: " · ")
-        return VStack(alignment: .leading, spacing: 8) {
-            reviewHeading
+        return VStack(alignment: .leading, spacing: TodayMetrics.cardSpacing) {
+            reviewSummary
             reviewUtilities
-            AddedSummary(count: saved.count,
-                         detail: detail.isEmpty ? (saved.isEmpty ? "Destinations appear here" : "Saved items") : detail,
-                         expanded: addedExpanded) {
+            AddedSummary(count: saved.count, detail: detail, expanded: addedExpanded) {
                 cancelApprovalFeedback()
                 addedExpanded.toggle()
             }
@@ -763,6 +801,11 @@ struct CaptureScreen: View {
         }
         .lineLimit(nil)
         .multilineTextAlignment(.leading)
+        .onGeometryChange(for: Bool.self) { geometry in
+            geometry.frame(in: .scrollView(axis: .vertical)).minY < -16
+        } action: { scrolled in
+            withAnimation(reduceMotion ? nil : TodayMotion.enter(false)) { compactReview = scrolled }
+        }
         .approvalOverlay(transfer, cancel: cancelApprovalFeedback)
         .onChange(of: reduceMotion) { _, _ in cancelApprovalFeedback() }
         .onChange(of: addedExpanded) { _, expanded in
@@ -825,7 +868,7 @@ struct CaptureScreen: View {
             }
         }
         .padding(.vertical, 8)
-        .frame(minHeight: 61)
+        .frame(minHeight: TodayMetrics.rowHeight + 10)
     }
 
     private func addedTitle(_ title: String, group: ApprovalDestination?) -> some View {
@@ -834,38 +877,42 @@ struct CaptureScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(group.map { "Added · \(destinationTitle($0))" } ?? "Added")
                 .fixedSize(horizontal: false, vertical: true)
-                .font(.footnote)
-                .foregroundStyle(Theme.muted)
+                .font(Theme.rowMetadata)
+                .foregroundStyle(reviewContrast == .increased ? .white : Theme.todayDim)
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    private var reviewHeading: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            let count = reviewState.waitingCount
-            Text(startEditingID != nil && drafts.count == 1 && count == 1
-                 ? (drafts.first?.routine != nil ? "New routine" : drafts.first?.kind == .idea ? "New idea" : "New task")
-                 : count == 0 ? "Review complete" : count == 1 ? "Review 1 item" : "Review \(count) items")
-                .font(.largeTitle.weight(.bold))
-                .tracking(-1)
-                .accessibilityAddTraits(.isHeader)
-            let pending = reviewState.pending
-            let routines = pending.filter { $0.routine != nil }.count
-            let ideas = pending.filter { $0.kind == .idea }.count
-            let tasks = pending.count - routines - ideas
-            if count > 0 {
-                let labels = [
-                    tasks > 0 ? "\(tasks) \(tasks == 1 ? "task" : "tasks")" : nil,
-                    ideas > 0 ? "\(ideas) \(ideas == 1 ? "idea" : "ideas")" : nil,
-                    routines > 0 ? "\(routines) \(routines == 1 ? "routine" : "routines")" : nil
-                ]
-                Text(count >= 5 ? pendingDestinations(pending) : labels.compactMap { $0 }.joined(separator: " · "))
-                    .font(.subheadline).foregroundStyle(Theme.muted)
-            } else if !saved.isEmpty {
-                Text("Open a destination or close to return.")
-                    .font(.subheadline).foregroundStyle(Theme.muted)
-            }
+    private var reviewTitle: String {
+        let count = reviewState.waitingCount
+        if startEditingID != nil, drafts.count == 1, count == 1 {
+            return drafts.first?.routine != nil ? "New routine" : drafts.first?.kind == .idea ? "New idea" : "New task"
+        }
+        return count == 0 ? "Review complete" : count == 1 ? "Review 1 item" : "Review \(count) items"
+    }
+
+    @ViewBuilder
+    private var reviewSummary: some View {
+        let pending = reviewState.pending
+        // Retain the summary line on the last save so the tray stays put.
+        // A completed review describes what was added, excluding discarded drafts.
+        let items = pending.isEmpty ? drafts.filter { saved.contains($0.id) } : pending
+        if !items.isEmpty {
+            let routines = items.filter { $0.routine != nil }.count
+            let ideas = items.filter { $0.kind == .idea }.count
+            let tasks = items.count - routines - ideas
+            let labels = [
+                tasks > 0 ? "\(tasks) \(tasks == 1 ? "task" : "tasks")" : nil,
+                ideas > 0 ? "\(ideas) \(ideas == 1 ? "idea" : "ideas")" : nil,
+                routines > 0 ? "\(routines) \(routines == 1 ? "routine" : "routines")" : nil
+            ]
+            Text(pending.count >= 5 ? pendingDestinations(pending) : labels.compactMap { $0 }.joined(separator: " · "))
+                .font(.headline)
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
         }
     }
 
@@ -874,19 +921,26 @@ struct CaptureScreen: View {
     @ViewBuilder
     private var reviewUtilities: some View {
         if !sourceText.isEmpty || !reviewState.pending.isEmpty {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    transcriptControl
-                    Spacer(minLength: 0)
-                    correctionControl
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    transcriptControl
-                    correctionControl
+            let stacked = VStack(alignment: .leading, spacing: 0) {
+                transcriptControl
+                correctionControl
+            }
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    stacked
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            transcriptControl
+                            Spacer(minLength: 0)
+                            correctionControl
+                        }
+                        stacked
+                    }
                 }
             }
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(Theme.muted)
+            .foregroundStyle(.white)
         }
         if transcriptExpanded, !sourceText.isEmpty {
             VStack(alignment: .leading, spacing: 7) {
@@ -895,13 +949,10 @@ struct CaptureScreen: View {
                     Text(corrections[index]).font(.footnote)
                 }
             }
-            .foregroundStyle(Theme.muted)
-            .padding(.leading, 11)
-            .padding(.vertical, 4)
-            .overlay(alignment: .leading) {
-                Rectangle().fill(Theme.line).frame(width: 1)
-            }
-            .padding(.bottom, 6)
+            .foregroundStyle(.white)
+            .padding(TodayMetrics.rowInset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ReviewCard())
         }
     }
 
@@ -980,34 +1031,54 @@ struct CaptureScreen: View {
 
     private var reviewFooter: some View {
         let eligible = batchApprovalDrafts
+        let large = dynamicTypeSize.isAccessibilitySize
         return Group {
             if let primary = primaryDestination(destinations) {
                 showDestination(primary)
-                    .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true))
+                    .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true, appearance: .accent))
+                    .padding(7)
+                    .weekplanGlass(in: RoundedRectangle(cornerRadius: 31, style: .continuous),
+                                   interactive: false, fallback: Theme.todaySolidControl)
             } else if eligible.isEmpty {
                 addMoreButton
-                    .weekplanGlass(in: Capsule(), fallback: Theme.surface)
+                    .padding(.vertical, 3)
+                    .weekplanGlass(in: Capsule(), fallback: Theme.todaySolidControl)
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        addMoreButton.fixedSize(horizontal: true, vertical: false)
-                        batchApprovalButton(eligible)
-                    }
-                    VStack(alignment: .leading, spacing: 5) {
-                        addMoreButton
-                        batchApprovalButton(eligible)
+                let stacked = VStack(spacing: 5) {
+                    addMoreButton
+                    batchApprovalButton(eligible)
+                }
+                Group {
+                    if large {
+                        stacked
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                addMoreButton.fixedSize(horizontal: true, vertical: false)
+                                batchApprovalButton(eligible)
+                            }
+                            stacked
+                        }
                     }
                 }
                 .padding(7)
                 .frame(maxWidth: .infinity)
-                .weekplanGlass(in: RoundedRectangle(cornerRadius: 31), interactive: false, fallback: Theme.surface)
+                .weekplanGlass(in: RoundedRectangle(cornerRadius: 31, style: .continuous),
+                               interactive: false, fallback: Theme.todaySolidControl)
             }
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 18)
+        .padding(.horizontal, TodayMetrics.sideInset)
         .padding(.top, 8)
         .padding(.bottom, 5)
         .frame(maxWidth: .infinity)
+        .background {
+            GeometryReader { proxy in
+                TodayDockScrim(height: proxy.size.height + 28)
+                    .offset(y: -28)
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     private var addMoreButton: some View {
@@ -1024,7 +1095,7 @@ struct CaptureScreen: View {
         let prefix = saved.isEmpty && flaggedPending.isEmpty && discarded.isEmpty && eligible.count == drafts.count
             ? "Add all" : "Add remaining"
         return Button("\(prefix) \(eligible.count)") { approve(eligible) }
-            .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true))
+            .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true, appearance: .accent))
             .disabled(replacedControl && eligible.contains(where: { justChanged.contains($0.id) }))
     }
 
@@ -1823,6 +1894,7 @@ private struct DraftReviewRow: View {
     let split: () -> Void
     let save: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.dayseraContrast) private var reviewContrast
     @State private var editing = false
 
     private var detail: Text {
@@ -1915,16 +1987,16 @@ private struct DraftReviewRow: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
-                        .font(.subheadline.weight(.semibold))
+                        .font(Theme.rowTitle)
                         .fixedSize(horizontal: false, vertical: true)
                     summary
-                        .font(.footnote)
-                        .foregroundStyle(Theme.muted)
+                        .font(Theme.rowMetadata)
+                        .foregroundStyle(reviewContrast == .increased ? .white : Theme.todayDim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 61, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: TodayMetrics.rowHeight + 10, alignment: .leading)
             .contentShape(Rectangle())
         }
         .accessibilityLabel(title)
@@ -2133,7 +2205,7 @@ private struct DraftReviewRow: View {
             Text(compactActionTitle)
                 .multilineTextAlignment(.center)
         }
-        .buttonStyle(ReviewSaveButtonStyle(appearance: prominentApproval ? .filled : .quiet))
+        .buttonStyle(ReviewSaveButtonStyle(appearance: prominentApproval ? .accent : .quiet))
         .accessibilityLabel(actionTitle)
         .accessibilityIdentifier(failed ? "review.retry.\(draft.id)" : actionTitle)
         .accessibilityHint(approvalHint)
@@ -2318,12 +2390,14 @@ private struct DraftReviewRow: View {
 
 private struct ReviewSaveButtonStyle: ButtonStyle {
     enum Size { case compact, primary }
-    enum Appearance { case filled, secondary, quiet }
+    enum Appearance { case filled, accent, secondary, quiet }
 
     var size: Size = .compact
     var fillsWidth = false
     var appearance: Appearance = .filled
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.dayseraContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     func makeBody(configuration: Configuration) -> some View {
         let fill: Color
@@ -2332,11 +2406,14 @@ private struct ReviewSaveButtonStyle: ButtonStyle {
         } else {
             switch appearance {
             case .filled: fill = Color(white: configuration.isPressed ? 0.83 : 0.96)
-            case .secondary: fill = Theme.surface.opacity(configuration.isPressed ? 0.65 : 1)
+            case .accent: fill = contrast == .increased || configuration.isPressed ? Theme.strongDayBlue : Theme.dayBlue
+            case .secondary: fill = Theme.todayControl.opacity(configuration.isPressed ? 0.65 : 1)
             case .quiet: fill = configuration.isPressed ? .white.opacity(0.09) : .clear
             }
         }
-        let foreground = enabled ? (appearance == .filled ? Color(white: 0.08) : .white.opacity(0.9)) : Theme.muted
+        let foreground: Color = !enabled ? Theme.muted : appearance == .filled ? Theme.ink :
+            appearance == .quiet && contrast != .increased ? Theme.nextBlue : .white
+        let radius: CGFloat = typeSize.isAccessibilitySize ? 17 : size == .primary ? 24 : 16
         return configuration.label
             .font(.system(size == .primary ? .subheadline : .footnote, weight: .semibold))
             .foregroundStyle(foreground)
@@ -2346,7 +2423,7 @@ private struct ReviewSaveButtonStyle: ButtonStyle {
             .padding(.vertical, 7)
             .frame(minWidth: 44, minHeight: size == .primary ? 48 : 32)
             .frame(maxWidth: fillsWidth ? .infinity : nil)
-            .background(fill, in: Capsule())
+            .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
             .frame(minHeight: 44)
             .contentShape(Rectangle())
     }
