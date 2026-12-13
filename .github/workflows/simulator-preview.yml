@@ -34,7 +34,7 @@ jobs:
       matrix:
         shard: ${{ fromJSON((inputs.skip_tests || contains(github.event.head_commit.message, '[plan only]') || inputs.shard == 'preview') && '["preview"]' || inputs.shard == 'typed-capture' && '["typed-capture"]' || '["preview","typed-capture"]') }}
     runs-on: macos-26-intel
-    timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || (inputs.capture == true && !inputs.skip_tests && 165) || 120 }}
+    timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || (inputs.capture == true && !inputs.skip_tests && 195) || 120 }}
     env:
       PLAN_ONLY: ${{ contains(github.event.head_commit.message, '[plan only]') }}
       PLAN_DIAGNOSTIC: ${{ matrix.shard == 'preview' && contains(github.event.head_commit.message, '[plan diagnostic]') }}
@@ -103,6 +103,7 @@ jobs:
           print(next((d["udid"] for runtime in sorted(groups, reverse=True)
                       for d in groups[runtime] if d["name"] in ("iPhone 16e", "iPhone 17e")), ""))')
             if [[ -n "$compact" && "$compact" != "$device" ]]; then
+              if [[ -n "$device" ]]; then xcrun simctl shutdown "$device"; fi
               xcrun simctl bootstatus "$compact" -b
               device="$compact"
             fi
@@ -116,6 +117,7 @@ jobs:
           echo "WEEKPLAN_SIMULATOR=$device" >> "$GITHUB_ENV"
 
       - name: Build Weekplan and its simulator tests
+        id: build
         if: ${{ matrix.shard == 'preview' && (env.PLAN_DIAGNOSTIC == 'true' || (env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]'))) }}
         shell: bash
         run: |
@@ -191,49 +193,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Capture the redesigned screens
-        if: ${{ matrix.shard == 'preview' && inputs.capture != false && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          simulator="$WEEKPLAN_SIMULATOR"
-          app=app.weekplan.ios
-          xcrun simctl bootstatus "$simulator" -b
-          xcrun simctl ui "$simulator" appearance light
-          xcrun simctl status_bar "$simulator" override --time '9:41' --dataNetwork wifi \
-            --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
-            --batteryState discharging --batteryLevel 100 || true
-          xcrun simctl install "$simulator" "$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app"
-          mkdir -p screenshots
-          # Today in the mock's states: fixed sample week and clock, kept only once the expected text is on screen.
-          bash Verification/capture-today.sh "$simulator" "$app" screenshots ||
-            echo "::warning::Some Today screens were not captured; see the -unmatched frames"
-          xcrun simctl ui "$simulator" appearance light
-          xcrun simctl status_bar "$simulator" override --time '9:41' --dataNetwork wifi \
-            --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
-            --batteryState discharging --batteryLevel 100 || true
-          bash Verification/capture-blue-hour.sh "$simulator" "$app" screenshots
-
-          # The other screens, each kept only once its content is on screen (a cold launch takes 8 to 10 s here).
-          bash Verification/capture-screens.sh "$simulator" "$app" screenshots ||
-            echo "::warning::Some screens were not captured; see the -unmatched frames"
-
-      - name: Check compact and large phone layouts
-        if: ${{ matrix.shard == 'preview' && inputs.capture == true && !inputs.only }}
-        timeout-minutes: 12
-        continue-on-error: true
-        shell: bash
-        run: bash Verification/capture-sizes.sh "$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app" screenshots
-
-      - name: Upload screenshots
-        if: ${{ always() && matrix.shard == 'preview' && inputs.capture != false && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: weekplan-iphone-preview
-          path: screenshots/
-          if-no-files-found: warn
-          retention-days: 14
-
       - name: Run iPhone interaction checks
         if: ${{ !inputs.skip_tests }}
         timeout-minutes: 105
@@ -246,7 +205,29 @@ jobs:
         run: |
           set -euo pipefail
           exec > >(tee "$RUNNER_TEMP/weekplan-tests.log") 2>&1
+          # A booted Simulator can be absent from Xcode destinations. Check
+          # both services before running any tests and recover only that device.
           xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
+          available_destination() {
+            python3 - "$WEEKPLAN_SIMULATOR" <<'PYTHON'
+          import subprocess, sys
+          try:
+              destinations = subprocess.check_output([
+                  "xcodebuild", "-project", "Weekplan.xcodeproj", "-scheme", "Weekplan-CI",
+                  "-showdestinations"], timeout=150, text=True, stderr=subprocess.STDOUT)
+          except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+              print(error)
+              sys.exit(1)
+          if sys.argv[1] not in destinations:
+              print(destinations)
+              sys.exit(1)
+          PYTHON
+          }
+          if ! available_destination; then
+            xcrun simctl shutdown "$WEEKPLAN_SIMULATOR" || true
+            xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
+            available_destination
+          fi
           xcrun simctl terminate "$WEEKPLAN_SIMULATOR" app.weekplan.ios || true
           result="$RUNNER_TEMP/weekplan-tests.xcresult"
           test_options=(-parallel-testing-enabled NO -test-timeouts-enabled YES
@@ -287,6 +268,7 @@ jobs:
             sed -i '' 's/<TestAction /<TestAction systemAttachmentLifetime="keepNever" userAttachmentLifetime="keepNever" /' "$scheme"
             export TEST_RUNNER_WEEKPLAN_SCREENSHOTS=0
           else
+            printf '%s\n' "${methods[@]}" > "$RUNNER_TEMP/weekplan-selected-tests.txt"
             # Retain per-test system recordings even when the test succeeds.
             scheme=Weekplan.xcodeproj/xcshareddata/xcschemes/Weekplan-CI.xcscheme
             sed -i '' 's/<TestAction /<TestAction systemAttachmentLifetime="keepAlways" userAttachmentLifetime="keepAlways" /' "$scheme"
@@ -298,22 +280,7 @@ jobs:
             -destination "id=$WEEKPLAN_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/weekplan-build" \
             "${test_options[@]}" \
             -resultBundlePath "$result" \
-            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" "$TEST_ACTION" 2>&1 |
-            if [[ "$CAPTURE" == true ]]; then
-              python3 Verification/record-interactions.py
-            else
-              cat
-            fi
-
-      - name: Upload motion recordings
-        if: ${{ always() && inputs.capture != false && !inputs.skip_tests }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: weekplan-motion-${{ matrix.shard }}
-          path: motion-recordings/*.mov
-          if-no-files-found: warn
-          compression-level: 0
-          retention-days: 14
+            OTHER_SWIFT_FLAGS="-Xfrontend -solver-expression-time-threshold=3000" "$TEST_ACTION"
 
       - name: Upload interaction test log
         if: always()
@@ -343,6 +310,25 @@ jobs:
             echo "::warning::Found ${#reports[@]} Weekplan crash report(s)"
           fi
 
+      - name: Verify motion recording coverage
+        if: ${{ always() && inputs.capture != false && !inputs.skip_tests }}
+        shell: bash
+        run: |
+          selected="$RUNNER_TEMP/weekplan-selected-tests.txt"
+          if [[ -f "$selected" ]]; then
+            python3 Verification/record-interactions.py "$selected" interaction-screenshots motion-recordings
+          fi
+
+      - name: Upload motion recordings
+        if: ${{ always() && inputs.capture != false && !inputs.skip_tests }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekplan-motion-${{ matrix.shard }}
+          path: motion-recordings/*
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 14
+
       - name: Upload interaction screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -351,4 +337,56 @@ jobs:
           path: interaction-screenshots/
           compression-level: 0
           if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Capture the redesigned screens
+        if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && matrix.shard == 'preview' && inputs.capture != false && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          simulator="$WEEKPLAN_SIMULATOR"
+          app=app.weekplan.ios
+          xcrun simctl bootstatus "$simulator" -b
+          xcrun simctl ui "$simulator" appearance light
+          xcrun simctl status_bar "$simulator" override --time '9:41' --dataNetwork wifi \
+            --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
+            --batteryState discharging --batteryLevel 100 || true
+          xcrun simctl install "$simulator" "$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app"
+          mkdir -p screenshots
+          # Today in the mock's states: fixed sample week and clock, kept only once the expected text is on screen.
+          bash Verification/capture-today.sh "$simulator" "$app" screenshots ||
+            echo "::warning::Some Today screens were not captured; see the -unmatched frames"
+          xcrun simctl ui "$simulator" appearance light
+          xcrun simctl status_bar "$simulator" override --time '9:41' --dataNetwork wifi \
+            --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
+            --batteryState discharging --batteryLevel 100 || true
+          bash Verification/capture-blue-hour.sh "$simulator" "$app" screenshots
+
+          # The other screens, each kept only once its content is on screen (a cold launch takes 8 to 10 s here).
+          bash Verification/capture-screens.sh "$simulator" "$app" screenshots ||
+            echo "::warning::Some screens were not captured; see the -unmatched frames"
+
+      - name: Upload screenshots
+        if: ${{ always() && matrix.shard == 'preview' && inputs.capture != false && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekplan-iphone-preview
+          path: screenshots/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # The preview runner already captures the full baseline set. Use the other
+      # runner for size extremes once its interactions and their uploads finish.
+      - name: Check compact and large phone layouts
+        if: ${{ always() && !cancelled() && inputs.capture == true && !inputs.only && matrix.shard == ((inputs.skip_tests || inputs.shard == 'preview') && 'preview' || 'typed-capture') }}
+        timeout-minutes: 20
+        shell: bash
+        run: bash Verification/capture-sizes.sh "$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app" phone-sizes
+
+      - name: Upload phone size checks
+        if: ${{ always() && hashFiles('phone-sizes/**/*.png') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekplan-phone-sizes
+          path: phone-sizes/
           retention-days: 14
