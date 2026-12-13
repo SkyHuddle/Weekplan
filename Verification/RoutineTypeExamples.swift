@@ -186,6 +186,19 @@ precondition(meds.title == "Meds" && meds.itemType == .medicine)
 precondition(meds.routine!.steps.map(\.title) == ["Ibuprofen", "Magnesium"], "Amounts: \(meds.routine!.steps.map(\.title))")
 precondition(meds.routine!.steps.map(\.amount) == ["2 tablets", "200 mg"])
 
+// Review and saved-routine editing use the same step-name binding. Save can
+// happen before focus moves, including after a paste or a partial edit.
+let originalStep = RoutineStep(title: "Ibuprofen", amount: "2 tablets", slotIDs: [UUID()])
+for text in ["Iron 10 mg", "10 mg of iron", "Iron"] {
+    let edited = RoutineCapture.editedStep(originalStep, name: text)
+    precondition(edited.id == originalStep.id && edited.slotIDs == originalStep.slotIDs)
+    precondition(edited.title == "Iron" && edited.amount == (text == "Iron" ? nil : "10 mg"))
+}
+precondition(RoutineCapture.editedStep(originalStep, name: "Iron 10 m").amount == nil)
+precondition(RoutineCapture.editedStep(originalStep, name: originalStep.title) == originalStep)
+let amountFirst = RoutineStep(title: "", amount: "1 scoop")
+precondition(RoutineCapture.editedStep(amountFirst, name: "Protein").amount == "1 scoop")
+
 for amount in ["0,5 mg", "0.5 mg"] {
     let decimal = routineDraft("Evening meds: \(amount) of melatonin every evening at 8 pm").routine!
     precondition(decimal.steps.count == 1 && decimal.steps[0].title == "Melatonin" && decimal.steps[0].amount == amount)

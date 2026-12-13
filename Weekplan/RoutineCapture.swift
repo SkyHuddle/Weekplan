@@ -407,6 +407,17 @@ struct RoutineCapture {
         return RoutineStep(title: name)
     }
 
+    /// Compare each keystroke with the step at the start of the edit. A new name must not
+    /// inherit the previous step's amount. Allow entering the amount first on a blank row.
+    static func editedStep(_ original: RoutineStep, name: String) -> RoutineStep {
+        guard name != original.title else { return original }
+        var result = original
+        let parsed = parsedStep(name)
+        result.title = parsed.amount == nil ? name : parsed.title
+        result.amount = parsed.amount ?? (original.title.isEmpty ? original.amount : nil)
+        return result
+    }
+
     private static func recognitionText(_ step: RoutineStep) -> String {
         guard let amount = step.amount else { return step.title }
         return step.title + " " + amount

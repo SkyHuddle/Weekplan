@@ -1551,6 +1551,36 @@ extension RoutineStep {
     }
 }
 
+private struct RoutineStepNameField: View {
+    @Binding var step: RoutineStep
+    @FocusState private var focused: Bool
+    @State private var original: RoutineStep?
+    @State private var input: String?
+
+    var body: some View {
+        // Keep the unmodified text under the cursor while updating the saveable
+        // model immediately. Add and Save can run before focus leaves the field.
+        TextField("Step name", text: Binding(
+            get: { input ?? step.title },
+            set: { name in
+                let initial = original ?? step
+                original = initial
+                input = name
+                var edited = RoutineCapture.editedStep(initial, name: name)
+                edited.slotIDs = step.slotIDs
+                step = edited
+            }
+        ), axis: .vertical)
+        .focused($focused)
+        .onChange(of: focused) { _, active in
+            if !active {
+                original = nil
+                input = nil
+            }
+        }
+    }
+}
+
 /// The same routine fields are available to manual entry and the capture review.
 struct RoutineSpecFields: View {
     @Binding var spec: RoutineSpec
@@ -1655,7 +1685,7 @@ struct RoutineSpecFields: View {
                 ForEach($spec.steps, id: \.id) { $step in
                     let stepID = step.id
                     HStack(spacing: 7) {
-                        TextField("Step name", text: $step.title, axis: .vertical)
+                        RoutineStepNameField(step: $step)
                             .font(.subheadline)
                             .frame(minHeight: 44)
                         stepActions(id: stepID, name: step.title)
