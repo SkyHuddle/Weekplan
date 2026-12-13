@@ -23,7 +23,7 @@ private func verifyRoutineExamples() throws {
     let configuration = ModelConfiguration(url: folder.appendingPathComponent("routines.store"))
     let model = try ModelContainer(for: Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self,
                                    RoutineDefinition.self, RoutineRevision.self, RoutineOccurrenceRecord.self,
-                                   configurations: configuration)
+                                   TypeMemory.self, configurations: configuration)
     let context = model.mainContext
     let store = RoutineStore(context: context, calendar: calendar)
     let monday = RoutineDay(rawValue: 20261207)
@@ -152,7 +152,7 @@ private func verifyRoutineExamples() throws {
 
     let reopenedModel = try ModelContainer(for: Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self,
                                            RoutineDefinition.self, RoutineRevision.self, RoutineOccurrenceRecord.self,
-                                           configurations: configuration)
+                                           TypeMemory.self, configurations: configuration)
     let reloaded = RoutineStore(context: reopenedModel.mainContext, calendar: calendar)
     let old = try reloaded.occurrences(on: monday).first { $0.id == first.id }!
     try requireRoutine(old.completedAt == tuesdayAtNoon && old.spec.title == "Skincare", "Progress and revisions must survive opening a new model container.")
@@ -190,6 +190,46 @@ private func verifyRoutineExamples() throws {
     try requireRoutine(try store.definition(routineID) == nil && store.occurrences(on: monday).allSatisfy { $0.routineID != routineID },
                        "Explicit deletion removes the routine, its history, and its exceptions.")
     try requireRoutine(try store.recordedOccurrences().isEmpty, "Deleted routines no longer appear in unbounded History.")
+    // Rename on approval and on a saved routine. Approval must not keep stale Workout defaults.
+    let draft = CaptureDraft(kind: .plan, title: "Pills", tagNames: ["Work"],
+                             routine: RoutineSpec(title: "Workout"), itemType: .workout, itemTypeSource: .recognised)
+    _ = try TagStore(context: context).save([draft], batch: UUID(), source: nil, demo: false,
+                                            calendar: calendar, routineNow: mondayAtNoon)
+    let renamed = try store.definition(draft.id)!
+    precondition(renamed.itemType == .medicine && renamed.notifyChoice == .defaults(for: .medicine))
+    let saved = try store.occurrences(on: monday).first { $0.routineID == draft.id }!.spec
+    precondition(saved.title == "Pills" && saved.tagKeys == [work.key])
+    var workout = saved
+    workout.title = "Workout"
+    let rename = try store.edit(draft.id, spec: workout, effectiveOn: monday, now: mondayAtNoon)
+    precondition(renamed.itemType == .workout && !renamed.notifyChoice.privateText)
+    try store.undo(rename)
+    precondition(renamed.itemType == .medicine && renamed.notifyChoice.privateText)
+    let clear = try store.setType(nil, for: draft.id, now: mondayAtNoon)
+    let memories = TypeMemoryStore(context: context)
+    let learned = try memories.memory()
+    precondition(learned.names["pill"] != nil && learned.names["pill"]?.type == nil)
+    try store.undo(clear.undo)
+    let reverted = try memories.memory()
+    precondition(reverted.names["pill"] == nil && renamed.itemType == .medicine && renamed.typeSource == .recognised)
+    try store.setType(nil, for: draft.id, now: mondayAtNoon)
+    _ = try store.edit(draft.id, spec: workout, effectiveOn: monday, now: mondayAtNoon)
+    precondition(renamed.itemType == nil && renamed.typeSource == .person)
+    let manualID = UUID()
+    _ = try store.create(saved, key: manualID, now: mondayAtNoon)
+    try requireRoutine(try store.definition(manualID)?.itemType == nil, "Manual creation reads the remembered no-type choice.")
+
+    let initial = TypeRecognizer.corrections(title: "Face", items: ["milk"], from: .shopping, to: .personalCare)
+    let followOn = TypeRecognizer.corrections(title: "Other", items: ["milk"], from: .personalCare,
+                                            to: nil, memory: ItemTypeMemory(entries: initial))
+    let corrected = TypeRecognizer.recogniseList(title: "Another", items: ["milk"],
+                                                memory: ItemTypeMemory(entries: initial + followOn))
+    precondition(corrected.type == nil, "A learned word can itself be corrected.")
+    precondition(TypeRecognizer.recogniseList(title: "For Lisbon", items: ["passport", "notebook"]).type == .packing)
+    precondition(TypeRecognizer.recogniseList(title: "", items: ["sourdough", "quinoa"]).type == .shopping)
+    precondition(TypeRecognizer.recogniseList(title: "", items: ["packing cubes", "earplugs"]).type == .packing)
+    precondition(TypeRecognizer.hasMedicineWord("semaglutide"))
+
     print("Routine recurrence, DST, independent slots, versioning, persistence, skip, move, pause, archive, History, and undo examples passed.")
 }
 

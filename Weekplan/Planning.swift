@@ -87,6 +87,29 @@ struct CaptureDraft: Identifiable, Codable, Equatable {
         routineNotify = try fields.decodeIfPresent(RoutineNotifyChoice.self, forKey: .routineNotify)
     }
 
+    mutating func continueWithoutReminder() {
+        guard routine != nil, routineIssues.contains(.reminder) else { return }
+        routineIssues.removeAll { $0 == .reminder }
+        var choice = routineNotify ?? RoutineNotifyChoice()
+        choice.mode = .off
+        choice.followUpMinutes = nil
+        routineNotify = choice
+    }
+
+    /// Re-evaluate a renamed draft once, with the same remembered choices as capture.
+    mutating func refreshRoutineType(memory: ItemTypeMemory) {
+        guard var spec = routine else { return }
+        spec.title = title
+        routine = spec
+        guard itemTypeSource != .person else { return }
+        let newType = TypeRecognizer.recogniseRoutine(spec, memory: memory).type
+        guard newType != itemType else { return }
+        let choice = routineNotify ?? RoutineNotifyChoice.defaults(for: itemType)
+        routineNotify = choice.adjusted(from: itemType, to: newType)
+        itemType = newType
+        itemTypeSource = newType == nil ? nil : .recognised
+    }
+
     var canApprove: Bool {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if var routine {
@@ -497,6 +520,8 @@ struct CaptureParser {
                 draft.routine = nil
                 draft.routineIssues = []
                 draft.routineNotify = nil
+                draft.itemType = nil
+                draft.itemTypeSource = nil
                 if kind == .idea {
                     draft.day = nil
                     draft.deadline = nil
@@ -515,7 +540,10 @@ struct CaptureParser {
                         if let rule = schedule.rule { routine.rule = rule }
                         if let slots = schedule.slots {
                             routine.slots = slots
-                            routine.keepStepsOnExistingTimes()
+                            let reassigned = routine.keepStepsOnExistingTimes()
+                            if let name = reassigned.first {
+                                return .clarification("Choose a time for \(name) in the routine editor before removing its time.")
+                            }
                         }
                         draft.routine = routine
                         draft.routineIssues = draft.routineIssues.filter {
@@ -549,14 +577,16 @@ struct CaptureParser {
                         return .clarification("Which step in “\(draft.title)” did you mean? Use its full name.")
                     }
                     if let replacement {
-                        routine.steps[matches[0]].title = replacement
+                        let parsed = RoutineCapture.parsedStep(replacement)
+                        routine.steps[matches[0]].title = parsed.title
+                        routine.steps[matches[0]].amount = parsed.amount
                     } else {
                         routine.steps.remove(at: matches[0])
                     }
                 } else if let replacement {
                     let steps = RoutineCapture.stepNames(in: replacement)
                     guard !steps.isEmpty else { return .clarification("What step should I add?") }
-                    routine.steps.append(contentsOf: steps.map { RoutineStep(title: $0) })
+                    routine.steps.append(contentsOf: steps.map { RoutineCapture.parsedStep($0) })
                 }
                 draft.routine = routine
             case .approve:

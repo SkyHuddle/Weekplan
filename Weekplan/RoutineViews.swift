@@ -1544,10 +1544,19 @@ private struct RoutineEditorSheet: View {
     }
 }
 
+extension RoutineStep {
+    var reviewLabel: String {
+        guard let amount, !amount.isEmpty else { return title }
+        return "\(title) · \(amount)"
+    }
+}
+
 /// The same routine fields are available to manual entry and the capture review.
 struct RoutineSpecFields: View {
     @Binding var spec: RoutineSpec
     let calendar: Calendar
+    @State private var pendingRemoval: RoutineSpec?
+    @State private var removalMessage = ""
     @State private var showSteps: Bool
     @State private var showDetails = false
 
@@ -1560,7 +1569,7 @@ struct RoutineSpecFields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             repeatFields
-            RoutineSlotFields(slots: $spec.slots, calendar: calendar)
+            RoutineSlotFields(slots: $spec.slots, calendar: calendar, remove: removeTime)
             stepsFields
             DisclosureGroup("More options", isExpanded: $showDetails) {
                 detailsFields
@@ -1570,11 +1579,26 @@ struct RoutineSpecFields: View {
         }
         .buttonStyle(.plain)
         .tint(.white)
-        .onChange(of: spec.slots) { _, _ in
-            // A step whose only time was removed moves to every time instead of disappearing.
-            var updated = spec
-            updated.keepStepsOnExistingTimes()
-            if updated.steps != spec.steps { spec.steps = updated.steps }
+        .alert("Remove this time?", isPresented: Binding(
+            get: { pendingRemoval != nil },
+            set: { if !$0 { pendingRemoval = nil } }
+        ), presenting: pendingRemoval) { updated in
+            Button("Remove time") { spec = updated }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text(removalMessage)
+        }
+    }
+
+    private func removeTime(_ id: UUID) {
+        var updated = spec
+        updated.slots.removeAll { $0.id == id }
+        let moved = updated.keepStepsOnExistingTimes()
+        if moved.isEmpty {
+            spec = updated
+        } else {
+            removalMessage = "These steps will now appear at every remaining time: " + moved.joined(separator: ", ")
+            pendingRemoval = updated
         }
     }
 
@@ -1636,6 +1660,19 @@ struct RoutineSpecFields: View {
                             .frame(minHeight: 44)
                         stepActions(id: stepID, name: step.title)
                     }
+                    TextField("Amount (optional)", text: Binding(
+                        get: { step.amount ?? "" },
+                        set: { step.amount = $0.isEmpty ? nil : $0 }
+                    ), axis: .vertical)
+                    .accessibilityLabel("Amount for \(step.title)")
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
+                    if (step.amount?.count ?? 0) > 40 {
+                        Text("Use 40 characters or fewer for an amount.").font(.footnote)
+                    }
+                    if spec.slots.count > 1 {
+                        stepTimes($step)
+                    }
                     Line()
                 }
                 Button("Add a step", systemImage: "plus") {
@@ -1654,6 +1691,35 @@ struct RoutineSpecFields: View {
                     .foregroundStyle(Theme.muted)
             }
         }
+    }
+
+    private func stepTimes(_ step: Binding<RoutineStep>) -> some View {
+        let chosen = step.wrappedValue.slotIDs ?? []
+        let names = spec.slots.filter { chosen.contains($0.id) }.map(\.title)
+        return Menu {
+            Button {
+                step.wrappedValue.slotIDs = nil
+            } label: {
+                if chosen.isEmpty { Label("All times", systemImage: "checkmark") }
+                else { Text("All times") }
+            }
+            ForEach(spec.slots) { slot in
+                Button {
+                    var ids = step.wrappedValue.slotIDs ?? []
+                    if ids.contains(slot.id) { ids.removeAll { $0 == slot.id } }
+                    else { ids.append(slot.id) }
+                    step.wrappedValue.slotIDs = ids.isEmpty || ids.count == spec.slots.count ? nil : ids
+                } label: {
+                    if chosen.contains(slot.id) { Label(slot.title, systemImage: "checkmark") }
+                    else { Text(slot.title) }
+                }
+            }
+        } label: {
+            LabeledContent("At", value: chosen.isEmpty ? "All times" : names.joined(separator: ", "))
+                .frame(minHeight: 44)
+        }
+        .accessibilityLabel("Times for \(step.wrappedValue.title)")
+        .accessibilityValue(chosen.isEmpty ? "All times" : names.joined(separator: ", "))
     }
 
     private func stepActions(id: UUID, name: String) -> some View {
@@ -1734,6 +1800,7 @@ struct RoutineSpecFields: View {
 private struct RoutineSlotFields: View {
     @Binding var slots: [RoutineSlot]
     let calendar: Calendar
+    let remove: (UUID) -> Void
     @State private var showOptions: Set<UUID> = []
 
     var body: some View {
@@ -1779,7 +1846,7 @@ private struct RoutineSlotFields: View {
                 timingOptions(slot)
                 if slots.count > 1 {
                     Button("Remove occurrence time", role: .destructive) {
-                        slots.removeAll { $0.id == key }
+                        remove(key)
                         showOptions.remove(key)
                     }
                     .frame(minHeight: 44)

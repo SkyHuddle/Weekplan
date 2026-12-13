@@ -830,7 +830,7 @@ struct HistoryScreen: View {
             for occurrence in routines where includesRoutine(occurrence, today: today) {
                 let spec = occurrence.spec
                 guard catalog.matches(spec.tagKeys, filter: filter),
-                      matchesText([spec.title, spec.notes] + spec.steps.map(\.title), tags: spec.tagKeys,
+                      matchesText([spec.title, spec.notes] + occurrence.steps.map(\.title), tags: spec.tagKeys,
                                   term: term, catalog: catalog),
                       let reference = occurrence.scheduledDay.date(in: calendar), includesDate(reference, now: now)
                 else { continue }

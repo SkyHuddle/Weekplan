@@ -738,6 +738,39 @@ final class WeekplanFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testRoutineAmountsInReviewAndToday() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let words = openTypedCapture(in: app)
+        words.tap()
+        words.typeText("Evening meds: 2 tablets of ibuprofen and magnesium 200 mg every evening")
+        let review = app.buttons["Review"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        if !review.isHittable { app.swipeUp() }
+        review.tap()
+
+        let amounts = app.staticTexts["Ibuprofen · 2 tablets, Magnesium · 200 mg"]
+        XCTAssertTrue(amounts.waitForExistence(timeout: 8))
+        attachPlan(app, named: "Routine review amounts")
+        let approve = app.buttons["Add routine Meds"]
+        waitUntilHittable(approve)
+        approve.tap()
+        app.buttons["Close"].tap()
+
+        let check = app.buttons["Check off Ibuprofen · 2 tablets"]
+        XCTAssertTrue(check.waitForExistence(timeout: 8))
+        reveal(check, in: app)
+        check.tap()
+        XCTAssertTrue(app.buttons["Check off Magnesium · 200 mg"].waitForExistence(timeout: 5))
+        let routine = routineButton("Meds", in: app)
+        reveal(routine, in: app)
+        routine.tap()
+        XCTAssertTrue(app.buttons["Magnesium, 200 mg"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["Ibuprofen, 2 tablets"].value as? String, "Done")
+    }
+
+    @MainActor
     func testRoutineChecklistKeepsStepsVisibleAndUndoesOneChange() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo"]

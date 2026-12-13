@@ -63,7 +63,8 @@ struct RoutineCapture {
 
     static func parse(_ input: String, today: Date, calendar: Calendar,
                       resolveDay: (String) -> Date?, memory: ItemTypeMemory = ItemTypeMemory()) -> RoutineCapture? {
-        let text = clean(input)
+        let original = clean(input)
+        let text = clean(replace(leadingReminder, in: original))
         guard !text.isEmpty, !isExistingItemRequest(text), !requiresTaskRepeatChoice(text) else { return nil }
         let explicitRoutine = !matches(#"\broutine\b"#, in: text).isEmpty
         guard explicitRoutine || hasRoutineCue(text) else { return nil }
@@ -83,7 +84,8 @@ struct RoutineCapture {
         issues.append(contentsOf: times.issues)
         // Nothing delivers routine notifications yet, so Review keeps saying so; the request is still recorded.
         let reminder = matches(reminderPattern, in: text).first
-        if reminder != nil { issues.append(.reminder) }
+        let remindMe = original != text || reminder != nil
+        if remindMe { issues.append(.reminder) }
         var spoken = text
         if let reminder, let range = Range(reminder.range, in: text) {
             spoken = String(text[..<range.lowerBound])
@@ -127,7 +129,6 @@ struct RoutineCapture {
             }
         }
 
-        let remindMe = reminder != nil
         let notify: RoutineNotifyChoice? = type == .medicine || remindMe
             ? RoutineNotifyChoice.defaults(for: type, remindMe: remindMe) : nil
         let spec = RoutineSpec(title: title, rule: schedule.rule, slots: times.slots, steps: steps,
@@ -145,22 +146,31 @@ struct RoutineCapture {
         var slots = timing.slots
         var issues = wantsRule ? (schedule.issue.map { [$0] } ?? []) : []
         if wantsTiming {
-            for index in slots.indices where routine.slots.indices.contains(index) {
-                let generatedID = slots[index].id
-                let previousID = routine.slots[index].id
-                slots[index] = RoutineSlot(id: previousID, daypart: slots[index].daypart,
-                                           minutes: slots[index].minutes, context: slots[index].context)
-                issues += timing.issues.compactMap {
-                    if case .clock(let slot, let minutes) = $0, slot == generatedID {
-                        return .clock(slot: previousID, minutes: minutes)
+            // A time's position can change when another time is inserted or removed.
+            // Match unchanged slots first, then unambiguous clock edits within the same part.
+            var remaining = routine.slots
+            var previousIDs: [UUID: UUID] = [:]
+            for exact in [true, false] {
+                for slot in slots where previousIDs[slot.id] == nil {
+                    func matchesTime(_ other: RoutineSlot) -> Bool {
+                        other.daypart == slot.daypart && other.context == slot.context &&
+                            (!exact || other.minutes == slot.minutes)
                     }
-                    return nil
+                    let candidates = remaining.filter(matchesTime)
+                    guard candidates.count == 1, let previous = candidates.first,
+                          !slots.contains(where: {
+                              $0.id != slot.id && previousIDs[$0.id] == nil && matchesTime($0)
+                          }) else { continue }
+                    previousIDs[slot.id] = previous.id
+                    remaining.removeAll { $0.id == previous.id }
                 }
             }
-            let assigned = Set(slots.map(\.id))
-            issues += timing.issues.filter {
-                if case .clock(let slot, _) = $0 { return assigned.contains(slot) }
-                return true
+            for index in slots.indices {
+                if let id = previousIDs[slots[index].id] { slots[index].id = id }
+            }
+            issues += timing.issues.map { issue in
+                guard case .clock(let id, let minutes) = issue else { return issue }
+                return .clock(slot: previousIDs[id] ?? id, minutes: minutes)
             }
         }
         return (wantsRule ? schedule.rule : nil, wantsTiming ? slots : nil, issues)
@@ -173,6 +183,7 @@ struct RoutineCapture {
     private static let clocks = #"\bat\s+([0-9]{1,2}|"# + clockWords.joined(separator: "|") + #")(?::([0-9]{2}))?(?:\s*([ap])\.?m\.?)?(?![\w:/])"#
     private static let numberWords = ["one", "two", "three", "four", "five", "six", "seven",
                                       "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen"]
+    private static let leadingReminder = #"^(?:please\s+)?(?:remind|notify)\s+me\b(?:\s+to\b)?\s*"#
     private static let reminderPattern = #"(?:,\s*|\s+)(?:(?:and\s+)?(?:remind|notify)\s+me\b|(?:with\s+)?(?:a\s+)?reminder\b).*$"#
     private static let timesPerDayPattern = #"\b(?:(?:once|twice)\s+(?:a|per)\s+day|twice\s+daily|(?:one|two|three|four|five|six|seven|eight|nine|ten|[0-9]{1,2})\s+times\s+(?:a|per)\s+day|[0-9]{1,2}\s*x\s+(?:a|per)\s+day)\b"#
     /// "for 7 days", "for a week", "for two weeks". Group 1 is the number, group 2 the unit.
@@ -348,7 +359,7 @@ struct RoutineCapture {
         guard slots.count > 1 else { return nil }
         var steps: [RoutineStep] = []
         var timedClauses = 0
-        for piece in text.components(separatedBy: CharacterSet(charactersIn: ",;")) {
+        for piece in replace(stepSeparator, in: text, with: "\n").components(separatedBy: "\n") {
             let found = matches(dayparts, in: piece).compactMap { group(0, in: $0, text: piece) }.map(slotSignature)
             var times: [UUID]? = nil
             if let first = found.first {
@@ -376,21 +387,24 @@ struct RoutineCapture {
     /// Moves an amount out of a step's name: "2 tablets of ibuprofen" is Ibuprofen (2 tablets),
     /// "magnesium 200 mg" is Magnesium (200 mg). Amounts are never read as times.
     private static func makeSteps(_ names: [String]) -> [RoutineStep] {
+        names.map(parsedStep)
+    }
+
+    static func parsedStep(_ text: String) -> RoutineStep {
+        let name = sentenceCase(clean(text))
         let number = #"[0-9]+(?:[.,][0-9]+)?"#
         let amount = number + #"\s*"# + amountUnits + #"|[0-9]+\s*[x×]\s*[0-9]+|[0-9]+\s+sets?\s+of\s+[0-9]+"#
         let leading = #"^("# + amount + #")\s+(?:of\s+)?(.+)$"#
         let trailing = #"^(.+?)\s+("# + amount + #")$"#
-        return names.map { name in
-            if let match = matches(leading, in: name).first,
-               let value = group(1, in: match, text: name), let title = group(2, in: match, text: name) {
-                return RoutineStep(title: sentenceCase(clean(title)), amount: clean(value))
-            }
-            if let match = matches(trailing, in: name).first,
-               let title = group(1, in: match, text: name), let value = group(2, in: match, text: name) {
-                return RoutineStep(title: sentenceCase(clean(title)), amount: clean(value))
-            }
-            return RoutineStep(title: name)
+        if let match = matches(leading, in: name).first,
+           let value = group(1, in: match, text: name), let title = group(2, in: match, text: name) {
+            return RoutineStep(title: sentenceCase(clean(title)), amount: clean(value))
         }
+        if let match = matches(trailing, in: name).first,
+           let title = group(1, in: match, text: name), let value = group(2, in: match, text: name) {
+            return RoutineStep(title: sentenceCase(clean(title)), amount: clean(value))
+        }
+        return RoutineStep(title: name)
     }
 
     private static func recognitionText(_ step: RoutineStep) -> String {
@@ -432,8 +446,11 @@ struct RoutineCapture {
         return sentenceCase(result)
     }
 
+    // A comma between two digits belongs to the amount, even in a timed clause.
+    private static let stepSeparator = #"(?:(?<![0-9]),|,(?![0-9])|;)\s*(?:and\s+)?"#
+
     static func stepNames(in text: String) -> [String] {
-        replace(#",\s*(?:and\s+)?|;\s*|\s+and\s+"#, in: text, with: "\n")
+        replace(stepSeparator + #"|\s+and\s+"#, in: text, with: "\n")
             .split(separator: "\n").map { sentenceCase(clean(String($0))) }.filter { !$0.isEmpty }
     }
 
@@ -532,7 +549,7 @@ struct TypeResult: Equatable {
 /// structure 1. A type is applied at 4 points or more with a lead of 2. Medicine also needs a medicine word.
 enum TypeRecognizer {
     static func recognise(title: String, items: [String], phrase: String = "",
-                          memory: ItemTypeMemory = ItemTypeMemory()) -> TypeResult {
+                          memory: ItemTypeMemory = ItemTypeMemory(), isRoutine: Bool = false) -> TypeResult {
         let name = normalisedName(title)
         if !name.isEmpty, let remembered = memory.names[name] {
             return TypeResult(type: remembered.type, points: [:], signals: ["Remembered name: \(name)"], fromMemory: true)
@@ -540,7 +557,11 @@ enum TypeRecognizer {
         let titleText = words(title)
         let itemTexts = items.map { words($0) }.filter { !$0.isEmpty }
         let spoken = phrase.isEmpty ? ([title] + items).joined(separator: ", ") : phrase
-        let timed = RoutineCapture.hasTimingWords(spoken)
+        let timed = isRoutine || RoutineCapture.hasTimingWords(spoken)
+        let nounList = !timed && !itemTexts.isEmpty && itemTexts.allSatisfy { item in
+            guard let first = item.split(separator: " ").first else { return false }
+            return !actionWords.contains(String(first))
+        }
         var points: [ItemType: Double] = [:]
         var signals: [String] = []
         var lexical: Set<ItemType> = []
@@ -558,12 +579,17 @@ enum TypeRecognizer {
                 lexical.insert(type)
                 signals.append("\(type.title): \(matching) of \(itemTexts.count) items")
             }
-            if let pattern = phrasing[type], !matches(pattern, in: spoken).isEmpty {
+            let destination = type == .packing && spoken.range(of: #"\b[Ff]or\s+\p{Lu}\p{L}+\b"#,
+                                                              options: .regularExpression) != nil
+            if destination || phrasing[type].map({ !matches($0, in: spoken).isEmpty }) == true {
                 score += 2
                 signals.append("\(type.title): phrasing")
             }
             let structured: [ItemType] = timed ? [.medicine, .personalCare, .workout, .chores] : [.shopping, .packing]
-            if structured.contains(type) { score += 1 }
+            if (timed || nounList) && structured.contains(type) {
+                score += 1
+                signals.append("\(type.title): structure")
+            }
             points[type] = score
         }
         let scores = ItemType.allCases.map { points[$0] ?? 0 }.sorted(by: >)
@@ -578,6 +604,18 @@ enum TypeRecognizer {
         return TypeResult(type: applied, points: points, signals: signals, fromMemory: false)
     }
 
+    static func routineItems(_ spec: RoutineSpec) -> [String] {
+        spec.steps.map { step in
+            [step.title, step.amount].compactMap { $0 }.joined(separator: " ")
+        }
+    }
+
+    static func recogniseRoutine(_ spec: RoutineSpec, memory: ItemTypeMemory) -> TypeResult {
+        let items = routineItems(spec)
+        return recognise(title: spec.title, items: items.isEmpty ? [spec.title] : items,
+                         memory: memory, isRoutine: true)
+    }
+
     /// The entry point for lists. Daysera has no lists yet; list capture calls this with the list's name and items.
     static func recogniseList(title: String, items: [String], memory: ItemTypeMemory = ItemTypeMemory()) -> TypeResult {
         recognise(title: title, items: items, phrase: "", memory: memory)
@@ -586,15 +624,18 @@ enum TypeRecognizer {
     /// The corrections to remember when the person sets a type: the name, and the words that misled the rules.
     /// When there was no type before, the words that misled are those of the type that scored highest.
     static func corrections(title: String, items: [String], from oldType: ItemType?, to newType: ItemType?,
-                            recognised: TypeResult? = nil) -> [TypeMemoryEntry] {
+                            recognised: TypeResult? = nil, memory: ItemTypeMemory = ItemTypeMemory()) -> [TypeMemoryEntry] {
         var entries: [TypeMemoryEntry] = []
         let name = normalisedName(title)
         if !name.isEmpty { entries.append(TypeMemoryEntry(key: "name:" + name, type: newType, notType: nil)) }
         guard let misled = oldType ?? recognised?.leader, misled != newType else { return entries }
         var seen = Set<String>()
         for item in items {
-            for entry in matchedEntries(in: words(item), for: misled) where seen.insert(entry).inserted {
-                entries.append(TypeMemoryEntry(key: "word:" + entry, type: newType, notType: misled))
+            for entry in matchedEntries(in: words(item), for: misled, memory: memory) where seen.insert(entry).inserted {
+                // A learned word disappears from its learned type when replaced. Keep the original exclusion.
+                let excluded = memory.words[entry]?.notType ?? misled
+                entries.append(TypeMemoryEntry(key: "word:" + entry, type: newType,
+                                               notType: excluded == newType ? misled : excluded))
             }
         }
         return entries
@@ -641,16 +682,24 @@ enum TypeRecognizer {
             }
             found += suffixed
         }
-        return found.filter { memory.words[$0]?.notType != type }
+        found.removeAll { memory.words[$0]?.notType == type }
+        for (word, choice) in memory.words where choice.type == type && matchesWords(word, in: item) {
+            found.append(word)
+        }
+        return found
     }
 
     private static func itemMatches(_ item: String, type: ItemType, memory: ItemTypeMemory) -> Bool {
-        if !matchedEntries(in: item, for: type, memory: memory).isEmpty { return true }
-        for (word, choice) in memory.words where choice.type == type && matchesWords(word, in: item) {
-            return true
-        }
-        return false
+        !matchedEntries(in: item, for: type, memory: memory).isEmpty
     }
+
+    // A task like “renew passport” matches an item but does not get the extra noun-list point.
+    private static let actionWords: Set<String> = [
+        "add", "arrange", "book", "bring", "buy", "call", "change", "check", "clean", "collect", "confirm",
+        "do", "drop", "email", "file", "find", "finish", "fix", "get", "go", "make", "order", "pack", "pay",
+        "pick", "post", "prepare", "read", "renew", "repair", "return", "review", "schedule", "send", "submit",
+        "take", "visit", "wash", "write"
+    ]
 
     /// Lowercase words separated by single spaces, without punctuation.
     static func words(_ text: String) -> String {
@@ -725,7 +774,15 @@ enum TypeRecognizer {
             "cilantro", "ginger", "stock", "broth", "yeast", "toilet paper", "paper towel", "kitchen roll",
             "dish soap", "washing up liquid", "detergent", "bin bag", "trash bag", "battery", "batteries",
             "light bulb", "tape", "foil", "cling film", "sponge", "tissue", "nappies", "diaper", "pet food",
-            "cat food", "dog food"
+            "cat food", "dog food", "water", "bread roll", "baguette", "sourdough", "oat milk", "almond milk",
+            "soy milk", "soya milk", "cream cheese", "mozzarella", "parmesan", "cheddar", "cottage cheese", "feta",
+            "quinoa", "couscous", "barley", "brown rice", "spaghetti", "penne", "lasagna", "lasagne", "ramen",
+            "sardine", "cod", "turkey", "lamb", "steak", "cauliflower", "asparagus", "leek", "beetroot", "radish",
+            "pumpkin", "squash", "sweet potato", "mango", "pineapple", "kiwi", "cherry", "cherries", "plum",
+            "watermelon", "grapefruit", "raisins", "almond", "walnut", "cashew", "pistachio", "peanut", "honeydew",
+            "baking powder", "baking soda", "cocoa", "vanilla", "cinnamon", "cumin", "paprika", "oregano", "thyme",
+            "chilli", "chili", "soy sauce", "pesto", "tomato paste", "coconut milk", "hummous", "dishwasher tablets",
+            "garbage bags", "trash bags", "bin liners", "aluminium foil", "aluminum foil", "laundry detergent"
         ],
         .packing: [
             "passport", "charger", "phone charger", "adapter", "travel adapter", "plug adapter", "toothbrush",
@@ -733,7 +790,16 @@ enum TypeRecognizer {
             "pyjamas", "pajamas", "sunglasses", "boarding pass", "ticket", "visa", "headphones", "earphones",
             "earbuds", "laptop", "jacket", "raincoat", "umbrella", "hat", "sandal", "flip flops", "hiking boots",
             "beach towel", "travel pillow", "neck pillow", "luggage", "wallet", "camera", "power bank",
-            "toiletries", "shorts", "t shirt", "jeans", "swimwear", "snorkel", "guidebook", "travel insurance"
+            "toiletries", "shorts", "t shirt", "jeans", "swimwear", "snorkel", "guidebook", "travel insurance",
+            "visa documents", "itinerary", "flight confirmation", "hotel booking", "neck cushion",
+            "luggage tag", "packing cube", "carry on", "backpack", "rucksack", "duffel bag", "daypack", "money belt",
+            "travel wallet", "passport cover", "currency", "cash", "credit card", "driving licence", "driver s license",
+            "swimming trunks", "bikini", "swim goggles", "goggles", "sun hat", "beach bag", "beach sandals",
+            "walking shoes", "trainers", "sneakers", "boots", "trousers", "pants", "shirt", "dress", "skirt", "sweater",
+            "jumper", "hoodie", "coat", "gloves", "scarf", "belt", "bra", "sleepwear", "nightwear", "slippers",
+            "sleep mask", "earplugs", "ear plugs", "travel plug", "adaptor", "power adapter", "usb cable", "charging cable",
+            "portable charger", "battery pack", "camera charger", "memory card", "e reader", "toiletry bag", "wash bag",
+            "razor", "hairbrush", "comb", "travel towel", "water bottle", "insect repellent", "first aid kit"
         ],
         .medicine: [
             "tablet", "capsule", "pill", "drops", "eye drops", "ear drops", "inhaler", "nasal spray", "spray",
@@ -748,7 +814,17 @@ enum TypeRecognizer {
             "fexofenadine", "salbutamol", "albuterol", "montelukast", "warfarin", "apixaban", "rivaroxaban",
             "clopidogrel", "furosemide", "hydrochlorothiazide", "spironolactone", "levetiracetam", "lamotrigine",
             "valproate", "lithium", "methotrexate", "allopurinol", "colchicine", "ciprofloxacin", "nitrofurantoin",
-            "finasteride", "tamsulosin", "sildenafil", "estradiol", "progesterone", "methylphenidate"
+            "finasteride", "tamsulosin", "sildenafil", "estradiol", "progesterone", "methylphenidate",
+            "semaglutide", "tirzepatide", "dulaglutide", "liraglutide", "glipizide", "glimepiride", "gliclazide",
+            "empagliflozin", "dapagliflozin", "sitagliptin", "pioglitazone", "glucagon", "bisoprolol", "carvedilol",
+            "nifedipine", "diltiazem", "verapamil", "clonidine", "digoxin", "clonazepam", "alprazolam", "lorazepam",
+            "diazepam", "zolpidem", "hydroxyzine", "buspirone", "aripiprazole", "quetiapine", "risperidone",
+            "olanzapine", "doxepin", "propranolol", "lisdexamfetamine", "atomoxetine", "oxcarbazepine", "topiramate",
+            "carbamazepine", "baclofen", "cyclobenzaprine", "meloxicam", "diclofenac", "celecoxib", "oxycodone",
+            "dexamethasone", "methylprednisolone", "fluticasone", "budesonide", "tiotropium",
+            "diphenhydramine", "epinephrine", "adrenaline", "cephalexin", "cefalexin", "clindamycin", "trimethoprim",
+            "sulfamethoxazole", "acyclovir", "aciclovir", "valaciclovir", "valacyclovir", "oseltamivir", "ondansetron",
+            "docusate", "lactulose", "senna", "loperamide", "folate", "thiamine", "cyanocobalamin", "cholecalciferol"
         ],
         .personalCare: [
             "cleanser", "cleanse", "toner", "serum", "moisturizer", "moisturiser", "moisturize", "moisturise",

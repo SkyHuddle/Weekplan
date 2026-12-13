@@ -203,7 +203,7 @@ struct TagStore {
             var committedReview = review
             var routineRevisions = review?.routineApprovalRevisions ?? [:]
             let routineStore = RoutineStore(context: context, calendar: calendar)
-            for draft in drafts {
+            for var draft in drafts {
                 if keys.contains(draft.id) {
                     if draft.routine != nil, routineRevisions[draft.id] == nil,
                        let existing = try routineStore.definition(draft.id) {
@@ -214,6 +214,13 @@ struct TagStore {
                 let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard draft.canApprove else { throw OrganizationError.note("Resolve the title or timing before saving this draft.") }
                 let tags = try resolve(draft.tagNames)
+                if let original = draft.routine, original.title != title {
+                    draft.title = title
+                    draft.refreshRoutineType(memory: try TypeMemoryStore(context: context).memory())
+                    if let index = committedReview?.drafts.firstIndex(where: { $0.id == draft.id }) {
+                        committedReview?.drafts[index] = draft
+                    }
+                }
                 if var spec = draft.routine {
                     spec.title = title
                     spec.tagKeys = tags.map(\.key)

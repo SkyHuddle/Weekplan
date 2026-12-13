@@ -47,6 +47,7 @@ struct PlannedNotification: Equatable {
     /// false: an absolute moment, as follow-ups are.
     var wallClock: Bool
     var occurrenceID: String?
+    var timeSensitive: Bool = false
     /// The last notification the iPhone holds when more are wanted than it can keep.
     var isLastHeld: Bool = false
 }
@@ -68,7 +69,7 @@ enum RoutineNotificationPlanner {
     /// What a Lock Screen with previews hidden shows.
     static let hiddenPreviewsPlaceholder = "Daysera"
     static let refillLine = "Open Daysera to set your next 7 notifications."
-    /// Mark done is offered on a notification only when the person can see every step it checks off.
+    /// The short routine category offers Mark done for up to four steps.
     static let markDoneStepLimit = 4
 
     private struct Timed {
@@ -157,7 +158,7 @@ enum RoutineNotificationPlanner {
         let covered = timed.contains { other in
             other.occurrence.routineID == item.occurrence.routineID &&
                 other.occurrence.scheduledDay == item.occurrence.scheduledDay &&
-                other.occurrence.id != item.occurrence.id && other.fire > item.fire && other.fire <= date
+                other.occurrence.id != item.occurrence.id && other.fire > item.fire && other.fire < date
         }
         return covered ? nil : date
     }
@@ -168,20 +169,14 @@ enum RoutineNotificationPlanner {
         let remaining = steps.filter { occurrence.completedSteps[$0.id] == nil }
         let time = clockText(item.minutes)
         let body: String
-        if item.choice.privateText {
-            if steps.isEmpty {
-                body = time
-            } else if remaining.count < steps.count {
-                body = "\(remaining.count) of \(steps.count) left · \(time)"
-            } else {
-                body = "\(steps.count) \(steps.count == 1 ? "step" : "steps") · \(time)"
-            }
-        } else if steps.isEmpty {
-            body = ([time] + firstTag(occurrence)).joined(separator: " · ")
+        // A type can be missing, corrected or wrong. Until there is a safe source of public
+        // wording, never copy routine, step, amount, tag or custom timing text to a notification.
+        if steps.isEmpty {
+            body = time
         } else if remaining.count < steps.count {
-            body = "\(remaining.count) of \(steps.count) left: \(stepList(remaining)) · \(time)"
+            body = "\(remaining.count) of \(steps.count) left · \(time)"
         } else {
-            body = "\(stepList(steps)) · \(time)"
+            body = "\(steps.count) \(steps.count == 1 ? "step" : "steps") · \(time)"
         }
         return notification(item, identifier: identifier(for: occurrence), kind: .routine, fire: item.fire,
                             body: body, wallClock: true)
@@ -189,14 +184,7 @@ enum RoutineNotificationPlanner {
 
     private static func followUpNotification(_ item: Timed, at date: Date) -> PlannedNotification {
         let occurrence = item.occurrence
-        let remaining = occurrence.steps.filter { occurrence.completedSteps[$0.id] == nil }
-        let since = "since \(clockText(item.minutes))"
-        let body: String
-        if item.choice.privateText || remaining.isEmpty {
-            body = "Not checked off yet · \(since)"
-        } else {
-            body = "Not checked off yet: \(stepList(remaining)) · \(since)"
-        }
+        let body = "Not checked off yet · since \(clockText(item.minutes))"
         return notification(item, identifier: identifier(for: occurrence) + ".followup", kind: .followUp, fire: date,
                              body: body, wallClock: false)
     }
@@ -205,39 +193,18 @@ enum RoutineNotificationPlanner {
                                      body: String, wallClock: Bool) -> PlannedNotification {
         let occurrence = item.occurrence
         let offersMarkDone = occurrence.steps.count <= markDoneStepLimit
-        return PlannedNotification(identifier: identifier, kind: kind, fireDate: fire, title: title(for: item),
+        return PlannedNotification(identifier: identifier, kind: kind, fireDate: fire, title: "\(slotLabel(occurrence.slot)) routine",
                                    body: body, threadIdentifier: "routine.\(occurrence.routineID.uuidString)",
                                    categoryIdentifier: offersMarkDone ? routineCategory : longRoutineCategory,
-                                   offersMarkDone: offersMarkDone, wallClock: wallClock, occurrenceID: occurrence.id)
-    }
-
-    /// Private text names the time, not the routine: "Morning routine", "12:00 PM routine".
-    private static func title(for item: Timed) -> String {
-        let occurrence = item.occurrence
-        if item.choice.privateText { return "\(slotLabel(occurrence.slot)) routine" }
-        if occurrence.steps.isEmpty { return "\(occurrence.spec.title) · \(clockText(item.minutes))" }
-        if occurrence.spec.slots.count > 1 { return "\(occurrence.spec.title) · \(slotLabel(occurrence.slot))" }
-        return occurrence.spec.title
+                                   offersMarkDone: offersMarkDone, wallClock: wallClock, occurrenceID: occurrence.id,
+                                   timeSensitive: item.choice.timeSensitive)
     }
 
     private static func slotLabel(_ slot: RoutineSlot) -> String {
         if let minutes = slot.minutes { return clockText(minutes) }
-        if let context = slot.context, !context.isEmpty { return context }
-        return slot.daypart.rawValue
-    }
-
-    /// "Vitamin D (1 capsule), Omega 3 (2 capsules)"; more than three: "Make the bed, Stretch, Water and 1 more".
-    private static func stepList(_ steps: [RoutineStep]) -> String {
-        let names = steps.prefix(3).map { step -> String in
-            guard let amount = step.amount, !amount.isEmpty else { return step.title }
-            return "\(step.title) (\(amount))"
-        }
-        let list = names.joined(separator: ", ")
-        return steps.count > 3 ? "\(list) and \(steps.count - 3) more" : list
-    }
-
-    private static func firstTag(_ occurrence: RoutineOccurrence) -> [String] {
-        guard let key = occurrence.spec.tagKeys.first, let label = occurrence.spec.tagLabels[key] else { return [] }
-        return [label]
+        // The editor also accepts free text here. Return only built-in labels.
+        let labels = ["After dinner", "With dinner", "After work", "When I wake up",
+                      "After breakfast", "With breakfast", "Before going to the gym", "At lunch", "At night"]
+        return labels.first { $0 == slot.context } ?? slot.daypart.rawValue
     }
 }

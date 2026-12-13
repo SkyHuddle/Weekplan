@@ -163,14 +163,18 @@ struct RoutineSpec: Codable, Equatable {
         steps.filter { step in step.belongs(to: slotID) }
     }
 
-    /// A step whose times were all removed belongs to every time again, so nothing silently disappears.
-    mutating func keepStepsOnExistingTimes() {
+    /// Only for intentional schedule edits. Return the steps the editor needs to warn about.
+    @discardableResult
+    mutating func keepStepsOnExistingTimes() -> [String] {
         let ids = Set(slots.map(\.id))
+        var reassigned: [String] = []
         for index in steps.indices {
             guard let current = steps[index].slotIDs else { continue }
             let kept = current.filter { ids.contains($0) }
+            if kept.isEmpty { reassigned.append(steps[index].title) }
             steps[index].slotIDs = kept.isEmpty || Set(kept) == ids ? nil : kept
         }
+        return reassigned
     }
 
     func validate() throws {
@@ -350,22 +354,27 @@ struct RoutineNotifyChoice: Codable, Equatable {
         case timedOnly, everyTime, off
     }
 
-    var mode: Mode
+    // Preserve explicit choices even if they happen to match a later type's defaults.
+    private var modeChosen: Bool
+    private var followUpChosen: Bool
+    private var privacyChosen: Bool
+    var mode: Mode { didSet { modeChosen = true } }
     /// nil means no follow-up; otherwise 30, 60 or 120.
-    var followUpMinutes: Int?
-    /// true means notification text names neither the routine nor its steps.
-    var privateText: Bool
+    var followUpMinutes: Int? { didSet { followUpChosen = true } }
+    var privateText: Bool { didSet { privacyChosen = true } }
     var timeSensitive: Bool
-    /// Times the person turned off one by one.
     var silentSlotIDs: [UUID]
 
-    init(mode: Mode = .timedOnly, followUpMinutes: Int? = nil, privateText: Bool = false,
+    init(mode: Mode? = nil, followUpMinutes: Int? = nil, privateText: Bool? = nil,
          timeSensitive: Bool = false, silentSlotIDs: [UUID] = []) {
-        self.mode = mode
+        self.mode = mode ?? .timedOnly
         self.followUpMinutes = followUpMinutes
-        self.privateText = privateText
+        self.privateText = privateText ?? false
         self.timeSensitive = timeSensitive
         self.silentSlotIDs = silentSlotIDs
+        modeChosen = mode != nil
+        followUpChosen = followUpMinutes != nil
+        privacyChosen = privateText != nil
     }
 
     init(from decoder: Decoder) throws {
@@ -375,23 +384,38 @@ struct RoutineNotifyChoice: Codable, Equatable {
         privateText = try fields.decodeIfPresent(Bool.self, forKey: .privateText) ?? false
         timeSensitive = try fields.decodeIfPresent(Bool.self, forKey: .timeSensitive) ?? false
         silentSlotIDs = try fields.decodeIfPresent([UUID].self, forKey: .silentSlotIDs) ?? []
+        modeChosen = try fields.decodeIfPresent(Bool.self, forKey: .modeChosen) ?? false
+        followUpChosen = try fields.decodeIfPresent(Bool.self, forKey: .followUpChosen) ?? false
+        privacyChosen = try fields.decodeIfPresent(Bool.self, forKey: .privacyChosen) ?? false
     }
 
-    /// Defaults when a routine is made: Timed only, except Medicine (every time, a follow-up after 1 hr,
-    /// private text) and a routine the person asked to be reminded about (every time).
     static func defaults(for type: ItemType?, remindMe: Bool = false) -> Self {
-        if type == .medicine { return Self(mode: .everyTime, followUpMinutes: 60, privateText: true) }
-        return Self(mode: remindMe ? .everyTime : .timedOnly)
+        let medicine = type == .medicine
+        var result = Self(mode: medicine || remindMe ? .everyTime : .timedOnly,
+                          followUpMinutes: medicine ? 60 : nil, privateText: medicine)
+        result.modeChosen = remindMe
+        result.followUpChosen = false
+        result.privacyChosen = false
+        return result
     }
 
-    /// After a type change, only the values that still equal the old type's defaults follow the new type.
+    func protectingMedicine(_ type: ItemType?) -> Self {
+        guard type == .medicine, !privateText else { return self }
+        var result = self
+        result.privateText = true
+        result.privacyChosen = false
+        return result
+    }
+
     func adjusted(from oldType: ItemType?, to newType: ItemType?) -> Self {
         let old = Self.defaults(for: oldType)
-        let new = Self.defaults(for: newType)
-        var result = self
-        if mode == old.mode { result.mode = new.mode }
-        if followUpMinutes == old.followUpMinutes { result.followUpMinutes = new.followUpMinutes }
-        if privateText == old.privateText { result.privateText = new.privateText }
-        return result
+        var result = Self.defaults(for: newType)
+        // Older records have no explicit flags, so also preserve deviations from the old defaults.
+        if modeChosen || mode != old.mode { result.mode = mode }
+        if followUpChosen || followUpMinutes != old.followUpMinutes { result.followUpMinutes = followUpMinutes }
+        if privacyChosen || privateText != old.privateText { result.privateText = privateText }
+        result.timeSensitive = timeSensitive
+        result.silentSlotIDs = silentSlotIDs
+        return result.protectingMedicine(newType)
     }
 }

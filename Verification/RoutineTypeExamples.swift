@@ -46,14 +46,14 @@ precondition(vitaminsSpec.steps.map(\.slotIDs) == [[morningTime], [morningTime],
 precondition(vitaminsSpec.steps(for: morningTime).map(\.title) == ["Vitamin D", "Omega 3"])
 precondition(vitaminsSpec.steps(for: bedTime).map(\.title) == ["Magnesium"])
 precondition(vitamins.itemType == .medicine)
-precondition(vitamins.routineNotify == RoutineNotifyChoice(mode: .everyTime, followUpMinutes: 60, privateText: true),
+precondition(vitamins.routineNotify == RoutineNotifyChoice.defaults(for: .medicine, remindMe: true),
              "Remind me on a Medicine routine: every time, a follow-up after 1 hr, private text.")
 precondition(vitamins.routineIssues == [.reminder] && !vitamins.canApprove,
              "Nothing delivers routine notifications yet, so Review still says reminders are unavailable.")
 var vitaminsContinued = vitamins
-vitaminsContinued.routineIssues = []
-precondition(vitaminsContinued.canApprove && vitaminsContinued.routineNotify?.mode == .everyTime,
-             "Continuing keeps the recorded request for later.")
+vitaminsContinued.continueWithoutReminder()
+precondition(vitaminsContinued.canApprove && vitaminsContinued.routineNotify?.mode == .off)
+precondition(vitaminsContinued.routineNotify?.followUpMinutes == nil && vitaminsContinued.routineNotify?.privateText == true)
 let vitaminPoints = TypeRecognizer.recognise(title: "", items: ["Vitamin D", "Omega 3", "Magnesium"], phrase: vitaminsText)
 precondition(vitaminPoints.type == .medicine && vitaminPoints.score(.medicine) == 5 && vitaminPoints.score(.personalCare) == 1,
              "5.2 points: \(vitaminPoints.points)")
@@ -80,7 +80,7 @@ let packing = TypeRecognizer.recogniseList(title: "Packing",
 precondition(packing.type == .packing && packing.score(.packing) == 10, "5.5 points: \(packing.points)")
 precondition(TypeRecognizer.recogniseList(title: "Packing for Rome", items: []).type == .packing)
 let todo = TypeRecognizer.recogniseList(title: "To-do", items: ["call the bank", "renew passport", "fix the bike light"])
-precondition(todo.type == nil && todo.score(.packing) == 2.5, "5.6 points: \(todo.points)")
+precondition(todo.type == nil && todo.score(.packing) == 1.5, "5.6 points: \(todo.points)")
 let unsure = TypeRecognizer.recogniseList(title: "", items: ["cream", "serum", "milk"])
 precondition(unsure.type == nil && unsure.score(.shopping) == 3.5 && unsure.score(.personalCare) == 2.5,
              "5.7 points: \(unsure.points)")
@@ -163,7 +163,12 @@ precondition(minutesOnly.routine!.endDay == nil, "For 20 minutes is a duration, 
 
 let notifyMe = routineDraft("Stretch every morning and notify me")
 precondition(notifyMe.title == "Stretch" && notifyMe.routineIssues == [.reminder])
-precondition(notifyMe.routineNotify == RoutineNotifyChoice(mode: .everyTime), "Remind me sets Every time.")
+precondition(notifyMe.routineNotify == RoutineNotifyChoice.defaults(for: nil, remindMe: true), "Remind me sets Every time.")
+for phrase in ["Remind me to stretch every morning", "Please notify me to stretch every morning"] {
+    let leading = routineDraft(phrase)
+    precondition(leading.title == "Stretch" && leading.routineNotify == notifyMe.routineNotify)
+    precondition(leading.routineIssues == [.reminder] && !leading.canApprove)
+}
 let takeEveryDay = routineDraft("Take vitamin D every day")
 precondition(!takeEveryDay.requiresTaskRepeatChoice && takeEveryDay.itemType == .medicine,
              "Take with a medicine word is a routine, not a repeating task.")
@@ -180,6 +185,26 @@ let meds = routineDraft("Evening meds: 2 tablets of ibuprofen and magnesium 200 
 precondition(meds.title == "Meds" && meds.itemType == .medicine)
 precondition(meds.routine!.steps.map(\.title) == ["Ibuprofen", "Magnesium"], "Amounts: \(meds.routine!.steps.map(\.title))")
 precondition(meds.routine!.steps.map(\.amount) == ["2 tablets", "200 mg"])
+
+for amount in ["0,5 mg", "0.5 mg"] {
+    let decimal = routineDraft("Evening meds: \(amount) of melatonin every evening at 8 pm").routine!
+    precondition(decimal.steps.count == 1 && decimal.steps[0].title == "Melatonin" && decimal.steps[0].amount == amount)
+    precondition(decimal.slots.map(\.minutes) == [1200])
+}
+let timedDecimals = routineDraft("Vitamin D 0,5 mg in the morning, magnesium 1,5 mg before bed").routine!
+precondition(timedDecimals.steps.map(\.amount) == ["0,5 mg", "1,5 mg"])
+precondition(timedDecimals.steps.map(\.slotIDs) == timedDecimals.slots.map { [$0.id] })
+for replacement in ["Iron 10 mg", "Iron"] {
+    switch typeParser.applyCorrection("Change Ibuprofen step in Meds to \(replacement)", to: [meds]) {
+    case .applied(let drafts, _):
+        let step = drafts[0].routine!.steps[0]
+        precondition(step.id == meds.routine!.steps[0].id && step.title == "Iron")
+        precondition(step.amount == (replacement == "Iron" ? nil : "10 mg"))
+    default:
+        preconditionFailure("Expected a step correction")
+    }
+}
+
 let workout = routineDraft("Workout: 3 sets of 10 squats and plank 3 x 30 every Monday")
 precondition(workout.title == "Workout" && workout.routine!.rule == .weekdays([2]) && workout.itemType == .workout)
 precondition(workout.routine!.steps.map(\.title) == ["Squats", "Plank"] && workout.routine!.steps.map(\.amount) == ["3 sets of 10", "3 x 30"])
@@ -199,16 +224,15 @@ precondition(evening.title == "Evening routine" && evening.routine!.steps.count 
 let plainSkincare = routineDraft("Add skincare every evening.")
 precondition(plainSkincare.title == "Skincare" && plainSkincare.itemType == .personalCare && plainSkincare.routineNotify == nil)
 
-// Removing a time in a correction moves the steps that belonged only to it onto every time.
+// Inserting or reordering times keeps the steps with their original part of the day.
+let reordered = RoutineCapture.scheduleCorrection("every evening, before bed and morning", routine: vitaminsSpec)!.slots!
+precondition(reordered.count == 3 && reordered[1].id == bedTime && reordered[2].id == morningTime)
+precondition(vitaminsSpec.steps(for: reordered[0].id).isEmpty)
 switch typeParser.applyCorrection("Change Vitamins to every morning.", to: [vitamins]) {
-case .applied(let drafts, _):
-    let corrected = drafts[0].routine!
-    precondition(corrected.slots.map(\.id) == [morningTime] && corrected.steps.allSatisfy { $0.slotIDs == nil })
-    var approvable = drafts[0]
-    approvable.routineIssues = []
-    precondition(approvable.canApprove)
+case .clarification(let message):
+    precondition(message.contains("Magnesium"))
 default:
-    preconditionFailure("Expected a schedule correction")
+    preconditionFailure("Removing Magnesium's only time requires clarification")
 }
 
 var strayStep = vitaminsSpec

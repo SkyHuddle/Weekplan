@@ -26,9 +26,9 @@ extension RoutineDefinition {
     /// A routine with no stored choice notifies only at its clock times.
     var notifyChoice: RoutineNotifyChoice {
         guard let notifyData, let choice = try? JSONDecoder().decode(RoutineNotifyChoice.self, from: notifyData) else {
-            return RoutineNotifyChoice()
+            return RoutineNotifyChoice().protectingMedicine(itemType)
         }
-        return choice
+        return choice.protectingMedicine(itemType)
     }
 }
 
@@ -117,9 +117,29 @@ struct RoutineUndo {
     fileprivate enum Change {
         case creation
         case revision(UUID)
+        case typeCorrection(TypeMemoryUndo?)
         case occurrence(String, before: RoutineProgress?)
     }
 
+    fileprivate struct TypeState {
+        let typeName: String?
+        let sourceName: String?
+        let notifyData: Data?
+
+        init(_ definition: RoutineDefinition) {
+            typeName = definition.typeName
+            sourceName = definition.typeSourceName
+            notifyData = definition.notifyData
+        }
+
+        func restore(_ definition: RoutineDefinition) {
+            definition.typeName = typeName
+            definition.typeSourceName = sourceName
+            definition.notifyData = notifyData
+        }
+    }
+
+    fileprivate var previousType: TypeState? = nil
     fileprivate let change: Change
     fileprivate let routineID: UUID
     fileprivate let mutationID: UUID
@@ -147,11 +167,12 @@ struct RoutineStore {
         }
         let data = try JSONEncoder().encode(normalized)
         let definition = RoutineDefinition(key: key, createdAt: now, revisionMarker: UUID())
-        if let type {
-            definition.typeName = type.rawValue
-            definition.typeSourceName = (typeSource ?? .recognised).rawValue
+        definition.typeName = type?.rawValue
+        definition.typeSourceName = typeSource?.rawValue ?? (type == nil ? nil : TypeSource.recognised.rawValue)
+        if notify != nil || type == .medicine {
+            let choice = notify ?? .defaults(for: type)
+            definition.notifyData = try JSONEncoder().encode(choice.protectingMedicine(type))
         }
-        if let notify { definition.notifyData = try JSONEncoder().encode(notify) }
         context.insert(definition)
         context.insert(RoutineRevision(routineID: key, effective: min(start, effective), sequence: 0,
                                        specData: data, state: .active))
@@ -161,7 +182,12 @@ struct RoutineStore {
     func create(_ spec: RoutineSpec, key: UUID = UUID(), now: Date = .now, type: ItemType? = nil,
                 typeSource: TypeSource? = nil, notify: RoutineNotifyChoice? = nil) throws -> RoutineUndo {
         try transaction {
-            let definition = try stageCreation(spec, key: key, now: now, type: type, typeSource: typeSource, notify: notify)
+            var inferred = type
+            if type == nil, typeSource == nil {
+                let memory = try TypeMemoryStore(context: context).memory()
+                inferred = TypeRecognizer.recogniseRoutine(spec, memory: memory).type
+            }
+            let definition = try stageCreation(spec, key: key, now: now, type: inferred, typeSource: typeSource, notify: notify)
             return RoutineUndo(change: .creation, routineID: key, mutationID: definition.revisionMarker)
         }
     }
@@ -169,26 +195,50 @@ struct RoutineStore {
     /// Sets or clears a routine's type at once (no dated revision). Notification choices that still equal the
     /// old type's defaults follow the new type; anything the person chose stays. Returns the previous values.
     @discardableResult
-    func setType(_ type: ItemType?, source: TypeSource = .person, for id: UUID) throws -> (type: ItemType?, notify: RoutineNotifyChoice) {
+    func setType(_ type: ItemType?, source: TypeSource = .person, for id: UUID,
+                 now: Date = .now) throws -> (type: ItemType?, notify: RoutineNotifyChoice, undo: RoutineUndo) {
         try transaction {
             guard let definition = try definition(id) else { throw RoutineError.missing }
             let oldType = definition.itemType
             let oldChoice = definition.notifyChoice
-            let choice = oldChoice.adjusted(from: oldType, to: type)
-            definition.typeName = type?.rawValue
-            definition.typeSourceName = type == nil ? nil : source.rawValue
-            if choice != oldChoice || definition.notifyData != nil {
-                definition.notifyData = try JSONEncoder().encode(choice)
+            let before = RoutineUndo.TypeState(definition)
+            var memoryUndo: TypeMemoryUndo?
+            if source == .person {
+                let revisions = try history(of: id)
+                let active = specRevision(for: RoutineDay(now, calendar: calendar), in: revisions)
+                let spec = try decodeSpec(active ?? firstSpec(in: revisions))
+                let store = TypeMemoryStore(context: context)
+                let memory = try store.memory()
+                let entries = TypeRecognizer.corrections(title: spec.title, items: TypeRecognizer.routineItems(spec),
+                    from: oldType, to: type, recognised: TypeRecognizer.recogniseRoutine(spec, memory: memory),
+                    memory: memory)
+                memoryUndo = try store.stageRemember(entries, now: now)
             }
-            return (type: oldType, notify: oldChoice)
+            try applyType(type, source: source, definition: definition)
+            let undo = RoutineUndo(previousType: before, change: .typeCorrection(memoryUndo),
+                                   routineID: id, mutationID: definition.revisionMarker)
+            return (type: oldType, notify: oldChoice, undo: undo)
         }
+    }
+
+    /// Called inside the type correction or rename transaction.
+    func applyType(_ type: ItemType?, source: TypeSource, definition: RoutineDefinition) throws {
+        let oldChoice = definition.notifyChoice
+        let choice = oldChoice.adjusted(from: definition.itemType, to: type)
+        definition.typeName = type?.rawValue
+        definition.typeSourceName = type == nil && source == .recognised ? nil : source.rawValue
+        if choice != oldChoice || definition.notifyData != nil {
+            definition.notifyData = try JSONEncoder().encode(choice)
+        }
+        definition.revisionMarker = UUID()
     }
 
     /// Notification choices apply from now, today included.
     func setNotifyChoice(_ choice: RoutineNotifyChoice, for id: UUID) throws {
         try transaction {
             guard let definition = try definition(id) else { throw RoutineError.missing }
-            definition.notifyData = try JSONEncoder().encode(choice)
+            definition.notifyData = try JSONEncoder().encode(choice.protectingMedicine(definition.itemType))
+            definition.revisionMarker = UUID()
         }
     }
 
@@ -303,7 +353,18 @@ struct RoutineStore {
             }
             let normalized = try normalizedSpec(spec, defaultStart: first.startDay ?? day)
             let data = try JSONEncoder().encode(normalized)
-            return insertRevision(routine: definition, history: versions, effective: day, specData: data)
+            let previous = try decodeSpec(specRevision(for: day, in: versions) ?? firstSpec(in: versions))
+            var receipt = insertRevision(routine: definition, history: versions, effective: day, specData: data)
+            if previous.title != normalized.title, definition.typeSource != .person {
+                let memory = try TypeMemoryStore(context: context).memory()
+                let inferred = TypeRecognizer.recogniseRoutine(normalized, memory: memory).type
+                if inferred != definition.itemType {
+                    receipt.previousType = RoutineUndo.TypeState(definition)
+                    try applyType(inferred, source: .recognised, definition: definition)
+                    definition.revisionMarker = receipt.mutationID
+                }
+            }
+            return receipt
         }
     }
 
@@ -400,12 +461,18 @@ struct RoutineStore {
             switch receipt.change {
             case .creation:
                 try stageUndoCreation(receipt.routineID, expectedRevision: receipt.mutationID)
+            case .typeCorrection(let memory):
+                guard definition.revisionMarker == receipt.mutationID else { throw RoutineError.changed }
+                if let memory { try TypeMemoryStore(context: context).stageUndo(memory) }
+                receipt.previousType?.restore(definition)
+                definition.revisionMarker = UUID()
             case .revision(let revisionID):
                 guard definition.revisionMarker == receipt.mutationID,
                       let revision = try history(of: receipt.routineID).first(where: { $0.key == revisionID }) else {
                     throw RoutineError.changed
                 }
                 context.delete(revision)
+                receipt.previousType?.restore(definition)
                 definition.revisionMarker = UUID()
             case .occurrence(let key, let before):
                 guard let record = try record(key), record.mutationID == receipt.mutationID else {
@@ -546,18 +613,19 @@ struct RoutineStore {
         var result = spec
         result.title = result.title.trimmingCharacters(in: .whitespacesAndNewlines)
         result.startDay = result.startDay ?? defaultStart
+        let validSlotIDs = Set(result.slots.map(\.id))
         result.steps = result.steps.map { step in
             let amount = step.amount?.trimmingCharacters(in: .whitespacesAndNewlines)
             var times: [UUID]? = nil
             if let slotIDs = step.slotIDs {
                 var unique = Set<UUID>()
                 times = slotIDs.filter { unique.insert($0).inserted }
+                if unique.isEmpty || unique == validSlotIDs { times = nil }
             }
             return RoutineStep(id: step.id, title: step.title.trimmingCharacters(in: .whitespacesAndNewlines),
                                amount: amount?.isEmpty == false ? amount : nil, slotIDs: times)
         }
-        // An empty list of times, or one that names every time, means every time.
-        result.keepStepsOnExistingTimes()
+        // Leave unknown IDs intact for validate() to reject. Only the editor can reassign a step.
         var seen = Set<UUID>()
         result.tagKeys = result.tagKeys.filter { seen.insert($0).inserted }
         if !result.tagKeys.isEmpty {

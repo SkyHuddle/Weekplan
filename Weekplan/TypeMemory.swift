@@ -25,7 +25,22 @@ final class TypeMemory {
 
 /// What a set of remembered corrections replaced, so Undo can put it back.
 struct TypeMemoryUndo {
-    fileprivate let previous: [String: TypeMemoryEntry?]
+    fileprivate struct Value: Equatable {
+        let typeName: String?
+        let notTypeName: String?
+        let updatedAt: Date
+    }
+
+    fileprivate let previous: [String: Value]
+    fileprivate let expected: [String: Value]
+
+    fileprivate static func snapshot(_ stored: [TypeMemory]) -> [String: Value] {
+        var result: [String: Value] = [:]
+        for row in stored {
+            result[row.key] = Value(typeName: row.typeName, notTypeName: row.notTypeName, updatedAt: row.updatedAt)
+        }
+        return result
+    }
 }
 
 @MainActor
@@ -43,49 +58,58 @@ struct TypeMemoryStore {
     @discardableResult
     func remember(_ entries: [TypeMemoryEntry], now: Date = .now) throws -> TypeMemoryUndo {
         try TagStore(context: context).transaction {
-            var stored = try context.fetch(FetchDescriptor<TypeMemory>())
-            var previous: [String: TypeMemoryEntry?] = [:]
-            for entry in entries {
-                let existing = stored.first { $0.key == entry.key }
-                if previous[entry.key] == nil { previous[entry.key] = .some(existing?.entry) }
-                if let existing {
-                    existing.typeName = entry.type?.rawValue
-                    existing.notTypeName = entry.notType?.rawValue
-                    existing.updatedAt = now
-                } else {
-                    let memory = TypeMemory(key: entry.key, typeName: entry.type?.rawValue,
-                                            notTypeName: entry.notType?.rawValue, updatedAt: now)
-                    context.insert(memory)
-                    stored.append(memory)
-                }
-            }
-            if stored.count > Self.limit {
-                let oldest = stored.sorted { $0.updatedAt < $1.updatedAt }.prefix(stored.count - Self.limit)
-                for memory in oldest { context.delete(memory) }
-            }
-            return TypeMemoryUndo(previous: previous)
+            try stageRemember(entries, now: now)
         }
     }
 
-    /// Undo of a type change, or of the capture that made it, removes what it remembered.
-    func undo(_ receipt: TypeMemoryUndo, now: Date = .now) throws {
-        try TagStore(context: context).transaction {
-            let stored = try context.fetch(FetchDescriptor<TypeMemory>())
-            for (key, before) in receipt.previous {
-                let existing = stored.first { $0.key == key }
-                if let before {
-                    if let existing {
-                        existing.typeName = before.type?.rawValue
-                        existing.notTypeName = before.notType?.rawValue
-                        existing.updatedAt = now
-                    } else {
-                        context.insert(TypeMemory(key: key, typeName: before.type?.rawValue,
-                                                  notTypeName: before.notType?.rawValue, updatedAt: now))
-                    }
-                } else if let existing {
-                    context.delete(existing)
-                }
+    /// Also used by type changes inside an existing transaction.
+    func stageRemember(_ entries: [TypeMemoryEntry], now: Date = .now) throws -> TypeMemoryUndo {
+        var stored = try context.fetch(FetchDescriptor<TypeMemory>())
+        let previous = TypeMemoryUndo.snapshot(stored)
+        for entry in entries {
+            if let existing = stored.first(where: { $0.key == entry.key }) {
+                existing.typeName = entry.type?.rawValue
+                existing.notTypeName = entry.notType?.rawValue
+                existing.updatedAt = now
+            } else {
+                let memory = TypeMemory(key: entry.key, typeName: entry.type?.rawValue,
+                                        notTypeName: entry.notType?.rawValue, updatedAt: now)
+                context.insert(memory)
+                stored.append(memory)
             }
+        }
+        if stored.count > Self.limit {
+            stored.sort { $0.updatedAt < $1.updatedAt }
+            let overflow = stored.count - Self.limit
+            for memory in stored.prefix(overflow) { context.delete(memory) }
+            stored.removeFirst(overflow)
+        }
+        return TypeMemoryUndo(previous: previous, expected: TypeMemoryUndo.snapshot(stored))
+    }
+
+    /// Restore evictions and original ages as well as values. Never overwrite later corrections.
+    func undo(_ receipt: TypeMemoryUndo, now _: Date = .now) throws {
+        try TagStore(context: context).transaction {
+            try stageUndo(receipt)
+        }
+    }
+
+    func stageUndo(_ receipt: TypeMemoryUndo) throws {
+        let stored = try context.fetch(FetchDescriptor<TypeMemory>())
+        guard TypeMemoryUndo.snapshot(stored) == receipt.expected else { throw RoutineError.changed }
+        for row in stored {
+            guard let before = receipt.previous[row.key] else {
+                context.delete(row)
+                continue
+            }
+            if before == receipt.expected[row.key] { continue }
+            row.typeName = before.typeName
+            row.notTypeName = before.notTypeName
+            row.updatedAt = before.updatedAt
+        }
+        for (key, before) in receipt.previous where receipt.expected[key] == nil {
+            context.insert(TypeMemory(key: key, typeName: before.typeName,
+                                      notTypeName: before.notTypeName, updatedAt: before.updatedAt))
         }
     }
 

@@ -1752,10 +1752,10 @@ struct WeekplanScreen: View {
     private func routineMeta(_ occurrence: RoutineOccurrence) -> String {
         let steps = occurrence.steps
         if let next = occurrence.nextUncheckedStep, occurrence.completedStepCount > 0 {
-            return "Next: \(next.title)"
+            return "Next: \(next.reviewLabel)"
         }
         if let first = steps.first {
-            return "Starts with \(first.title)"
+            return "Starts with \(first.reviewLabel)"
         }
         if let minutes = occurrence.slot.minutes {
             return "\(occurrence.spec.rule.title) · \(clockLabel(minutes, calendar: calendar))"
@@ -1786,7 +1786,7 @@ struct WeekplanScreen: View {
                     leadingCircle(completed: tickingRoutines.contains(occurrence.id))
                 }
                 .disabled(!canRecord)
-                .accessibilityLabel(steps.isEmpty || next == nil ? "Complete \(title)" : "Check off \(next?.title ?? title)")
+                .accessibilityLabel(steps.isEmpty || next == nil ? "Complete \(title)" : "Check off \(next?.reviewLabel ?? title)")
                 .accessibilityHint(steps.isEmpty ? Text("") : Text("Next step of \(title)"))
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -1806,8 +1806,8 @@ struct WeekplanScreen: View {
                         Text(verbatim: meta)
                             .font(.footnote)
                             .foregroundStyle(Theme.todayDim)
-                            .lineLimit(large ? nil : 1)
-                            .fixedSize(horizontal: false, vertical: large)
+                            .lineLimit(large || next?.amount != nil ? nil : 1)
+                            .fixedSize(horizontal: false, vertical: large || next?.amount != nil)
                     }
                 }
                 .padding(.vertical, 7)

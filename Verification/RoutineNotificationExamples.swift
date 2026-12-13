@@ -171,21 +171,21 @@ precondition(notifyAt(RoutineSlot(daypart: .morning), everyTime, earlyMornings) 
 let sundayMorning = routineTime(vitaminsID, vitamins, vitaminMorning, on: sunday)
 let sundayMorningID = RoutineNotificationPlanner.identifier(for: sundayMorning)
 precondition(sundayMorningID == "routine.\(vitaminsID.uuidString).20261213.\(vitaminMorning.id.uuidString)")
-let named = pendingNotification(budget, sundayMorningID)!
-precondition(named.title == "Vitamins · Morning" && named.body == clock("Vitamin D (1 capsule), Omega 3 (2 capsules) · 8:00 AM"),
-             "Named: \(named.title) / \(named.body)")
-precondition(named.kind == .routine && named.fireDate == at(sunday, 480) && named.wallClock)
-precondition(named.threadIdentifier == "routine.\(vitaminsID.uuidString)" && named.occurrenceID == sundayMorning.id)
-precondition(named.categoryIdentifier == "ROUTINE" && named.offersMarkDone)
-let namedFollowUp = pendingNotification(budget, sundayMorningID + ".followup")!
-precondition(namedFollowUp.title == "Vitamins · Morning" && !namedFollowUp.wallClock && namedFollowUp.kind == .followUp)
-precondition(namedFollowUp.body == clock("Not checked off yet: Vitamin D (1 capsule), Omega 3 (2 capsules) · since 8:00 AM"))
+let morningReminder = pendingNotification(budget, sundayMorningID)!
+precondition(morningReminder.title == "Morning routine" && morningReminder.body == clock("2 steps · 8:00 AM"),
+             "Morning: \(morningReminder.title) / \(morningReminder.body)")
+precondition(morningReminder.kind == .routine && morningReminder.fireDate == at(sunday, 480) && morningReminder.wallClock)
+precondition(morningReminder.threadIdentifier == "routine.\(vitaminsID.uuidString)" && morningReminder.occurrenceID == sundayMorning.id)
+precondition(morningReminder.categoryIdentifier == "ROUTINE" && morningReminder.offersMarkDone)
+let morningFollowUp = pendingNotification(budget, sundayMorningID + ".followup")!
+precondition(morningFollowUp.title == "Morning routine" && !morningFollowUp.wallClock && morningFollowUp.kind == .followUp)
+precondition(morningFollowUp.body == clock("Not checked off yet · since 8:00 AM"))
 let bedtime = pendingNotification(budget, RoutineNotificationPlanner.identifier(for: routineTime(vitaminsID, vitamins, vitaminBed, on: sunday)))!
-precondition(bedtime.title == "Vitamins · Before bed" && bedtime.body == clock("Magnesium · 9:30 PM"),
+precondition(bedtime.title == "Before bed routine" && bedtime.body == clock("1 step · 9:30 PM"),
              "Each time lists only its own steps.")
 
 let gymMonday = pendingNotification(budget, RoutineNotificationPlanner.identifier(for: routineTime(gymID, gym, gymSlot, on: monday)))!
-precondition(gymMonday.title == clock("Gym · 6:30 PM") && gymMonday.body == clock("6:30 PM"))
+precondition(gymMonday.title == clock("6:30 PM routine") && gymMonday.body == clock("6:30 PM"))
 
 let privateMorning = pendingNotification(budget, RoutineNotificationPlanner.identifier(
     for: routineTime(amoxicillinID, amoxicillin, amoxicillinMorning, on: sunday)))!
@@ -212,11 +212,11 @@ func single(_ spec: RoutineSpec, choice: RoutineNotifyChoice,
 let faceSteps = RoutineSpec(title: "Skincare", slots: [RoutineSlot(daypart: .evening)],
                             steps: [RoutineStep(title: "Cleanser"), RoutineStep(title: "Toner"), RoutineStep(title: "Moisturizer")])
 let oneTime = single(faceSteps, choice: everyTime)!
-precondition(oneTime.title == "Skincare" && oneTime.body == clock("Cleanser, Toner, Moisturizer · 6:00 PM"))
+precondition(oneTime.title == "Evening routine" && oneTime.body == clock("3 steps · 6:00 PM"))
 let resetSteps = ["Make the bed", "Stretch", "Water", "Journal"].map { RoutineStep(title: $0) }
 let reset = RoutineSpec(title: "Morning reset", slots: [RoutineSlot(daypart: .morning, minutes: 420)], steps: resetSteps)
 let fourSteps = single(reset, choice: timedOnly)!
-precondition(fourSteps.title == "Morning reset" && fourSteps.body == clock("Make the bed, Stretch, Water and 1 more · 7:00 AM"))
+precondition(fourSteps.title == clock("7:00 AM routine") && fourSteps.body == clock("4 steps · 7:00 AM"))
 precondition(fourSteps.categoryIdentifier == "ROUTINE" && fourSteps.offersMarkDone, "Up to 4 steps offer Mark done.")
 var longReset = reset
 longReset.steps.append(RoutineStep(title: "Read"))
@@ -227,14 +227,44 @@ var tagged = RoutineSpec(title: "Take amoxicillin", slots: [RoutineSlot(daypart:
 tagged.tagKeys = [healthKey]
 tagged.tagLabels = [healthKey: "Health"]
 let withTag = single(tagged, choice: timedOnly)!
-precondition(withTag.title == clock("Take amoxicillin · 12:00 PM") && withTag.body == clock("12:00 PM · Health"))
+precondition(withTag.title == clock("12:00 PM routine") && withTag.body == clock("12:00 PM"))
 let privateSteps = RoutineNotifyChoice(mode: .everyTime, privateText: true)
 let twoSteps = RoutineSpec(title: "Vitamins", slots: [RoutineSlot(daypart: .morning)],
                            steps: [RoutineStep(title: "Vitamin D"), RoutineStep(title: "Omega 3")])
 precondition(single(twoSteps, choice: privateSteps)?.body == clock("2 steps · 8:00 AM"))
 precondition(single(twoSteps, choice: privateSteps, done: [twoSteps.steps[0].id: saturdayNight])?.body == clock("1 of 2 left · 8:00 AM"))
 let partlyDone = single(twoSteps, choice: everyTime, done: [twoSteps.steps[0].id: saturdayNight])!
-precondition(partlyDone.title == "Vitamins" && partlyDone.body == clock("1 of 2 left: Omega 3 · 8:00 AM"))
+precondition(partlyDone.title == "Morning routine" && partlyDone.body == clock("1 of 2 left · 8:00 AM"))
+
+// Untyped and legacy routines, edited labels and explicit choices cannot expose free text.
+let noMetadata = RoutineNotificationPlanner.plan(occurrences: projected(UUID(), tagged, days: [sunday]),
+                                                  choices: [:], now: saturdayNight, calendar: noteCalendar)
+precondition(noMetadata.pending.count == 1)
+precondition(noMetadata.pending[0].title == clock("12:00 PM routine") && noMetadata.pending[0].body == clock("12:00 PM"))
+let customSlot = RoutineSlot(daypart: .morning, context: "After amoxicillin")
+let custom = RoutineSpec(title: "Prescription", slots: [customSlot],
+                         steps: [RoutineStep(title: "Unlisted name", amount: "Secret amount")])
+let customID = UUID()
+for privacy in [false, true] {
+    let choice = RoutineNotifyChoice(mode: .everyTime, followUpMinutes: 60, privateText: privacy, timeSensitive: true)
+    let reminders = RoutineNotificationPlanner.plan(occurrences: projected(customID, custom, days: [sunday]),
+                                                      choices: [customID: choice], now: saturdayNight, calendar: noteCalendar)
+    precondition(reminders.pending.count == 2)
+    precondition(reminders.pending.allSatisfy { $0.title == "Morning routine" && $0.timeSensitive })
+    precondition(reminders.pending[0].body == clock("1 step · 8:00 AM"))
+    precondition(reminders.pending[1].body == clock("Not checked off yet · since 8:00 AM"))
+    precondition(choice.protectingMedicine(.medicine).privateText)
+}
+
+let asked = RoutineNotifyChoice.defaults(for: .medicine, remindMe: true)
+let restored = try JSONDecoder().decode(RoutineNotifyChoice.self, from: JSONEncoder().encode(asked))
+let corrected = restored.adjusted(from: .medicine, to: .personalCare)
+precondition(corrected.mode == .everyTime && corrected.followUpMinutes == nil)
+var overridden = asked
+overridden.privateText = true
+overridden.followUpMinutes = nil
+let cleared = overridden.adjusted(from: .medicine, to: nil)
+precondition(cleared.privateText && cleared.adjusted(from: nil, to: .medicine).followUpMinutes == nil)
 
 // Done, skipped, paused and passed times are not wanted; neither are their follow-ups.
 let doneMorning = routineTime(vitaminsID, vitamins, vitaminMorning, on: sunday,
@@ -260,6 +290,10 @@ precondition(followUps(bedOnly, followUp: 120).isEmpty, "11:30 PM is after 11:00
 precondition(followUps(RoutineSpec(title: "Late", slots: [RoutineSlot(minutes: 22 * 60)]), followUp: 60) == [at(sunday, 23 * 60)])
 let closeTimes = RoutineSpec(title: "Eye drops", slots: [RoutineSlot(minutes: 480), RoutineSlot(minutes: 510)])
 precondition(followUps(closeTimes, followUp: 60) == [at(sunday, 570)], "The 8:30 AM notification covers the 8:00 AM one.")
+
+let onTheHour = RoutineSpec(title: "Hourly", slots: [RoutineSlot(minutes: 480), RoutineSlot(minutes: 540)])
+precondition(followUps(onTheHour, followUp: 60) == [at(sunday, 540), at(sunday, 600)],
+             "An equal time is not before the follow-up.")
 
 // Ties at the same minute: task, routine, follow-up.
 let stretchID = UUID()

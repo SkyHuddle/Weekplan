@@ -1694,7 +1694,17 @@ private struct DraftReviewRow: View {
                 }
             }
             if let routine = draft.routine, !editing, !routine.steps.isEmpty {
-                Text("\(routine.steps.count) \(routine.steps.count == 1 ? "step" : "steps")")
+                if routine.steps.contains(where: { $0.slotIDs != nil }) {
+                    ForEach(routine.slots) { slot in
+                        let steps = routine.steps(for: slot.id)
+                        let names = steps.isEmpty ? "No steps" : steps.map(\.reviewLabel).joined(separator: ", ")
+                        Text("\(slot.title) · \(names)")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text(verbatim: routine.steps.map(\.reviewLabel).joined(separator: ", "))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if !editing, let reason = pendingDetail {
                 Label(reason, systemImage: "exclamationmark.circle")
@@ -1747,7 +1757,7 @@ private struct DraftReviewRow: View {
                     }
                 case .reminder:
                     Text("Reminders for routines are unavailable.").font(.footnote).foregroundStyle(Theme.muted)
-                    Button("Continue without reminder") { clearIssue(issue) }
+                    Button("Continue without reminder") { draft.continueWithoutReminder() }
                         .buttonStyle(ReviewSaveButtonStyle(appearance: .secondary))
                 }
             }

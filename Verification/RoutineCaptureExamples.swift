@@ -60,7 +60,7 @@ precondition(captureParser.drafts(from: existingRoutineCommand).isEmpty)
 switch captureParser.applyCorrection("Change Skincare to every morning and evening.", to: skincare) {
 case .applied(let drafts, let approval):
     precondition(approval.isEmpty && drafts[0].id == skincare[0].id)
-    precondition(drafts[0].routine?.slots.first?.id == skincare[0].routine?.slots.first?.id)
+    precondition(drafts[0].routine?.slots.last?.id == skincare[0].routine?.slots.first?.id)
     precondition(drafts[0].routine?.slots.map(\.daypart) == [.morning, .evening])
 default: preconditionFailure("Expected a single routine schedule correction")
 }
