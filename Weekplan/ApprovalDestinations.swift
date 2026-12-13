@@ -121,6 +121,7 @@ struct ReviewKindMark: View {
 
 struct AddedSummary: View {
     let count: Int
+    let emptyTitle: String
     let detail: String
     let expanded: Bool
     let toggle: () -> Void
@@ -157,7 +158,8 @@ struct AddedSummary: View {
                             contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue, in: Circle())
                 .approvalMark(.added)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Added · \(count)").font(.subheadline.weight(.semibold))
+                Text(count == 0 ? emptyTitle : "Added · \(count)")
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
                 if !detail.isEmpty {

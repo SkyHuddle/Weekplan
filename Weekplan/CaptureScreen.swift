@@ -46,6 +46,15 @@ struct CaptureScreen: View {
     @State private var openingProgress: CGFloat = 0
     @State private var foregroundReady = false
     @State private var compactReview = false
+    @State private var reviewContentWidth: CGFloat = 0
+    @ScaledMetric(relativeTo: .footnote) private var actionColumnWidth: CGFloat = 100
+
+    // Choose a shared column from available space, never from the length of a title.
+    private var reviewActionWidth: CGFloat? {
+        guard !dynamicTypeSize.isAccessibilitySize else { return nil }
+        let minimum = ReviewCard.textInset + 8 + 112 + actionColumnWidth
+        return reviewContentWidth > 0 && reviewContentWidth < minimum ? nil : actionColumnWidth
+    }
 
     private var reviewBarHeight: CGFloat {
         TodayMetrics.controlSize - TodayMetrics.topBarLift + 8
@@ -770,12 +779,12 @@ struct CaptureScreen: View {
         let primary = primaryDestination(groups)
         let detail = groups.map { group in
             let name = destinationTitle(group)
-            return groups.count == 1 && group.ids.count == saved.count ? name : "\(name) \(group.ids.count)"
+            return groups.count == 1 && group.ids.count == saved.count ? name : "\(name) (\(group.ids.count))"
         }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: TodayMetrics.cardSpacing) {
             reviewSummary
             reviewUtilities
-            AddedSummary(count: saved.count, detail: detail, expanded: addedExpanded) {
+            AddedSummary(count: saved.count, emptyTitle: emptyTrayTitle, detail: detail, expanded: addedExpanded) {
                 cancelApprovalFeedback()
                 addedExpanded.toggle()
             }
@@ -833,13 +842,16 @@ struct CaptureScreen: View {
                 }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+            reviewContentWidth = width
+        }
         .padding(.horizontal, ReviewCard.inset)
         .background(ReviewCard())
     }
 
     private func addedRow(_ draft: CaptureDraft, group: ApprovalDestination?) -> some View {
         let entry = savedEntries.first { $0.key == draft.id }
-        let layout = dynamicTypeSize.isAccessibilitySize
+        let layout = reviewActionWidth == nil
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
         return layout {
@@ -865,6 +877,7 @@ struct CaptureScreen: View {
                     .accessibilityIdentifier("review.undo.\(draft.id)")
                     .accessibilityLabel("Undo adding \(draft.reviewKind.lowercased()) \(draft.title)")
                     .accessibilityHint("Removes the saved item and returns its draft to Review.")
+                    .frame(width: reviewActionWidth, alignment: .trailing)
             }
         }
         .padding(.vertical, 8)
@@ -882,6 +895,14 @@ struct CaptureScreen: View {
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
+    }
+
+    private var emptyTrayTitle: String {
+        let pending = reviewState.pending
+        if pending.count == 1, let only = pending.first {
+            return "0 of 1 \(only.reviewKind.lowercased()) added"
+        }
+        return pending.isEmpty ? "Nothing added" : "0 of \(pending.count) added"
     }
 
     private var reviewTitle: String {
@@ -1117,7 +1138,8 @@ struct CaptureScreen: View {
                         trailingColor: Theme.surface, trailingForeground: .white, rowBackground: .clear) {
             DraftReviewRow(
                 draft: $drafts[index], calendar: launch.parser.calendar,
-                duplicate: duplicate, prominentApproval: prominentApproval, timedEntries: savedEntries,
+                duplicate: duplicate, prominentApproval: prominentApproval,
+                actionWidth: reviewActionWidth, timedEntries: savedEntries,
                 position: index + 1, flagged: flagged, failed: failed.contains(draft.id),
                 protectAdd: replacedControl && justChanged.contains(draft.id),
                 changes: changedFields[draft.id] ?? [], initialEdit: draft.id == startEditingID,
@@ -1880,6 +1902,7 @@ private struct DraftReviewRow: View {
     let calendar: Calendar
     let duplicate: DraftDuplicate?
     let prominentApproval: Bool
+    let actionWidth: CGFloat?
     let timedEntries: [Entry]
     let position: Int
     let flagged: Bool
@@ -1948,16 +1971,13 @@ private struct DraftReviewRow: View {
             if editing {
                 editor
             } else {
-                if dynamicTypeSize.isAccessibilitySize {
-                    stackedRow
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            draftSummary
-                            compactAction.fixedSize(horizontal: true, vertical: false)
-                        }
-                        stackedRow
+                if let actionWidth {
+                    HStack(spacing: 8) {
+                        draftSummary
+                        compactAction.frame(width: actionWidth, alignment: .trailing)
                     }
+                } else {
+                    stackedRow
                 }
                 if showsFieldNotes {
                     fieldNotes
@@ -1976,7 +1996,9 @@ private struct DraftReviewRow: View {
     private var stackedRow: some View {
         VStack(alignment: .leading, spacing: 0) {
             draftSummary
-            compactAction.padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : ReviewCard.textInset)
+            compactAction
+                .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : ReviewCard.textInset)
+                .padding(.bottom, 10)
         }
     }
 

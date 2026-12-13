@@ -23,9 +23,11 @@ final class WeekplanFlowTests: XCTestCase {
         let emptyDay = app.staticTexts["plan.openDay.empty"]
 
         XCTAssertTrue(groceries.waitForExistence(timeout: 25))
-        XCTAssertTrue(title.isHittable)
+        // The launch snapshot may expose every date before its header can receive touches.
+        waitUntilHittable(groceries, timeout: 25)
+        waitUntilHittable(title, timeout: 25)
         for weekday in 1...7 {
-            XCTAssertTrue(app.buttons["plan.date.\(weekday)"].isHittable)
+            waitUntilHittable(app.buttons["plan.date.\(weekday)"], timeout: 15)
         }
         XCTAssertTrue(sunday.isSelected)
         XCTAssertFalse(returnToday.exists)
@@ -614,11 +616,26 @@ final class WeekplanFlowTests: XCTestCase {
         let confirm = app.sheets.firstMatch.buttons["Delete task"]
         waitUntilHittable(confirm)
         confirm.tap()
-        XCTAssertTrue(undo.waitForExistence(timeout: 5))
-        XCTAssertTrue(disappears(task))
-        XCTAssertFalse(complete.exists)
-        XCTAssertEqual(progress.value as? String, "0 of 2 tasks completed")
-        undo.tap()
+
+        // Capture the deleted state in a single accessibility snapshot. Separate live
+        // queries used up the four-second receipt on slower simulators before Undo.
+        guard let deleted = try? app.snapshot() else {
+            XCTFail("Could not inspect the task list after confirming deletion.")
+            return
+        }
+        app.buttons["receipt.undo"].tap()
+        var remaining = [deleted]
+        var buttons: Set<String> = []
+        var afterDelete: String?
+        while let element = remaining.popLast() {
+            if element.elementType == .button { buttons.insert(element.label) }
+            if element.identifier == "plan.openDay.progress" { afterDelete = element.value as? String }
+            remaining.append(contentsOf: element.children)
+        }
+        XCTAssertTrue(buttons.contains("Undo"))
+        XCTAssertFalse(buttons.contains("Pick up groceries"))
+        XCTAssertFalse(buttons.contains("Mark Pick up groceries done"))
+        XCTAssertEqual(afterDelete, "0 of 2 tasks completed")
         XCTAssertTrue(task.waitForExistence(timeout: 5))
         XCTAssertTrue(complete.exists)
         XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
@@ -1000,6 +1017,12 @@ final class WeekplanFlowTests: XCTestCase {
         review("Call Jo today. Save an idea for Garden sketch. Book tickets.", in: app)
         let batch = app.buttons["Add all 3"]
         waitUntilHittable(batch)
+        // A capitalized idea after “for” must not become an Inbox task with a tag.
+        XCTAssertTrue(app.staticTexts["2 tasks · 1 idea"].exists)
+        let idea = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "Save idea Garden sketch"
+        )).firstMatch
+        XCTAssertTrue(idea.exists)
         frame(app, "R03-mixed")
         batch.tap()
         XCTAssertTrue(app.buttons["review.show.ideas"].waitForExistence(timeout: 8))
@@ -1313,8 +1336,9 @@ final class WeekplanFlowTests: XCTestCase {
     func testM01ContrastLongReview() {
         let app = motionApp(["--preview-type", "--preview-solid-glass", "--preview-increase-contrast"])
         review("Call Sam today. Send the meeting notes to the design team today. Book train tickets today. "
-               + "File receipts today. Check the revised conference schedule today. Confirm venue today.", in: app)
-        let batch = app.buttons["Add all 6"]
+               + "File receipts today. Check the revised conference schedule today. "
+               + "Print badges today. Email Dana today. Pack cables today. Confirm venue today.", in: app)
+        let batch = app.buttons["Add all 9"]
         let more = app.buttons["Add more"]
         let close = app.buttons["Close"]
         waitUntilHittable(batch, timeout: 25)
@@ -1326,27 +1350,40 @@ final class WeekplanFlowTests: XCTestCase {
         let addLast = app.buttons.matching(NSPredicate(
             format: "label BEGINSWITH %@", "Add task Confirm venue to "
         )).firstMatch
-        // Scroll the actual list even if a larger phone already exposes the last row.
-        app.swipeUp()
+        // A partly visible row may still have a hit point above the pinned footer.
+        // Check the full bounds as well, and stop moving as soon as both actions fit.
+        for _ in 0..<3 {
+            if last.exists, addLast.exists, last.isHittable, addLast.isHittable,
+               max(last.frame.maxY, addLast.frame.maxY) <= batch.frame.minY { break }
+            app.swipeUp()
+        }
         waitUntilHittable(last, timeout: 20)
         waitUntilHittable(addLast, timeout: 20)
         waitUntilHittable(batch)
         XCTAssertTrue(close.isHittable)
         XCTAssertTrue(more.isHittable)
-        XCTAssertLessThanOrEqual(last.frame.maxY, batch.frame.minY)
+        XCTAssertLessThanOrEqual(max(last.frame.maxY, addLast.frame.maxY), batch.frame.minY)
         frame(app, "A04-last-draft")
         batch.tap()
 
         let show = app.buttons["review.show.day.20261206"]
         waitUntilHittable(show, timeout: 20)
-        app.swipeDown()
         let added = app.buttons["review.added"]
+        for _ in 0..<3 {
+            if added.exists, added.isHittable { break }
+            app.swipeDown()
+        }
         waitUntilHittable(added)
-        XCTAssertEqual(added.label, "Added · 6")
+        XCTAssertEqual(added.label, "Added · 9")
         frame(app, "A04-batch-added")
         show.tap()
         XCTAssertTrue(app.buttons["Mark Call Sam done"].waitForExistence(timeout: 12))
-        XCTAssertTrue(app.buttons["Mark Confirm venue done"].waitForExistence(timeout: 12))
+        let savedLast = app.buttons["Mark Confirm venue done"]
+        for _ in 0..<3 {
+            if savedLast.exists, savedLast.isHittable { break }
+            app.swipeUp()
+        }
+        waitUntilHittable(savedLast, timeout: 12)
     }
 
     @MainActor

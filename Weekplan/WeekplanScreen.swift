@@ -966,7 +966,6 @@ struct WeekplanScreen: View {
                                 } action: { step in
                                     withAnimation(.linear(duration: 0.08)) { bandProgress = Double(step) / 20 }
                                 }
-                            Color.clear.frame(height: TodayMetrics.controlSize - TodayMetrics.topBarLift)
                             BlueHourPager(day: calendar.startOfDay(for: openDay), calendar: calendar, select: select) { date in
                                 todayHeader(for: date, schedule: schedule)
                             } agenda: { date in
@@ -977,8 +976,9 @@ struct WeekplanScreen: View {
                         .padding(.bottom, dockHeight + 64)
                     }
                     .coordinateSpace(name: "planViewport")
-                    // Keep the fixed controls clear even while the blue scrim is fading in.
-                    .mask { Rectangle().padding(.top, TodayMetrics.controlSize - TodayMetrics.topBarLift) }
+                    // Keep the scroll view's drawing and hit region below the fixed controls.
+                    .clipped()
+                    .padding(.top, TodayMetrics.controlSize - TodayMetrics.topBarLift)
                     .scrollIndicators(.hidden)
                     .task(id: savedLanding?.token) { await revealSaved(proxy) }
                     .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
@@ -1590,12 +1590,11 @@ struct WeekplanScreen: View {
     }
 
     private func todayCompletionButton(_ entry: Entry) -> some View {
-        Button { finishTaskRow(entry) } label: {
+        CompletionButton(key: entry.key.uuidString, presses: completionPresses) {
+            finishTaskRow(entry)
+        } label: {
             leadingCircle(completed: EntryLifecycle(entry).isComplete)
         }
-        .buttonStyle(TodayPressStyle(scale: 0.9, pressChanged: { pressed in
-            completionPresses.update(entry.key.uuidString, pressed: pressed)
-        }))
         .accessibilityLabel(isFinishing(entry) ? "Reopen \(entry.title)" : "Mark \(entry.title) done")
         .accessibilityValue(isFinishing(entry) ? "Done" : "Not done")
         .accessibilityIdentifier("plan.task.toggle.\(entry.key.uuidString)")
@@ -1941,7 +1940,7 @@ struct WeekplanScreen: View {
         return VStack(alignment: .leading, spacing: 0) {
             if separated { Line().padding(.leading, TodayMetrics.leadingColumn) }
             HStack(alignment: large ? .top : .center, spacing: 0) {
-                Button {
+                CompletionButton(key: occurrence.id, presses: completionPresses) {
                     // Never turn a delayed release of Undo into a check of the next step.
                     if let mark, tickingRoutines[occurrence.id]?.token != mark.token { return }
                     tickRoutine(occurrence)
@@ -1949,9 +1948,6 @@ struct WeekplanScreen: View {
                     // A step tick fills the circle, then it empties again for the next step.
                     leadingCircle(completed: mark != nil)
                 }
-                .buttonStyle(TodayPressStyle(scale: 0.9, pressChanged: { pressed in
-                    completionPresses.update(occurrence.id, pressed: pressed)
-                }))
                 .disabled(!canRecord)
                 .accessibilityLabel(mark.map { "Undo " + ($0.step?.title ?? title) } ??
                     (steps.isEmpty || next == nil ? "Complete \(title)" : "Check off \(next?.title ?? title)"))
@@ -2350,15 +2346,14 @@ struct WeekplanScreen: View {
     }
 
     private func completionButton(_ entry: Entry) -> some View {
-        Button { finishTaskRow(entry) } label: {
+        CompletionButton(key: entry.key.uuidString, presses: completionPresses) {
+            finishTaskRow(entry)
+        } label: {
             CompletionMark(completed: EntryLifecycle(entry).isComplete)
                 .padding(.leading, dayPanelInset)
                 .frame(width: leadingColumnWidth, height: 44, alignment: .leading)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(TodayPressStyle(scale: 0.9, pressChanged: { pressed in
-            completionPresses.update(entry.key.uuidString, pressed: pressed)
-        }))
         .accessibilityLabel(isFinishing(entry) ? "Reopen \(entry.title)" : "Mark \(entry.title) done")
         .accessibilityValue(isFinishing(entry) ? "Done" : "Not done")
         .accessibilityIdentifier("plan.task.toggle.\(entry.key.uuidString)")

@@ -114,7 +114,6 @@ extension EnvironmentValues {
 /// or swipe, no delayed reset, and no feedback for a cancelled press.
 struct TodayPressStyle: ButtonStyle {
     var scale: CGFloat = 0.97
-    var pressChanged: ((Bool) -> Void)? = nil
     @Environment(\.dayseraReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled
 
@@ -124,7 +123,5 @@ struct TodayPressStyle: ButtonStyle {
             .scaleEffect(pressed && !reduceMotion ? scale : 1)
             .brightness(pressed ? 0.05 : 0)
             .animation(TodayMotion.press(reduceMotion), value: pressed)
-            .onChange(of: pressed) { _, value in pressChanged?(value) }
-            .onDisappear { if pressed { pressChanged?(false) } }
     }
 }

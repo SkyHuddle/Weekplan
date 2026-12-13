@@ -35,12 +35,115 @@ final class CompletionPresses {
     func hold(_ key: String, animation: Duration, duration: Duration) async throws {
         await CheckDisplay().waitForPresentation()
         try await Task.sleep(for: animation + duration)
-        // The Button owns release/cancellation. Keep its target pinned while
+        // The check target owns release/cancellation. Keep its target pinned while
         // the finger is still down, even if the normal deadline has passed.
         while down.contains(key) { try await Task.sleep(for: .milliseconds(16)) }
     }
 
     func reset() { down.removeAll() }
+}
+
+/// A single target handles each physical release, including two releases between
+/// SwiftUI updates. Keep the primary accessibility action independent of touch.
+struct CompletionButton<Label: View>: View {
+    let key: String
+    let presses: CompletionPresses
+    let action: () -> Void
+    @ViewBuilder var label: () -> Label
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.dayseraReduceMotion) private var reduced
+    @State private var pressed = false
+
+    var body: some View {
+        // The decorative marks hide their own accessibility nodes. The outer
+        // container is the single button throughout both check and Undo states.
+        ZStack {
+            label()
+                .scaleEffect(pressed && !reduced ? 0.9 : 1)
+                .brightness(pressed ? 0.05 : 0)
+                .animation(TodayMotion.press(reduced), value: pressed)
+                .overlay {
+                    CheckSurface(enabled: enabled, press: { value in
+                        presses.update(key, pressed: value)
+                        pressed = value
+                    }, activate: action)
+                    .accessibilityHidden(true)
+                }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { if enabled { action() } }
+        .onDisappear {
+            if pressed {
+                presses.update(key, pressed: false)
+                pressed = false
+            }
+        }
+    }
+}
+
+/// A plain UIView lets the parent scroll view cancel tracking during a pan.
+/// No recognizer competes with scrolling, row swipes, or system edge gestures.
+private struct CheckSurface: UIViewRepresentable {
+    var enabled: Bool
+    let press: (Bool) -> Void
+    let activate: () -> Void
+
+    func makeUIView(context: Context) -> Target { Target() }
+
+    func updateUIView(_ view: Target, context: Context) {
+        view.isUserInteractionEnabled = enabled
+        view.press = press
+        view.activate = activate
+    }
+
+    final class Target: UIView {
+        var press: ((Bool) -> Void)?
+        var activate: (() -> Void)?
+        private var start: CGPoint?
+        private var pendingAction: (() -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { cancel() }
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let touch = touches.first else { return }
+            start = touch.location(in: window)
+            // A re-render while tracking must not redirect this touch to a new step.
+            pendingAction = activate
+            press?(true)
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if !valid(touches.first) { cancel() }
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            cancel()
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            defer { cancel() }
+            if valid(touches.first) { pendingAction?() }
+        }
+
+        private func valid(_ touch: UITouch?) -> Bool {
+            guard let start, let touch, let window, isUserInteractionEnabled,
+                  bounds.contains(touch.location(in: self)) else { return false }
+            let end = touch.location(in: window)
+            return hypot(end.x - start.x, end.y - start.y) < 12
+        }
+
+        private func cancel() {
+            guard start != nil else { return }
+            start = nil
+            pendingAction = nil
+            press?(false)
+        }
+    }
 }
 
 /// The checked control still represents this exact saved change until its hold expires.
