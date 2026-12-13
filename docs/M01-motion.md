@@ -23,6 +23,10 @@ Use `DayseraMotion.swift` for shared timing. Tap 300 ms, Settle 420 ms, Glide 46
 
 References in the repository guide include rules §§6, 7, 14, 16 and 19, Today and motion frames, task T01–T12, borrowed motions M2, M6, M7, M10 and M11, and the first-run, tabs and celebration decisions. The current Review contract takes precedence over older automatic navigation and destructive swipe examples. M01 does not require onboarding, a new tabs model, a full-screen celebration or a guided-routine redesign.
 
+### Delete confirmation
+
+M01 departs from the no-dialog assumption in the repository guide’s `docs/decisions.md` (task assumptions 1–6). The requested confirmation and Undo coverage requires an explicit choice. The grey Delete action with a trash glyph opens confirmation. Cancel leaves the task unchanged. A full left swipe opens Reschedule in Plan or Pick a day in Inbox and never deletes. After confirmation, the saved deletion offers Undo when the receipt becomes visible.
+
 ## Evidence plan
 
 Use the simulator workflow with screenshot capture enabled. One method gives one journey. Attachments begin with `M01-` and reduced variants use `M01-reduced-`. Match the method and device in the run before comparing frames. A screenshot proves a state. Use the associated video at normal speed and frame by frame to assess continuity. Never infer exact durations, real recognition, haptics or physical frame pacing from simulator stills.
@@ -33,6 +37,8 @@ Use the simulator workflow with screenshot capture enabled. One method gives one
 - **RT01–RT06** — before, tick, progress, next step, finish and recovery. Inspect the tick in RoutineDoubleTap. The Blue Hour seed starts at two of four. Verify two after reversal, three after one tick and three after undoing the final tick.
 - **A01–A06** — accessibility size 2, reduced motion, solid surfaces, increased contrast, small and large layouts. LargeText and Contrast exercise app overrides. Check actual device dimensions in run metadata. The reduced suite repeats single approval, partial Undo, ordinary and last task, routine and reschedule. Debug overrides do not change system accessibility settings.
 
+Only the task editor and context-menu deletion tests use `--demo --preview-extended-delete-undo` in DEBUG. Their 60-second deadline lets XCTest inspect the named deletion receipt, confirm the task is absent and tap Undo even when simulator queries take several seconds each. They verify restoration and receipt dismissal. Production gives four seconds after the receipt is available, with no automatic expiry while VoiceOver is running. Verify actual timing separately.
+
 ## Physical-device checklist
 
 Record the build, iOS version, phone, refresh rate, accessibility settings and any failed step. Leave a check open until observed.
@@ -41,6 +47,6 @@ Record the build, iOS version, phone, refresh rate, accessibility settings and a
 - [ ] With real speech permission allowed, denied and later revoked, test silence, partial recognition, interruption, background and return. Confirm recording ends, no private transcript appears in logs, no automatic save occurs and typing remains available.
 - [ ] Approve one, then several across Today, Inbox and Ideas. Double-tap Add, interrupt by scrolling, rotate, edit a saved item, Undo Friday, reopen pending Review and retry a failed save. Verify totals, focus, filter handling, folded sections and no ghost marks or duplicate writes.
 - [ ] Reverse checks before and after the hold. Change day or tab, lock and reopen, complete a recurring task twice with a reopen between, and tick two independent routines. Verify one successor and no delayed move of a different row. Check the final completion and Undo with the sheet both open and closed.
-- [ ] Try short, diagonal, fast, reversed, cancelled and vertical drags. Test both layout directions. Verify the original time and priority after Undo. Cancel Delete and then explicitly confirm and undo it. Check gesture alternatives without swiping.
+- [ ] Try short, diagonal, fast, reversed, cancelled and vertical drags. Test both layout directions. Verify the original time and priority after Undo. Cancel Delete and then explicitly confirm and undo it. Confirm a second deletion without Undo and time the four seconds from editor dismissal. Repeat with VoiceOver and check the receipt stays available. Check gesture alternatives without swiping.
 - [ ] Repeat with VoiceOver, Switch Control, Reduce Motion, Reduce Transparency and Increase Contrast, individually and together. Change settings during a hold. Check focus, concise announcements, visible 44 pt controls, large text wrapping and no dependence on color or animation.
 - [ ] Check one haptic per confirmed action and none on cancellation or failure. Inspect long lists with Instruments on 60 Hz and ProMotion hardware for missed frames, idle work and retained overlays. Use fabricated tasks for any shared recording.

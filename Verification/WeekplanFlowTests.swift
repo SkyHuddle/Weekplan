@@ -365,10 +365,21 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertEqual(time.value as? String, original)
     }
 
+    // These two tests exercise a real deletion and Undo, not the production timeout.
+    // The DEBUG demo clock lets a slow simulator resolve the receipt and physical tap.
+    @MainActor
+    private func deleteReceipt(for title: String, in app: XCUIApplication) -> XCUIElement {
+        let undo = app.buttons.matching(identifier: "receipt.undo").firstMatch
+        XCTAssertTrue(app.staticTexts[title + " · deleted"].waitForExistence(timeout: 20))
+        waitUntilHittable(undo, timeout: 15)
+        XCTAssertEqual(undo.label, "Undo")
+        return undo
+    }
+
     @MainActor
     func testTaskDetailsOffersDeleteWithConfirmationAndUndo() {
         let app = XCUIApplication()
-        app.launchArguments = ["--demo"]
+        app.launchArguments = ["--demo", "--preview-extended-delete-undo"]
         app.launch()
 
         let task = app.buttons["Call the dentist"]
@@ -386,11 +397,11 @@ final class WeekplanFlowTests: XCTestCase {
         let confirmation = app.sheets.firstMatch
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
         confirmation.buttons["Delete task"].tap()
-        let undo = app.buttons["Undo"]
-        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        let undo = deleteReceipt(for: "Call the dentist", in: app)
         XCTAssertFalse(task.exists)
         undo.tap()
-        XCTAssertTrue(task.waitForExistence(timeout: 5))
+        XCTAssertTrue(task.waitForExistence(timeout: 12))
+        XCTAssertTrue(disappears(undo, timeout: 12))
     }
 
     @MainActor
@@ -552,7 +563,7 @@ final class WeekplanFlowTests: XCTestCase {
     @MainActor
     func testTaskRowSwipesCompleteOrDeleteOnlyPastTheThreshold() {
         let app = XCUIApplication()
-        app.launchArguments = ["--demo", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments = ["--demo", "--preview-extended-delete-undo", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
 
         let complete = app.buttons["Mark Pick up groceries done"]
@@ -617,26 +628,13 @@ final class WeekplanFlowTests: XCTestCase {
         waitUntilHittable(confirm)
         confirm.tap()
 
-        // Capture the deleted state in a single accessibility snapshot. Separate live
-        // queries used up the four-second receipt on slower simulators before Undo.
-        guard let deleted = try? app.snapshot() else {
-            XCTFail("Could not inspect the task list after confirming deletion.")
-            return
-        }
-        app.buttons["receipt.undo"].tap()
-        var remaining = [deleted]
-        var buttons: Set<String> = []
-        var afterDelete: String?
-        while let element = remaining.popLast() {
-            if element.elementType == .button { buttons.insert(element.label) }
-            if element.identifier == "plan.openDay.progress" { afterDelete = element.value as? String }
-            remaining.append(contentsOf: element.children)
-        }
-        XCTAssertTrue(buttons.contains("Undo"))
-        XCTAssertFalse(buttons.contains("Pick up groceries"))
-        XCTAssertFalse(buttons.contains("Mark Pick up groceries done"))
-        XCTAssertEqual(afterDelete, "0 of 2 tasks completed")
-        XCTAssertTrue(task.waitForExistence(timeout: 5))
+        let deletion = deleteReceipt(for: "Pick up groceries", in: app)
+        XCTAssertFalse(task.exists)
+        XCTAssertFalse(complete.exists)
+        XCTAssertEqual(progress.value as? String, "0 of 2 tasks completed")
+        deletion.tap()
+        XCTAssertTrue(task.waitForExistence(timeout: 12))
+        XCTAssertTrue(disappears(deletion, timeout: 12))
         XCTAssertTrue(complete.exists)
         XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
     }
@@ -857,10 +855,13 @@ final class WeekplanFlowTests: XCTestCase {
     }
 
     @MainActor
-    private func openTypedCapture(in app: XCUIApplication) -> XCUIElement {
+    private func openTypedCapture(in app: XCUIApplication, captureToday: Bool = false) -> XCUIElement {
         continueAfterFailure = false
-        let orb = app.buttons["dock.capture"]
-        waitUntilHittable(orb, timeout: 30)
+        let orb = app.buttons.matching(identifier: "dock.capture").firstMatch
+        waitForCaptureControl(orb)
+        if captureToday {
+            frame(app, app.launchArguments.contains("--preview-reduce-motion") ? "A02-reduced-today" : "C01-today")
+        }
         let type = app.buttons["Type a capture"]
         // The dock's context menu can be slow to appear on a busy simulator; touch and hold again if needed.
         for _ in 0..<3 where !type.exists {
@@ -926,7 +927,7 @@ final class WeekplanFlowTests: XCTestCase {
     @MainActor
     private func review(_ text: String, in app: XCUIApplication, frames: Bool = false) {
         let field = app.launchArguments.contains("--preview-type")
-            ? captureEditor(in: app) : openTypedCapture(in: app)
+            ? captureEditor(in: app) : openTypedCapture(in: app, captureToday: frames)
         field.tap()
         if frames { frame(app, "C03-keyboard") }
         field.typeText(text)
@@ -937,9 +938,6 @@ final class WeekplanFlowTests: XCTestCase {
     @MainActor
     private func reviewSingle(reduced: Bool) {
         let app = motionApp(reduced: reduced)
-        let dock = app.buttons["dock.capture"]
-        waitUntilHittable(dock, timeout: 25)
-        frame(app, reduced ? "A02-reduced-today" : "C01-today")
         review("Call Sam today.", in: app, frames: true)
         let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Add task Call Sam to ")).firstMatch
         waitUntilHittable(add)
@@ -1062,16 +1060,20 @@ final class WeekplanFlowTests: XCTestCase {
     @MainActor
     func testM01SpeechSample() {
         let app = motionApp()
-        let dock = app.buttons["dock.capture"]
-        waitUntilHittable(dock, timeout: 25)
+        let dock = app.buttons.matching(identifier: "dock.capture").firstMatch
+        waitForCaptureControl(dock)
         dock.tap()
-        // The sample can finish before XCTest regains control. A late still of Review
-        // must never be presented as live microphone activity.
-        let status = app.staticTexts["capture.status"]
-        if status.waitForExistence(timeout: 2), status.label == "Sample capture" {
+        // Resolve the label and identifier together. The sample can finish between
+        // two snapshots, so assert its content in the persistent Review below.
+        let status = app.staticTexts.matching(
+            NSPredicate(format: "identifier == %@ AND label == %@", "capture.status", "Sample capture")
+        ).firstMatch
+        if status.waitForExistence(timeout: 2) {
             frame(app, "C04-simulated-sample")
         }
-        XCTAssertTrue(app.staticTexts["Review 2 items"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["Review 2 items"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Dentist"].exists)
+        XCTAssertTrue(app.staticTexts["Family recipe app"].exists)
         frame(app, "C05-sample-recognized")
     }
 
@@ -1105,6 +1107,11 @@ final class WeekplanFlowTests: XCTestCase {
             app.buttons["capture.voice"].tap()
             waitForCaptureControl(field)
             XCTAssertEqual(field.value as? String, "Call Sam tomorrow")
+            // Place the caret beyond the retained line, then exercise the keyboard
+            // on the replacement editor before submitting the same task.
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.35)).tap()
+            field.typeText(".")
+            XCTAssertEqual(field.value as? String, "Call Sam tomorrow.")
         }
         frame(app, "C06-typing-after-\(reason)")
         submitTypedCapture(in: app)
