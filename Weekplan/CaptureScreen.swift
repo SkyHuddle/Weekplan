@@ -604,7 +604,10 @@ struct CaptureScreen: View {
                 purpose == .correct ? "Change the designer email to Thursday…" : "What’s on your mind?"
             CaptureTextView(text: $transcript, selection: $selection, focused: $fieldFocused,
                             label: purpose == .correct ? "Describe a correction" : "What would you like to add?",
-                            placeholder: prompt)
+                            placeholder: prompt,
+                            isCurrent: { [session = recordingID] in
+                                stage == .typing && recordingID == session && !closing
+                            })
                 .frame(height: min(inputHeight, 164))
                 .background(Theme.todayCard, in: RoundedRectangle(cornerRadius: 14))
                 .overlay(alignment: .topLeading) {
@@ -2608,6 +2611,7 @@ private struct CaptureTextView: UIViewRepresentable {
     @Binding var focused: Bool
     let label: String
     let placeholder: String
+    let isCurrent: @MainActor () -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -2639,46 +2643,62 @@ private struct CaptureTextView: UIViewRepresentable {
             context.coordinator.updating = false
         }
         if view.wantsKeyboard != focused {
-            context.coordinator.updating = true
             view.wantsKeyboard = focused
-            view.updateFocus()
-            context.coordinator.updating = false
+            view.scheduleFocus()
         }
+    }
+
+    static func dismantleUIView(_ view: CaptureEditor, coordinator: Coordinator) {
+        view.delegate = nil
+        view.focusRequest?.cancel()
     }
 
     final class CaptureEditor: UITextView {
         var wantsKeyboard = false
+        var focusRequest: Task<Void, Never>?
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            updateFocus()
+            scheduleFocus()
         }
-        func updateFocus() {
+
+        // Responder changes can synchronously relayout the keyboard inset. Finish the
+        // current SwiftUI update first, then honor only the latest mounted editor.
+        func scheduleFocus() {
+            focusRequest?.cancel()
             guard window != nil else { return }
-            if wantsKeyboard && !isFirstResponder { becomeFirstResponder() }
-            if !wantsKeyboard && isFirstResponder { resignFirstResponder() }
+            focusRequest = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled, self.window != nil,
+                      let coordinator = self.delegate as? Coordinator,
+                      coordinator.owner.isCurrent(),
+                      coordinator.owner.focused == self.wantsKeyboard else { return }
+                if wantsKeyboard && !isFirstResponder { becomeFirstResponder() }
+                if !wantsKeyboard && isFirstResponder { resignFirstResponder() }
+            }
         }
     }
 
+    @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         var owner: CaptureTextView
         var updating = false
         init(_ owner: CaptureTextView) { self.owner = owner }
 
         func textViewDidChange(_ textView: UITextView) {
-            guard !updating else { return }
+            guard !updating, owner.isCurrent() else { return }
             owner.text = textView.text
             owner.selection = textView.selectedRange
         }
         func textViewDidChangeSelection(_ textView: UITextView) {
-            guard !updating, textView.isFirstResponder, textView.text == owner.text,
+            guard !updating, owner.isCurrent(), textView.isFirstResponder, textView.text == owner.text,
                   owner.selection != textView.selectedRange else { return }
             owner.selection = textView.selectedRange
         }
         func textViewDidBeginEditing(_ textView: UITextView) {
-            if !updating && !owner.focused { owner.focused = true }
+            if !updating && owner.isCurrent() && !owner.focused { owner.focused = true }
         }
         func textViewDidEndEditing(_ textView: UITextView) {
-            if !updating && owner.focused { owner.focused = false }
+            if !updating && owner.isCurrent() && owner.focused { owner.focused = false }
         }
     }
 }
