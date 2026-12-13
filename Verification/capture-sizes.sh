@@ -29,8 +29,10 @@ for model in models:
   xcrun simctl install "$device" "$app"
   bash Verification/capture-today.sh "$device" app.weekplan.ios "$output/$model" sizes ||
     echo "::warning::Inspect the unmatched $model frames"
+  bash Verification/capture-screens.sh "$device" app.weekplan.ios "$output/$model" sizes ||
+    echo "::warning::Inspect the unmatched Review frames on $model"
   xcrun simctl shutdown "$device"
-  for frame in 20-today-morning 29-today-large-text; do
+  for frame in 20-today-morning 29-today-large-text 05-review 05-review-ax2; do
     if [[ ! -s "$output/$model/$frame.png" && ! -s "$output/$model/$frame-unmatched.png" ]]; then
       echo "::error::Missing $frame on $model"
       exit 1

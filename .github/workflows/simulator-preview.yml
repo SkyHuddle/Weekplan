@@ -379,7 +379,7 @@ jobs:
       # runner for size extremes once its interactions and their uploads finish.
       - name: Check compact and large phone layouts
         if: ${{ always() && !cancelled() && inputs.capture == true && !inputs.only && matrix.shard == ((inputs.skip_tests || inputs.shard == 'preview') && 'preview' || 'typed-capture') }}
-        timeout-minutes: 20
+        timeout-minutes: 30
         shell: bash
         run: bash Verification/capture-sizes.sh "$RUNNER_TEMP/weekplan-build/Build/Products/Debug-iphonesimulator/Weekplan.app" phone-sizes
 
