@@ -16,6 +16,7 @@ struct WeekplanScreen: View {
         case edit(Entry), newTask(Entry), search, settings, tags, reviewQueue
         case routineLibrary, routineFocus(Date), routineOccurrence(RoutineOccurrence, resuming: Bool = false)
         case moveTasks(MoveTaskPreview)
+        case reschedule(Entry, TaskPlanPosition)
         case chooseAfternoon(Entry, TaskPlanPosition, ClosedRange<Date>)
 
         var id: String {
@@ -29,6 +30,7 @@ struct WeekplanScreen: View {
             case .routineLibrary: return "routine-library"
             case .routineFocus(let date): return "routine-focus-\(date.timeIntervalSinceReferenceDate)"
             case .routineOccurrence(let occurrence, let resuming): return "routine-\(occurrence.id)-\(resuming)"
+            case .reschedule(let entry, _): return "reschedule-\(entry.key)"
             case .moveTasks(let preview): return preview.id.uuidString
             case .chooseAfternoon(let entry, _, _): return "afternoon-\(entry.key)"
             }
@@ -37,8 +39,8 @@ struct WeekplanScreen: View {
 
     let demo: Bool
     @Environment(\.modelContext) private var context
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dayseraReduceMotion) private var reduceMotion
+    @Environment(\.dayseraContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.layoutDirection) private var weekNavigationDirection
     @Environment(\.scenePhase) private var scenePhase
@@ -64,6 +66,21 @@ struct WeekplanScreen: View {
     @State private var selected: Date?
     @State private var sheet: Sheet?
     @State private var capture: CaptureLaunch?
+    @State private var captureTileFrame: CGRect?
+    @State private var tileLanding: UUID?
+    @State private var hiddenDestination: ApprovalDestination?
+    @State private var savedLanding: SavedRowLanding?
+    @State private var wash: SavedRowLanding?
+    @AccessibilityFocusState(for: .voiceOver) private var rowFocus: UUID?
+    @State private var returnFocus: UUID?
+    @State private var deleteCandidate: Entry?
+    private struct RetryCheck { let action: () -> Void }
+    @State private var retryCheck: RetryCheck?
+    @State private var completionIntent: DayseraFeedback = .light
+    @State private var taskTimers: [UUID: Task<Void, Never>] = [:]
+    @State private var routineTimers: [String: Task<Void, Never>] = [:]
+    @State private var pebbleTimer: Task<Void, Never>?
+    @State private var deleteTimer: Task<Void, Never>?
     @State private var pendingCapture: CaptureLaunch?
     @State private var feedback: EntryFeedback?
     @State private var earlierTimeProposal: EarlierTimeProposal?
@@ -75,7 +92,7 @@ struct WeekplanScreen: View {
     @State private var foldedParts: Set<String> = []
     @State private var routineIssue: String?
     @State private var previewScroll: String?
-    @State private var tickingRoutines: Set<String> = []
+    @State private var tickingRoutines: [String: RoutineMark] = [:]
     /// 0 at the top of Today, 1 once the list has scrolled under the pinned band.
     @State private var bandProgress = 0.0
     /// The greeting rises and its counts roll up from zero on the first open of each day.
@@ -156,6 +173,11 @@ struct WeekplanScreen: View {
     private var activeEntries: [Entry] { entries.filter { EntryLifecycle($0).isActive } }
     private var plans: [Entry] { activeEntries.filter { $0.kind == .plan } }
     private var filteredPlans: [Entry] { plans.filter { index.matches($0.tagKeys, filter: activeTag?.key) } }
+    private var displayedTasks: [Entry] {
+        entries.filter { $0.kind == .plan && (EntryLifecycle($0).isActive || isFinishing($0)) &&
+            index.matches($0.tagKeys, filter: activeTag?.key) }
+    }
+
     private var inbox: [Entry] { filteredPlans.filter { $0.plannedDay == nil } }
     private var ideas: [Entry] {
         activeEntries.filter {
@@ -164,7 +186,7 @@ struct WeekplanScreen: View {
         }
     }
 
-    var body: some View {
+    private var plannerWithDock: some View {
         ZStack {
             plannerPage
                 .opacity(showingHistory ? 0 : 1)
@@ -211,8 +233,16 @@ struct WeekplanScreen: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .buttonStyle(.plain)
+    }
+
+    private var presentedPlanner: some View {
+        plannerWithDock
         .sheet(item: $sheet, onDismiss: {
             if showingHistory { historyRoutineRefresh += 1 }
+            if let returnFocus {
+                rowFocus = returnFocus
+                self.returnFocus = nil
+            }
             if let pendingCapture {
                 capture = pendingCapture
                 self.pendingCapture = nil
@@ -246,6 +276,12 @@ struct WeekplanScreen: View {
                 RoutineFocusView(store: routineStore, date: day, calendar: calendar, filter: resuming ? activeTag?.key : nil,
                                  initialOccurrence: occurrence, isResuming: resuming,
                                  addRoutine: addRoutine, referenceToday: today)
+            case .reschedule(let entry, let position):
+                PlanMoveSheet(title: entry.title, originalDay: position.day, minutes: position.minutes,
+                              today: today, calendar: calendar, allowInbox: canMove(entry)) { day, minutes in
+                    guard TaskPlanPosition(entry) == position else { return false }
+                    return moveTask(entry, to: day, minutes: minutes)
+                }
             case .moveTasks(let preview):
                 MoveTasksSheet(preview: preview) { applyMove(preview, selected: $0) }
             case .chooseAfternoon(let entry, let original, let window):
@@ -306,19 +342,38 @@ struct WeekplanScreen: View {
             }
         }
         .sheet(isPresented: $showingWeekJump) { weekJumpSheet }
-        .fullScreenCover(item: $capture) { launch in
-            CaptureScreen(
-                launch: launch,
-                entries: entries,
-                finish: { day, _, tag in
-                    if tag != nil || day != nil {
-                        tab = .plan
-                        showingHistory = false
-                        if let tag { selectTag(tag) }
-                        if let day { select(day) }
-                    }
-                }
-            )
+    }
+
+    private var plannerWithCapture: some View {
+        presentedPlanner
+        .accessibilityHidden(capture != nil)
+        .allowsHitTesting(capture == nil)
+        .overlay {
+            if let launch = capture {
+                CaptureScreen(launch: launch, entries: entries, finish: finishCapture)
+                    .environment(\.captureTileFrame, captureTileFrame)
+                    .id(launch.id)
+                    .transition(.identity)
+            }
+        }
+        .alert("A filter hides saved items", isPresented: Binding(
+            get: { hiddenDestination != nil }, set: { if !$0 { hiddenDestination = nil } }
+        ), presenting: hiddenDestination) { value in
+            Button("Show without filter") { showSaved(value, removeFilters: true) }
+                .accessibilityIdentifier("approval.clearFilter")
+            Button("Keep filter", role: .cancel) {}
+        }
+        .confirmationDialog("Delete this task?", isPresented: Binding(
+            get: { deleteCandidate != nil }, set: { if !$0 { deleteCandidate = nil } }
+        ), titleVisibility: .visible, presenting: deleteCandidate) { entry in
+            Button("Delete task") { _ = remove(entry) }
+            Button("Cancel", role: .cancel) {}
+        } message: { entry in Text(verbatim: entry.title) }
+        .alert("Couldn’t save this check", isPresented: Binding(
+            get: { retryCheck != nil }, set: { if !$0 { retryCheck = nil } }
+        ), presenting: retryCheck) { retry in
+            Button("Retry") { Task { @MainActor in retry.action() } }
+            Button("Cancel", role: .cancel) {}
         }
         .alert("Couldn’t save the change", isPresented: $saveError) {
             Button("OK", role: .cancel) {}
@@ -326,22 +381,33 @@ struct WeekplanScreen: View {
         .alert("Couldn’t update routine", isPresented: Binding(
             get: { routineIssue != nil }, set: { if !$0 { routineIssue = nil } }
         )) { Button("OK", role: .cancel) {} } message: { Text(routineIssue ?? "") }
-        .sensoryFeedback(.impact(weight: .light, intensity: 0.65), trigger: completionPulse)
+    }
+
+    var body: some View {
+        plannerWithCapture
+        .dayseraFeedback(completionIntent, trigger: completionPulse)
+        .onChange(of: tab) { _, _ in clearHolds() }
+        .onChange(of: showingHistory) { _, active in clearHolds(); if active { savedLanding = nil; wash = nil } }
+        .onChange(of: capture?.id) { _, id in clearHolds(); if id != nil { savedLanding = nil; wash = nil } }
+        .onChange(of: sheet?.id) { _, id in if id != nil { clearHolds() } }
+        .onDisappear { clearHolds(); deleteTimer?.cancel() }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             completionDay = .now
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { completionDay = .now }
+            if phase == .active { completionDay = .now } else { clearHolds(); savedLanding = nil; wash = nil }
         }
         // Each day and filter opens with every part of the day unfolded.
-        .onChange(of: selected) { _, _ in foldedParts = [] }
-        .onChange(of: filter) { _, _ in foldedParts = [] }
+        .onChange(of: selected) { _, _ in foldedParts = []; clearHolds() }
+        .onChange(of: filter) { _, _ in foldedParts = []; clearHolds() }
         .task {
             seedDemo()
             #if DEBUG
             guard demo else { return }
             let arguments = ProcessInfo.processInfo.arguments
-            if usesTodayPreview {
+            if arguments.contains(where: { $0.hasPrefix("--preview-speech-") }) {
+                capture = launch(voice: true, simulateSpeech: true)
+            } else if usesTodayPreview {
                 if let mood = previewArgument("--preview-pebble") {
                     pebbleReaction = ["happy": .happy, "proud": .proud, "asleep": .asleep, "glance": .glance][mood]
                 }
@@ -429,6 +495,7 @@ struct WeekplanScreen: View {
                         .padding(.bottom, dockHeight)
                     }
                     .scrollIndicators(.hidden)
+                    .task(id: savedLanding?.token) { await revealSaved(proxy) }
                     .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
                     .onChange(of: earlierTimeProposal?.entryKey) { _, key in
                         if let key { proxy.scrollTo(EarlierFocus.proposal(key)) }
@@ -436,6 +503,74 @@ struct WeekplanScreen: View {
                 }
             }
         }
+    }
+
+    private func finishCapture(_ destination: ApprovalDestination?, _ tag: UUID?) {
+        guard capture != nil else { return }
+        capture = nil
+        if !reduceMotion, captureTileFrame != nil { tileLanding = UUID() }
+        if let tag {
+            selectDestination(.plan)
+            selectTag(tag)
+        } else if let destination {
+            showSaved(destination, removeFilters: false)
+        }
+    }
+
+    private func showSaved(_ value: ApprovalDestination, removeFilters: Bool) {
+        var targets: [(id: UUID, tags: [UUID], category: Category?, part: String?, occurrence: String?)] = []
+        for id in value.ids {
+            if let entry = entries.first(where: { $0.key == id && EntryLifecycle($0).isActive }) {
+                switch value.target {
+                case .day(let date):
+                    guard entry.kind == .plan, let day = entry.plannedDay,
+                          calendar.isDate(date, inSameDayAs: day) else { continue }
+                case .inbox: guard entry.kind == .plan, entry.plannedDay == nil else { continue }
+                case .ideas: guard entry.kind == .idea else { continue }
+                }
+                targets.append((id, entry.tagKeys, entry.kind == .idea ? entry.category : nil,
+                                daypartLabel(minutes: entry.minutes), nil))
+            } else if case .day(let date) = value.target,
+                      let rows = try? routineStore.occurrences(on: RoutineDay(date, calendar: calendar)),
+                      let row = rows.first(where: { $0.routineID == id && $0.completedAt == nil && $0.skippedAt == nil }) {
+                targets.append((id, row.spec.tagKeys, nil, daypartLabel(row), row.id))
+            }
+        }
+        guard let first = targets.first else { return }
+        let hiddenTag = targets.contains { !index.matches($0.tags, filter: activeTag?.key) }
+        let hiddenCategory = category != nil && targets.contains { $0.category != nil && $0.category != category }
+        if !removeFilters && (hiddenTag || hiddenCategory) {
+            hiddenDestination = value
+            return
+        }
+        if hiddenTag { filter = nil }
+        if hiddenCategory { category = nil }
+        showingHistory = false
+        earlierTimeProposal = nil
+        switch value.target {
+        case .day(let date):
+            tab = .plan
+            selected = calendar.startOfDay(for: date)
+            if let part = first.part { foldedParts.remove(foldKey(part, on: date)) }
+        case .ideas: tab = .ideas
+        case .inbox: tab = .inbox
+        }
+        savedLanding = SavedRowLanding(id: first.id, occurrenceID: first.occurrence)
+    }
+
+    @MainActor
+    private func revealSaved(_ proxy: ScrollViewProxy) async {
+        guard let request = savedLanding else { return }
+        await Task.yield()
+        guard !Task.isCancelled, request == savedLanding, scenePhase == .active else { return }
+        proxy.scrollTo(request.id, anchor: .center)
+        await Task.yield()
+        guard !Task.isCancelled, request == savedLanding else { return }
+        if request.occurrenceID == nil { rowFocus = request.id }
+        wash = request
+        do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+        if wash == request { wash = nil }
+        if savedLanding == request { savedLanding = nil }
     }
 
     private func quickAddTask(on day: Date?, minutes: Int? = nil) {
@@ -452,7 +587,7 @@ struct WeekplanScreen: View {
                            links: linkedEntries(for: entry, in: entries), openLinked: openEntry,
                            lifecycleAction: lifecycle.isActive ? { markDone(entry) } : { reopen(entry) },
                            archiveIdea: activeIdea ? { archive(entry) } : nil,
-                           deleteTask: entry.kind == .plan ? { remove(entry, reportError: false) } : nil)
+                           deleteTask: entry.kind == .plan ? { remove(entry, reportError: false) } : nil, referenceDay: today)
     }
 
     private var waitingReviews: [ReviewSession] {
@@ -563,6 +698,8 @@ struct WeekplanScreen: View {
     }
 
     private func selectTag(_ key: UUID?) {
+        savedLanding = nil
+        wash = nil
         earlierTimeProposal = nil
         filter = key
         scrollReset += 1
@@ -838,6 +975,7 @@ struct WeekplanScreen: View {
                     }
                     .coordinateSpace(name: "planViewport")
                     .scrollIndicators(.hidden)
+                    .task(id: savedLanding?.token) { await revealSaved(proxy) }
                     .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
                     .onChange(of: earlierTimeProposal?.entryKey) { _, key in
                         if let key { proxy.scrollTo(EarlierFocus.proposal(key)) }
@@ -1072,7 +1210,7 @@ struct WeekplanScreen: View {
         let doneTasks = planned.count - openTasks
         let openRoutines = routines.filter { $0.completedAt == nil && $0.skippedAt == nil }.count
         let doneRoutines = routines.filter { $0.completedAt != nil }.count
-        let overdue = offset == 0 ? overdueTasks.count : 0
+        let overdue = offset == 0 ? overdueTasks.filter { EntryLifecycle($0).isActive }.count : 0
         let anyDone = doneTasks + doneRoutines > 0
         let past = offset < 0
 
@@ -1230,7 +1368,7 @@ struct WeekplanScreen: View {
 
     private var overdueTasks: [Entry] {
         let start = calendar.startOfDay(for: today)
-        return filteredPlans
+        return displayedTasks
             .filter { entry in entry.plannedDay.map { calendar.startOfDay(for: $0) < start } ?? false }
             .sorted { first, second in
                 let a = calendar.startOfDay(for: first.plannedDay ?? start)
@@ -1273,11 +1411,10 @@ struct WeekplanScreen: View {
         for occurrence in routines where occurrence.skippedAt == nil {
             let label = daypartLabel(occurrence)
             parts[label]?.routineTotal += 1
-            if occurrence.completedAt == nil {
+            if occurrence.completedAt == nil || heldMark(occurrence) != nil {
                 parts[label]?.routines.append(occurrence)
-            } else {
-                parts[label]?.routineDone += 1
             }
+            if occurrence.completedAt != nil { parts[label]?.routineDone += 1 }
         }
         // A part of the day with nothing left disappears.
         return order.compactMap { parts[$0] }.filter { !$0.tasks.isEmpty || !$0.routines.isEmpty }
@@ -1288,14 +1425,14 @@ struct WeekplanScreen: View {
         if calendar.isDate(date, inSameDayAs: today) {
             // Tasks from other days that were finished today join Done today.
             tasks += entries.filter { entry in
-                entry.kind == .plan && entry.archivedAt == nil &&
+                entry.kind == .plan && entry.archivedAt == nil && !isFinishing(entry) &&
                     entry.plannedDay.map { calendar.isDate($0, inSameDayAs: date) } != true &&
                     index.matches(entry.tagKeys, filter: activeTag?.key) &&
                     entry.completedAt.map { calendar.isDate($0, inSameDayAs: completionDay) } == true
             }
         }
         tasks.sort { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
-        return tasks.map(DoneItem.task) + routines.filter { $0.completedAt != nil }.map(DoneItem.routine)
+        return tasks.map(DoneItem.task) + routines.filter { $0.completedAt != nil && heldMark($0) == nil }.map(DoneItem.routine)
     }
 
     /// The next timed task on today, and how many minutes until it starts.
@@ -1391,25 +1528,32 @@ struct WeekplanScreen: View {
                              dayEnd: Int?) -> some View {
         let key = foldKey(part.label, on: date)
         let folded = foldedParts.contains(key)
-        let aggregate = part.routineTotal > 3
+        let aggregate = part.routineTotal > 3 && !part.routines.isEmpty
         let leadsWithRoutines = aggregate || !part.routines.isEmpty
         let open = part.tasks.filter { EntryLifecycle($0).isActive }
         let from = (open.compactMap(\.minutes) + part.routines.compactMap(\.slot.minutes)).min()
         return TodayCard {
-            cardHeader(part.label, key: key, tasks: open.count, routines: part.routines.count, from: from, on: date)
+            cardHeader(part.label, key: key, tasks: open.count, routines: part.routineTotal - part.routineDone, from: from, on: date)
             if !folded {
                 Group {
                     if aggregate {
+                        let target = part.routines.first { $0.id == savedLanding?.occurrenceID }?.routineID
                         routineSummaryRow(part, on: date)
+                            .background { if let target { Color.clear.id(target) } }
+                            .modifier(SavedRowWash(landing: wash, id: target))
                     } else {
                         ForEach(Array(part.routines.enumerated()), id: \.element.id) { position, occurrence in
                             routineRow(occurrence, on: date, separated: position > 0)
+                                .background {
+                                    if savedLanding?.occurrenceID == occurrence.id { Color.clear.id(occurrence.routineID) }
+                                }
+                                .modifier(SavedRowWash(landing: wash, id: wash?.occurrenceID == occurrence.id ? occurrence.routineID : nil))
                         }
                     }
                     ForEach(Array(part.tasks.enumerated()), id: \.element.key) { position, entry in
                         todayTaskRow(entry, next: next, now: now, separated: position > 0 || leadsWithRoutines)
-                            .allowsHitTesting(EntryLifecycle(entry).isActive)
-                            .accessibilityHidden(!EntryLifecycle(entry).isActive)
+                            .id(entry.key)
+                            .modifier(SavedRowWash(landing: wash, id: entry.key))
                             .transition(.opacity)
                     }
                     if addsTask {
@@ -1444,7 +1588,10 @@ struct WeekplanScreen: View {
         Button { finishTaskRow(entry) } label: {
             leadingCircle(completed: EntryLifecycle(entry).isComplete)
         }
-        .accessibilityLabel("Mark \(entry.title) done")
+        .buttonStyle(TodayPressStyle(scale: 0.9))
+        .accessibilityLabel(isFinishing(entry) ? "Reopen \(entry.title)" : "Mark \(entry.title) done")
+        .accessibilityValue(isFinishing(entry) ? "Done" : "Not done")
+        .accessibilityIdentifier("plan.task.toggle.\(entry.key.uuidString)")
     }
 
     /// An undone task whose start has passed stays in place, dimmed. It never turns red.
@@ -1463,8 +1610,9 @@ struct WeekplanScreen: View {
             : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
         return VStack(alignment: .leading, spacing: 0) {
             if separated { Line().padding(.leading, TodayMetrics.leadingColumn) }
-            SwipeRow(leading: "Done", toggle: { finishTaskRow(entry) }, delete: { _ = remove(entry) },
-                     rowBackground: Theme.todayCard) {
+            SwipeRow(leading: isFinishing(entry) ? "Reopen" : "Done", toggle: { finishTaskRow(entry) },
+                     delete: { confirmDelete(entry) }, trailing: "Reschedule", rowBackground: Theme.todayCard,
+                     dayAction: { offerMove(entry) }) {
                 HStack(alignment: large ? .top : .center, spacing: 0) {
                     todayCompletionButton(entry)
                     layout {
@@ -1477,9 +1625,9 @@ struct WeekplanScreen: View {
                         .accessibilityLabel(entry.title)
                         .accessibilityValue(spokenDetails(entry, startsIn: startsIn))
                         .accessibilityHint("Edit task")
-                        .contextMenu { missedTaskActions(entry) }
-                        .accessibilityActions { missedTaskActions(entry) }
-                        .accessibilityAction(named: Text("Delete")) { _ = remove(entry) }
+                        .accessibilityFocused($rowFocus, equals: entry.key)
+                        .contextMenu { taskActions(entry) }
+                        .accessibilityActions { taskActions(entry) }
 
                         if let minutes = entry.minutes {
                             todayTaskTime(entry, minutes: minutes, isNext: startsIn != nil, past: past)
@@ -1507,7 +1655,7 @@ struct WeekplanScreen: View {
                 .font(.body)
                 .tracking(-0.2)
                 // A ticked task shows a strikethrough while it holds its place.
-                .strikethrough(complete, color: Theme.todayDim)
+                .modifier(CompletionTitle(checked: complete))
                 .foregroundStyle(complete ? Theme.todayDim : past ? Color.white.opacity(0.6) : Color.white)
                 .lineLimit(large ? nil : 1)
                 .fixedSize(horizontal: false, vertical: large)
@@ -1640,7 +1788,7 @@ struct WeekplanScreen: View {
     private func fromEarlierCard(_ tasks: [Entry], on date: Date) -> some View {
         let key = foldKey("From earlier", on: date)
         return TodayCard {
-            cardHeader("From earlier", key: key, tasks: tasks.count, routines: 0, on: date)
+            cardHeader("From earlier", key: key, tasks: tasks.filter { EntryLifecycle($0).isActive }.count, routines: 0, on: date)
             if !foldedParts.contains(key) {
                 ForEach(Array(tasks.enumerated()), id: \.element.key) { position, entry in
                     overdueRow(entry, separated: position > 0)
@@ -1657,8 +1805,9 @@ struct WeekplanScreen: View {
         let due = entry.plannedDay.map(overdueDayLabel) ?? ""
         return VStack(alignment: .leading, spacing: 0) {
             if separated { Line().padding(.leading, TodayMetrics.leadingColumn) }
-            SwipeRow(leading: "Done", toggle: { finishTaskRow(entry) }, delete: { _ = remove(entry) },
-                     rowBackground: Theme.todayCard) {
+            SwipeRow(leading: isFinishing(entry) ? "Reopen" : "Done", toggle: { finishTaskRow(entry) },
+                     delete: { confirmDelete(entry) }, trailing: "Reschedule", rowBackground: Theme.todayCard,
+                     dayAction: { offerMove(entry) }) {
                 HStack(alignment: large ? .top : .center, spacing: 0) {
                     todayCompletionButton(entry)
                     layout {
@@ -1672,7 +1821,9 @@ struct WeekplanScreen: View {
                         .accessibilityValue(([index.direct(entry).map(\.name).joined(separator: ", "), "From \(due)"]
                             .filter { !$0.isEmpty }).joined(separator: ". "))
                         .accessibilityHint("Edit task")
-                        .accessibilityActions { missedTaskActions(entry) }
+                        .accessibilityFocused($rowFocus, equals: entry.key)
+                        .contextMenu { taskActions(entry) }
+                        .accessibilityActions { taskActions(entry) }
                         rescheduleControl(entry)
                     }
                     .padding(.trailing, 10)
@@ -1696,6 +1847,7 @@ struct WeekplanScreen: View {
                 .foregroundStyle(.white)
                 .lineLimit(large ? nil : 1)
                 .fixedSize(horizontal: false, vertical: large)
+                .modifier(CompletionTitle(checked: isFinishing(entry)))
             meta
                 .font(.footnote)
                 .lineLimit(large ? nil : 1)
@@ -1734,7 +1886,7 @@ struct WeekplanScreen: View {
                         _ = replan(entry, day: today, minutes: nil, message: "Moved to today")
                     }
                     missedTaskActions(entry)
-                    Button("Pick a date…", systemImage: "calendar") { sheet = .edit(entry) }
+                    Button("Pick a date…", systemImage: "calendar") { offerMove(entry) }
                 } label: { label }
             } else {
                 // Repeating tasks move in their editor.
@@ -1767,9 +1919,10 @@ struct WeekplanScreen: View {
         let large = dynamicTypeSize.isAccessibilitySize
         let title = occurrence.spec.title
         let steps = occurrence.spec.steps
+        let mark = heldMark(occurrence)
         let next = occurrence.nextUncheckedStep
         let partial = occurrence.completedStepCount > 0 && next != nil
-        let meta = routineMeta(occurrence)
+        let meta = mark.map { "Checked: " + ($0.step?.title ?? title) } ?? routineMeta(occurrence)
         let canRecord = RoutineDay(date, calendar: calendar) <= RoutineDay(today, calendar: calendar)
         let progress = steps.isEmpty
             ? occurrence.status(asOf: RoutineDay(today, calendar: calendar)).rawValue
@@ -1783,11 +1936,15 @@ struct WeekplanScreen: View {
             HStack(alignment: large ? .top : .center, spacing: 0) {
                 Button { tickRoutine(occurrence) } label: {
                     // A step tick fills the circle, then it empties again for the next step.
-                    leadingCircle(completed: tickingRoutines.contains(occurrence.id))
+                    leadingCircle(completed: mark != nil)
                 }
+                .buttonStyle(TodayPressStyle(scale: 0.9))
                 .disabled(!canRecord)
-                .accessibilityLabel(steps.isEmpty || next == nil ? "Complete \(title)" : "Check off \(next?.title ?? title)")
-                .accessibilityHint(steps.isEmpty ? Text("") : Text("Next step of \(title)"))
+                .accessibilityLabel(mark.map { "Undo " + ($0.step?.title ?? title) } ??
+                    (steps.isEmpty || next == nil ? "Complete \(title)" : "Check off \(next?.title ?? title)"))
+                .accessibilityValue(progress)
+                .accessibilityHint(mark != nil ? "Reverses the last check" : "Check off one step")
+                .accessibilityIdentifier("plan.routine.toggle.\(occurrence.id)")
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text(verbatim: title)
@@ -1804,6 +1961,8 @@ struct WeekplanScreen: View {
                             TodayStepSegments(done: occurrence.completedStepCount, total: steps.count)
                         }
                         Text(verbatim: meta)
+                            .id(meta)
+                            .transition(.opacity)
                             .font(.footnote)
                             .foregroundStyle(Theme.todayDim)
                             .lineLimit(large ? nil : 1)
@@ -1878,39 +2037,59 @@ struct WeekplanScreen: View {
         .accessibilityIdentifier("plan.routines.\(part.label.lowercased())")
     }
 
+    private func heldMark(_ occurrence: RoutineOccurrence) -> RoutineMark? {
+        guard let mark = tickingRoutines[occurrence.id], mark.matches(occurrence) else { return nil }
+        return mark
+    }
+
+    private func cancelRoutineMark(_ id: String) {
+        routineTimers.removeValue(forKey: id)?.cancel()
+        tickingRoutines[id] = nil
+    }
+
     private func tickRoutine(_ occurrence: RoutineOccurrence) {
-        let title = occurrence.spec.title
+        let id = occurrence.id
         do {
-            let receipt: RoutineUndo
-            let message: String
-            if let step = occurrence.nextUncheckedStep {
-                receipt = try routineStore.toggle(occurrence, stepID: step.id)
-                message = occurrence.completedStepCount + 1 == occurrence.spec.steps.count
-                    ? "\(title) completed" : "Checked off \(step.title)"
-            } else if occurrence.spec.steps.isEmpty {
-                receipt = try routineStore.toggle(occurrence)
-                message = "\(title) completed"
-            } else {
-                receipt = try routineStore.markAllDone(occurrence)
-                message = "\(title) completed"
+            // A second activation of a filled mark can only reverse this occurrence's exact write.
+            if let mark = tickingRoutines[id] {
+                try routineStore.undo(mark.receipt)
+                cancelRoutineMark(id)
+                if case .routine(let previous, _) = feedback, previous.sameMutation(as: mark.receipt) {
+                    feedback = nil
+                }
+                confirmedPulse(.soft)
+                return
             }
-            withAnimation(TodayMotion.standard(reduceMotion)) { feedback = .routine(receipt, message: message) }
-            completionPulse += 1
-            reactToTick()
-            let id = occurrence.id
-            withAnimation(TodayMotion.tap(reduceMotion)) { _ = tickingRoutines.insert(id) }
-            Task { @MainActor in
-                try? await Task.sleep(for: TodayMotion.routineTickHold)
-                withAnimation(TodayMotion.tap(reduceMotion)) { _ = tickingRoutines.remove(id) }
+            guard occurrence.completedAt == nil, occurrence.skippedAt == nil else { return }
+            let step = occurrence.nextUncheckedStep
+            guard step != nil || occurrence.spec.steps.isEmpty else { return }
+            let receipt = try routineStore.toggle(occurrence, stepID: step?.id)
+            let mark = RoutineMark(step: step, receipt: receipt)
+            let message = step.map { "Checked off " + $0.title } ?? occurrence.spec.title + " completed"
+            withAnimation(TodayMotion.check(reduceMotion)) {
+                feedback = .routine(receipt, message: message)
+                tickingRoutines[id] = mark
             }
+            confirmedPulse(.light)
+            routineTimers[id] = Task { @MainActor in
+                do { try await Task.sleep(for: TodayMotion.routineTickHold) } catch { return }
+                guard !Task.isCancelled, tickingRoutines[id]?.token == mark.token else { return }
+                routineTimers[id] = nil
+                withAnimation(reduceMotion ? nil : TodayMotion.relocate(false)) { tickingRoutines[id] = nil }
+            }
+        } catch RoutineError.changed {
+            cancelRoutineMark(id)
+            routineIssue = RoutineError.changed.localizedDescription
         } catch {
-            routineIssue = error.localizedDescription
+            if tickingRoutines[id] != nil { routineIssue = error.localizedDescription }
+            else { retryCheck = RetryCheck { tickRoutine(occurrence) } }
         }
     }
 
     private func reopenRoutine(_ occurrence: RoutineOccurrence) {
         do {
             let receipt = try routineStore.reopen(occurrence)
+            confirmedPulse(.soft)
             withAnimation(TodayMotion.standard(reduceMotion)) {
                 feedback = .routine(receipt, message: "\(occurrence.spec.title) reopened")
             }
@@ -2012,8 +2191,9 @@ struct WeekplanScreen: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
         return VStack(alignment: .leading, spacing: 0) {
-            SwipeRow(leading: "Done", toggle: { finishTaskRow(entry) }, delete: { _ = remove(entry) },
-                     rowBackground: tab == .plan ? planCanvas : Theme.surface) {
+            SwipeRow(leading: "Today", toggle: { _ = moveTask(entry, to: today, minutes: entry.minutes) },
+                     delete: { confirmDelete(entry) }, trailing: "Pick a day", rowBackground: Theme.surface,
+                     dayAction: { offerMove(entry) }) {
                 HStack(alignment: .top, spacing: 0) {
                     completionButton(entry)
                     layout {
@@ -2024,9 +2204,9 @@ struct WeekplanScreen: View {
                             taskDetails(entry)
                         }
                         .accessibilityHint("Edit task")
-                        .contextMenu { missedTaskActions(entry) }
-                        .accessibilityActions { missedTaskActions(entry) }
-                        .accessibilityAction(named: Text("Delete")) { _ = remove(entry) }
+                        .accessibilityFocused($rowFocus, equals: entry.key)
+                        .contextMenu { taskActions(entry) }
+                        .accessibilityActions { taskActions(entry) }
 
                         if let minutes = entry.minutes {
                             taskTime(entry, minutes: minutes)
@@ -2160,25 +2340,54 @@ struct WeekplanScreen: View {
                 .frame(width: leadingColumnWidth, height: 44, alignment: .leading)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel("Mark \(entry.title) done")
+        .buttonStyle(TodayPressStyle(scale: 0.9))
+        .accessibilityLabel(isFinishing(entry) ? "Reopen \(entry.title)" : "Mark \(entry.title) done")
+        .accessibilityValue(isFinishing(entry) ? "Done" : "Not done")
+        .accessibilityIdentifier("plan.task.toggle.\(entry.key.uuidString)")
+    }
+
+    private func clearHolds() {
+        for timer in taskTimers.values { timer.cancel() }
+        for timer in routineTimers.values { timer.cancel() }
+        taskTimers.removeAll()
+        routineTimers.removeAll()
+        finishingRows.removeAll()
+        tickingRoutines.removeAll()
+        stopReaction()
+    }
+
+    private func stopReaction() {
+        pebbleTimer?.cancel()
+        pebbleTimer = nil
+        pebbleReaction = nil
+    }
+
+    private func confirmedPulse(_ intent: DayseraFeedback) {
+        completionIntent = intent
+        completionPulse += 1
+    }
+
+    private func cancelHold(_ key: UUID) {
+        taskTimers.removeValue(forKey: key)?.cancel()
+        finishingRows[key] = nil
     }
 
     private func finishTaskRow(_ entry: Entry) {
-        guard markDone(entry) else { return }
-        if tab == .plan { reactToTick() }
-        guard tab == .plan, let day = entry.plannedDay,
-              calendar.isDate(day, inSameDayAs: openDay), let stamp = entry.completedAt else { return }
-
-        // Keep the saved row in place just long enough to see the check. Each tap
-        // owns its own timestamp so rapid completions and reopens stay independent.
         let key = entry.key
+        if isFinishing(entry) {
+            _ = reopen(entry)
+            return
+        }
+        guard markDone(entry, allowRetry: true), let stamp = entry.completedAt else { return }
+        if tab == .plan, let day = entry.plannedDay, calendar.isDate(day, inSameDayAs: today) { reactToTick() }
+        taskTimers[key]?.cancel()
         finishingRows[key] = stamp
-        Task { @MainActor in
-            // The motion spec's 0.6 s hold, the same as a ticked routine step.
-            try? await Task.sleep(for: TodayMotion.routineTickHold)
-            guard finishingRows[key] == stamp else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                _ = finishingRows.removeValue(forKey: key)
+        taskTimers[key] = Task { @MainActor in
+            do { try await Task.sleep(for: TodayMotion.hold) } catch { return }
+            guard !Task.isCancelled, finishingRows[key] == stamp else { return }
+            taskTimers[key] = nil
+            withAnimation(reduceMotion ? nil : TodayMotion.relocate(false)) {
+                finishingRows[key] = nil
             }
         }
     }
@@ -2261,6 +2470,7 @@ struct WeekplanScreen: View {
                 .font(.system(size: taskTitleSize, weight: priority ? .bold : .semibold))
                 .tracking(-0.2)
                 .fixedSize(horizontal: false, vertical: true)
+                .modifier(CompletionTitle(checked: isFinishing(entry)))
             if priority {
                 Image(systemName: "star.fill")
                     .font(.caption2)
@@ -2369,6 +2579,8 @@ struct WeekplanScreen: View {
                 }
                 ForEach(ideas, id: \.key) { entry in
                     ideaRow(entry)
+                        .id(entry.key)
+                        .modifier(SavedRowWash(landing: wash, id: entry.key))
                     Line()
                 }
                 addLine("Add an idea", iconWidth: 24) { capture = launch(voice: false, kind: .idea) }
@@ -2433,6 +2645,7 @@ struct WeekplanScreen: View {
         }
         .accessibilityHint("Edit idea")
         .accessibilityAction(named: Text("Make a task")) { makeTask(from: entry) }
+        .accessibilityFocused($rowFocus, equals: entry.key)
         .accessibilityAction(named: Text("Mark done")) { _ = markDone(entry) }
         .accessibilityAction(named: Text("Archive")) { _ = archive(entry) }
     }
@@ -2447,7 +2660,8 @@ struct WeekplanScreen: View {
     }
 
     private var inboxList: some View {
-        let items = inbox
+        let items = displayedTasks.filter { $0.plannedDay == nil }
+        let count = inbox.count
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 pageTitle("Inbox")
@@ -2457,9 +2671,9 @@ struct WeekplanScreen: View {
             .padding(.horizontal, 20)
             .padding(.top, 17)
 
-            Text(items.isEmpty
+            Text(count == 0
                  ? (activeTag == nil ? "No unscheduled tasks." : "No unscheduled tasks with this tag.")
-                 : (items.count == 1 ? "1 unscheduled task" : "\(items.count) unscheduled tasks"))
+                 : (count == 1 ? "1 unscheduled task" : "\(count) unscheduled tasks"))
                 .font(Theme.rowMetadata)
                 .foregroundStyle(Theme.muted)
                 .padding(.horizontal, 20)
@@ -2468,6 +2682,8 @@ struct WeekplanScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(items, id: \.key) { entry in
                     taskRow(entry)
+                        .id(entry.key)
+                        .modifier(SavedRowWash(landing: wash, id: entry.key))
                     Line().padding(.leading, leadingColumnWidth)
                 }
                 addLine("Add a task") { quickAddTask(on: nil) }
@@ -2494,6 +2710,10 @@ struct WeekplanScreen: View {
             Button { openDockCapture(voice: true) } label: {
                 dockPebble
                     .frame(width: usesPebbleCharacter ? 65 : 56, height: usesPebbleCharacter ? 65 : 56)
+                    .opacity(capture == nil ? 1 : 0)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                        if capture == nil { captureTileFrame = frame }
+                    }
                     .contentShape(Rectangle())
             }
             .buttonStyle(DockCaptureButtonStyle(reduceMotion: reduceMotion))
@@ -2529,7 +2749,7 @@ struct WeekplanScreen: View {
     private func reactToTick() {
         let day = RoutineDay(today, calendar: calendar).rawValue
         let openRoutines = ((try? routineResult(on: today).get()) ?? []).filter { $0.completedAt == nil && $0.skippedAt == nil }
-        if tasks(on: today).isEmpty, openRoutines.isEmpty, pebbleProudDay != day {
+        if activeTag == nil, tasks(on: today).isEmpty, openRoutines.isEmpty, pebbleProudDay != day {
             pebbleProudDay = day
             playPebble([(.proud, 1.2), (.happy, 0.9)])
             return
@@ -2544,10 +2764,12 @@ struct WeekplanScreen: View {
     }
 
     private func playPebble(_ steps: [(PebbleMood, Double)]) {
-        Task { @MainActor in
+        pebbleTimer?.cancel()
+        pebbleTimer = Task { @MainActor in
             for (mood, seconds) in steps {
+                guard !Task.isCancelled else { return }
                 pebbleReaction = mood
-                try? await Task.sleep(for: .seconds(seconds))
+                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
             }
             pebbleReaction = nil
         }
@@ -2557,7 +2779,7 @@ struct WeekplanScreen: View {
     private var dockPebble: some View {
         let covered = scenePhase != .active || capture != nil || sheet != nil
         if usesPebbleCharacter {
-            PebbleCharacterView(mood: pebbleMood, size: 65, isActive: !covered)
+            PebbleCharacterView(mood: pebbleMood, size: 65, isActive: !covered, landing: tileLanding)
         } else if reduceMotion || covered {
             Pebble(width: 49)
         } else {
@@ -2581,6 +2803,8 @@ struct WeekplanScreen: View {
     }
 
     private func selectDestination(_ target: Tab) {
+        savedLanding = nil
+        wash = nil
         let switchingTab = target != tab
         if switchingTab { earlierTimeProposal = nil }
         if !showingHistory || switchingTab { scrollReset += 1 }
@@ -2749,6 +2973,50 @@ struct WeekplanScreen: View {
         closeEarlierTime(for: entry.key)
     }
 
+    @ViewBuilder
+    private func taskActions(_ entry: Entry) -> some View {
+        if EntryLifecycle(entry).isActive {
+            Button(entry.plannedDay == nil ? "Pick a day" : "Reschedule", systemImage: "calendar") { offerMove(entry) }
+            if entry.plannedDay == nil {
+                Button("Move to today", systemImage: "sun.max") { _ = moveTask(entry, to: today, minutes: entry.minutes) }
+            }
+            missedTaskActions(entry)
+            Divider()
+            Button("Delete", systemImage: "trash") { confirmDelete(entry) }
+        }
+    }
+
+    private func confirmDelete(_ entry: Entry) {
+        guard sheet == nil, deleteCandidate == nil, EntryLifecycle(entry).isActive else { return }
+        deleteCandidate = entry
+    }
+
+    private func offerMove(_ entry: Entry) {
+        guard sheet == nil, deleteCandidate == nil, EntryLifecycle(entry).isActive else { return }
+        returnFocus = entry.key
+        sheet = .reschedule(entry, TaskPlanPosition(entry))
+    }
+
+    private func moveTask(_ entry: Entry, to day: Date?, minutes: Int?) -> Bool {
+        guard plans.contains(where: { $0.key == entry.key }), day != nil || canMove(entry) else { return false }
+        guard day != entry.plannedDay || minutes != entry.minutes else { return true }
+        let when = day.map { date in
+            let label = calendar.isDate(date, inSameDayAs: today) ? "Today" :
+                date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+            return label + (minutes.map { " · " + clockLabel($0, on: date, calendar: calendar) } ?? "")
+        } ?? "Inbox"
+        let message = entry.title + " · " + when
+        let moved = withAnimation(reduceMotion ? nil : TodayMotion.relocate(false)) {
+            replan(entry, day: day, minutes: minutes, message: message, fromChooser: true)
+        }
+        if moved {
+            returnFocus = nil
+            confirmedPulse(.light)
+            UIAccessibility.post(notification: .announcement, argument: message)
+        }
+        return moved
+    }
+
     private func canMove(_ entry: Entry) -> Bool {
         // Only one-off tasks participate. An individual repeat can be moved in its editor.
         entry.repeatRule == nil && entry.seriesKey == nil && entry.nextOccurrenceKey == nil
@@ -2793,8 +3061,8 @@ struct WeekplanScreen: View {
         }
     }
 
-    private func replan(_ entry: Entry, day: Date?, minutes: Int?, message: String) -> Bool {
-        guard plans.contains(where: { $0.key == entry.key }), isMissedTask(entry) else { return false }
+    private func replan(_ entry: Entry, day: Date?, minutes: Int?, message: String, fromChooser: Bool = false) -> Bool {
+        guard plans.contains(where: { $0.key == entry.key }), fromChooser || isMissedTask(entry) else { return false }
         let original = TaskPlanPosition(entry)
         if let oldDay = entry.plannedDay, let day, calendar.isDate(oldDay, inSameDayAs: day) {
             entry.minutes = minutes
@@ -2847,6 +3115,8 @@ struct WeekplanScreen: View {
     }
 
     private func select(_ day: Date) {
+        savedLanding = nil
+        wash = nil
         earlierTimeProposal = nil
         let staysInWeek = week.days.contains(calendar.startOfDay(for: day))
         withAnimation(staysInWeek && !reduceMotion ? .smooth(duration: 0.20) : nil) { selected = day }
@@ -2876,17 +3146,23 @@ struct WeekplanScreen: View {
         }
     }
 
-    private func markDone(_ entry: Entry) -> Bool {
+    private func markDone(_ entry: Entry, allowRetry: Bool = false) -> Bool {
         guard EntryLifecycle(entry).isActive else { return false }
         let now = Date.now
         let changed = changeLifecycle(entry, to: EntryLifecycle(completed: true, completedAt: now),
-                                      message: entry.kind == .plan ? "Task completed" : "Idea marked done") {
+                                      message: entry.kind == .plan ? "Task completed" : "Idea marked done", reportError: !allowRetry) {
             insertNextOccurrence(after: entry)
         }
         if changed {
             if earlierTimeProposal?.entryKey == entry.key { earlierTimeProposal = nil }
             completionDay = now
-            completionPulse += 1
+            confirmedPulse(.light)
+        } else if allowRetry {
+            let key = entry.key
+            retryCheck = RetryCheck {
+                guard let current = plans.first(where: { $0.key == key }) else { return }
+                finishTaskRow(current)
+            }
         }
         return changed
     }
@@ -2904,18 +3180,24 @@ struct WeekplanScreen: View {
             restored.archivedAt = nil
             return changeLifecycle(entry, to: restored, message: entry.kind == .idea ? "Idea restored" : "Task restored")
         }
-        return changeLifecycle(entry, to: EntryLifecycle(),
-                               message: entry.kind == .plan ? "Task reopened" : "Idea reopened")
+        let changed = changeLifecycle(entry, to: EntryLifecycle(),
+                                      message: entry.kind == .plan ? "Task reopened" : "Idea reopened")
+        if changed {
+            cancelHold(entry.key)
+            stopReaction()
+            confirmedPulse(.soft)
+        }
+        return changed
     }
 
     private func changeLifecycle(_ entry: Entry, to next: EntryLifecycle, message: String,
-                                 alongside: () -> Void = {}) -> Bool {
+                                 reportError: Bool = true, alongside: () -> Void = {}) -> Bool {
         let before = EntryLifecycle(entry)
         guard before != next else { return false }
-        return withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+        return withAnimation(reduceMotion ? nil : TodayMotion.check(false)) {
             next.apply(to: entry)
             alongside()
-            guard commit() else { return false }
+            guard commit(reportError: reportError) else { return false }
             feedback = .lifecycle(key: entry.key, before: before, after: next, message: message)
             return true
         }
@@ -2963,7 +3245,7 @@ struct WeekplanScreen: View {
                 if earlierTimeProposal?.entryKey == key { earlierTimeProposal = nil }
             case .replanned(let key, let before, let after, _):
                 guard let entry = plans.first(where: { $0.key == key }),
-                      canMove(entry), TaskPlanPosition(entry) == after else {
+                      TaskPlanPosition(entry) == after else {
                     self.feedback = nil
                     return
                 }
@@ -2982,6 +3264,17 @@ struct WeekplanScreen: View {
                 }
             }
             if commit() {
+                switch feedback {
+                case .lifecycle(let key, _, _, _):
+                    cancelHold(key)
+                    stopReaction()
+                case .routine(let receipt, _):
+                    if let id = tickingRoutines.first(where: { $0.value.receipt.sameMutation(as: receipt) })?.key {
+                        cancelRoutineMark(id)
+                    }
+                default: break
+                }
+                confirmedPulse(.soft)
                 self.feedback = nil
                 if let returnDay { select(returnDay) }
             }
@@ -3008,6 +3301,14 @@ struct WeekplanScreen: View {
         guard commit(reportError: reportError) else { return false }
         if earlierTimeProposal?.entryKey == copy.key { earlierTimeProposal = nil }
         feedback = .deleted(copy)
+        deleteTimer?.cancel()
+        if !UIAccessibility.isVoiceOverRunning {
+            deleteTimer = Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                if case .deleted(let current) = feedback, current === copy { feedback = nil }
+                deleteTimer = nil
+            }
+        }
         return true
     }
 
@@ -3034,7 +3335,7 @@ struct WeekplanScreen: View {
 
     private func launch(voice: Bool, kind: EntryKind = .plan, source: Entry? = nil,
                         resuming: ReviewSession? = nil, startRoutine: Bool = false, defaultDay: Date? = nil,
-                        useActiveTag: Bool = true) -> CaptureLaunch {
+                        useActiveTag: Bool = true, simulateSpeech: Bool = false) -> CaptureLaunch {
         let defaultTags = source.map { index.direct($0).map(\.name) } ?? (useActiveTag ? [activeTag?.name].compactMap { $0 } : [])
         let names = tags.flatMap { [$0.name] + $0.aliases }
         let selectedCategory = kind == .idea ? category ?? .projects : .projects
@@ -3042,7 +3343,7 @@ struct WeekplanScreen: View {
             parser: CaptureParser(calendar: calendar, today: today, week: week, defaultDay: defaultDay,
                                   defaultKind: kind, category: source?.category ?? selectedCategory,
                                   defaultTags: defaultTags, knownTags: names),
-            mode: voice ? (demo ? .demo : .voice) : .type,
+            mode: voice ? (demo && !simulateSpeech ? .demo : .voice) : .type,
             sourceTitle: source?.title,
             sourceIdea: source?.key,
             resuming: resuming,
@@ -3283,6 +3584,7 @@ struct WeekplanScreen: View {
         #endif
         for (index, entry) in fixtures.enumerated() {
             #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--preview-last-task"), index != 0 { continue }
             if (usesBlueHourPreview || usesTodayPreview) && entry.kind == .plan { continue }
             if usesPremiumDayPreview && entry.plannedDay != nil { continue }
             #endif
@@ -3486,65 +3788,138 @@ struct SwipeRow<Content: View>: View {
     let toggle: (() -> Void)?
     let delete: () -> Void
     var trailing: String = "Delete"
-    var trailingColor = Color(red: 0.69, green: 0.12, blue: 0.12)
+    var trailingColor = Color(red: 72 / 255, green: 72 / 255, blue: 77 / 255)
     var trailingForeground: Color = .white
     var rowBackground = Theme.background
+    var dayAction: (() -> Void)? = nil
     @ViewBuilder var content: Content
     @State private var offset: CGFloat = 0
-    /// What a sideways swipe on this row does, for the list's shared swipe pan.
+    @State private var revealed = false
     @State private var handle = SwipeRowHandle()
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.dayseraReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var sign: CGFloat { direction == .rightToLeft ? -1 : 1 }
+    private var actionWidth: CGFloat { typeSize.isAccessibilitySize ? 156 : 206 }
 
     var body: some View {
-        ZStack(alignment: offset >= 0 ? .leading : .trailing) {
-            if offset != 0 {
-                Text(offset > 0 ? leading ?? "" : trailing)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(offset > 0 ? Theme.ink : trailingForeground)
-                    .padding(.horizontal, 8)
-                    .frame(width: max(96, abs(offset)))
-                    .frame(maxHeight: .infinity)
-                    .background(offset > 0 ? .white : trailingColor)
-                    .accessibilityHidden(true)
+        content
+            .background(rowBackground)
+            .offset(x: sign * offset)
+            .overlay {
+                if revealed {
+                    Color.clear.contentShape(Rectangle()).onTapGesture { close() }
+                        .accessibilityHidden(true)
+                }
             }
-            content
-                .background(rowBackground)
-                .offset(x: offset)
-        }
-        .clipped()
-        // The swipe is a plain UIKit pan on the list's scroll view rather than a SwiftUI gesture on the row:
-        // a SwiftUI drag here could take a quick vertical swipe from the scroll view on iOS 18 and later, which
-        // left the list stuck part way.
-        .background(SwipeRowAnchor(handle: handle).allowsHitTesting(false).accessibilityHidden(true))
-        .onAppear {
-            handle.changed = { translation in
-                var transaction = Transaction()
-                transaction.animation = reduceMotion ? nil : .interactiveSpring()
-                withTransaction(transaction) { offset = max(-136, min(toggle == nil ? 0 : 136, translation)) }
+            .overlay(alignment: offset > 0 ? .leading : .trailing) {
+                if offset != 0 {
+                    actions
+                        .frame(width: abs(offset), alignment: offset > 0 ? .leading : .trailing)
+                        .clipped()
+                        .allowsHitTesting(revealed)
+                        .accessibilityHidden(!revealed)
+                }
             }
-            handle.ended = { distance in
-                if distance > 72 { toggle?() }
-                if distance < -72 { delete() }
-                withAnimation(reduceMotion ? nil : .interactiveSpring()) { offset = 0 }
+            .clipped()
+            .background {
+                SwipeRowAnchor(handle: handle, enabled: enabled && scenePhase == .active,
+                               changed: change, ended: release)
+                    .allowsHitTesting(false).accessibilityHidden(true)
             }
+            .onChange(of: scenePhase) { _, phase in if phase != .active { close() } }
+            .onDisappear { handle.reset(); offset = 0; revealed = false }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if offset > 0 {
+            Text(leading ?? "").font(.footnote.weight(.semibold))
+                .padding(.horizontal, 12).frame(minWidth: 112, maxHeight: .infinity)
+                .background(Theme.dayBlue).foregroundStyle(.white)
+        } else if let dayAction {
+            HStack(spacing: 0) {
+                if revealed {
+                    action("Delete", symbol: "trash", id: "swipe.delete",
+                           color: Color(red: 46 / 255, green: 46 / 255, blue: 50 / 255), perform: delete)
+                }
+                action(trailing, symbol: "calendar", id: "swipe.reschedule", color: trailingColor,
+                       perform: dayAction)
+            }
+            .frame(width: revealed ? actionWidth : max(138, abs(offset)))
+        } else {
+            Text(trailing).font(.footnote.weight(.semibold))
+                .padding(.horizontal, 12).frame(minWidth: 136, maxHeight: .infinity)
+                .background(trailingColor).foregroundStyle(trailingForeground)
         }
-        .onDisappear {
-            handle.changed = { _ in }
-            handle.ended = { _ in }
+    }
+
+    private func action(_ label: String, symbol: String, id: String, color: Color,
+                        perform: @escaping () -> Void) -> some View {
+        Button { close(); perform() } label: {
+            ViewThatFits(in: .horizontal) {
+                Text(label).font(.footnote.weight(.semibold)).fixedSize()
+                Image(systemName: symbol)
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .foregroundStyle(.white)
+            .background(color)
         }
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(id)
+    }
+
+    private func change(_ translation: CGFloat) {
+        // No interpolation between a finger and its row.
+        let raw = sign * translation - (revealed ? actionWidth : 0)
+        offset = min(toggle == nil || revealed ? 0 : 112, max(-actionWidth, raw))
+    }
+
+    private func close() {
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.20)) { offset = 0; revealed = false }
+    }
+
+    private func release(_ distance: CGFloat, _ velocity: CGFloat) {
+        let displacement = distance * sign
+        let speed = velocity * sign
+        guard !revealed else { close(); return }
+        let intentional = abs(displacement) >= 72 ||
+            (abs(displacement) >= 60 && abs(speed) >= 750 && speed * displacement > 0)
+        if intentional {
+            close()
+            if displacement > 0 { toggle?() }
+            else if let dayAction { dayAction() }
+            else if trailing == "Archive" || trailing == "Needs changes" { delete() }
+        } else if dayAction != nil && displacement <= -52 {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.20)) { revealed = true; offset = -actionWidth }
+        } else { close() }
     }
 }
 
 /// One swipe row as the shared pan sees it: the UIKit view under it and what a sideways swipe does.
 final class SwipeRowHandle {
     weak var anchor: UIView?
+    var enabled = false
     var changed: (CGFloat) -> Void = { _ in }
-    var ended: (CGFloat) -> Void = { _ in }
+    var ended: (CGFloat, CGFloat) -> Void = { _, _ in }
+
+    func reset() {
+        enabled = false
+        changed = { _ in }
+        ended = { _, _ in }
+    }
 }
 
 /// An empty UIKit view behind a swipe row, so the pan can find the row in UIKit coordinates.
 struct SwipeRowAnchor: UIViewRepresentable {
     let handle: SwipeRowHandle
+    let enabled: Bool
+    let changed: (CGFloat) -> Void
+    let ended: (CGFloat, CGFloat) -> Void
 
     func makeUIView(context: Context) -> SwipeRowAnchorView {
         let view = SwipeRowAnchorView()
@@ -3553,7 +3928,19 @@ struct SwipeRowAnchor: UIViewRepresentable {
     }
 
     func updateUIView(_ view: SwipeRowAnchorView, context: Context) {
-        view.handle = handle
+        // Review eligibility and completion can change without the row disappearing.
+        handle.enabled = enabled
+        handle.changed = changed
+        handle.ended = ended
+        if view.handle !== handle { view.handle = handle }
+    }
+
+    static func dismantleUIView(_ view: SwipeRowAnchorView, coordinator: ()) {
+        if view.handle?.anchor === view {
+            view.handle?.reset()
+            view.handle?.anchor = nil
+        }
+        view.handle = nil
     }
 }
 
@@ -3596,11 +3983,13 @@ final class SwipeRowPan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
     private weak var active: SwipeRowHandle?
     /// The touch the pan is following, so a sideways swipe can stop the row's own gestures from using it.
     private weak var touch: UITouch?
+    private var peak: CGFloat = 0
+    private var abandoned = false
 
     static func attach(_ row: SwipeRowHandle, from anchor: UIView) {
         var container = anchor.superview
         while let view = container, !(view is UIScrollView) { container = view.superview }
-        guard let host = container ?? anchor.window else { return }
+        guard let host = container else { return }
         let pan: SwipeRowPan
         if let existing = host.gestureRecognizers?.compactMap({ $0 as? SwipeRowPan }).first {
             pan = existing
@@ -3619,7 +4008,8 @@ final class SwipeRowPan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
         guard let host = view else { return nil }
         var best: (row: SwipeRowHandle, area: CGFloat)?
         for row in rows.allObjects {
-            guard let anchor = row.anchor, anchor.window != nil, anchor.window === host.window else { continue }
+            guard row.enabled, let anchor = row.anchor, anchor.window != nil, anchor.window === host.window,
+                  anchor.isDescendant(of: host), !anchor.isHidden else { continue }
             let frame = anchor.convert(anchor.bounds, to: host)
             guard frame.contains(point) else { continue }
             let area = frame.width * frame.height
@@ -3629,7 +4019,9 @@ final class SwipeRowPan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard row(at: touch.location(in: view)) != nil else { return false }
+        guard let window = touch.window, touch.location(in: window).x > 24,
+              touch.location(in: window).x < window.bounds.width - 24,
+              row(at: touch.location(in: view)) != nil else { return false }
         self.touch = touch
         return true
     }
@@ -3653,15 +4045,25 @@ final class SwipeRowPan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
         let translation = self.translation(in: view)
         switch state {
         case .began:
+            abandoned = false
+            peak = translation.x
             releaseTouchFromOtherGestures()
             active?.changed(translation.x)
         case .changed:
-            active?.changed(translation.x)
+            if abs(translation.y) * 1.4 >= abs(translation.x) || peak * translation.x < 0 ||
+                abs(peak) - abs(translation.x) > 14 { abandoned = true }
+            if abs(translation.x) > abs(peak) { peak = translation.x }
+            active?.changed(abandoned ? 0 : translation.x)
         case .ended:
-            active?.ended(abs(translation.x) > abs(translation.y) * 1.4 ? translation.x : 0)
+            let speed = velocity(in: view)
+            let reversed = translation.x * speed.x < 0 && abs(speed.x) > 160
+            let valid = active?.enabled == true && active?.anchor?.window != nil &&
+                !abandoned && !reversed && abs(translation.x) > abs(translation.y) * 1.4 &&
+                abs(peak) - abs(translation.x) <= 14 && peak * translation.x >= 0
+            active?.ended(valid ? translation.x : 0, valid ? speed.x : 0)
             active = nil
         case .cancelled, .failed:
-            active?.ended(0)
+            active?.ended(0, 0)
             active = nil
         default:
             break
@@ -3674,7 +4076,8 @@ final class SwipeRowPan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
     /// alone.
     private func releaseTouchFromOtherGestures() {
         guard let others = touch?.gestureRecognizers else { return }
-        for other in others where other !== self && other.isEnabled && !(other.view is UIScrollView) {
+        for other in others where other !== self && other.isEnabled && !(other.view is UIScrollView) &&
+            !(other is UIScreenEdgePanGestureRecognizer) && !(other is UIPanGestureRecognizer) {
             other.isEnabled = false
             other.isEnabled = true
         }
@@ -3690,7 +4093,7 @@ private struct BlueHourPager<Header: View, Agenda: View>: View {
     @ViewBuilder var agenda: (Date) -> Agenda
 
     @Environment(\.layoutDirection) private var direction
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dayseraReduceMotion) private var reduceMotion
     @GestureState private var drag: CGFloat = 0
     @State private var width: CGFloat = 0
     @State private var landing: CGFloat?

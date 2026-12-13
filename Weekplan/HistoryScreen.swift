@@ -50,7 +50,7 @@ enum EntryFeedback {
 
     var message: String {
         switch self {
-        case .deleted: return "Deleted"
+        case .deleted(let task): return task.title + " · deleted"
         case .lifecycle(_, _, _, let message): return message
         case .rescheduled(let from, _, _): return from.count == 1 ? "Moved 1 task" : "Moved \(from.count) tasks"
         case .retimed(_, _, _, _, let message): return message
@@ -77,6 +77,8 @@ struct EntryFeedbackBar: View {
                 CompletionMark(completed: true)
             }
             Text(feedback.message)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(Theme.muted)
                 .accessibilityAddTraits(.updatesFrequently)
             Spacer(minLength: 0)
@@ -87,6 +89,7 @@ struct EntryFeedbackBar: View {
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
+            .accessibilityIdentifier("receipt.undo")
             Button(action: dismiss) {
                 Image(systemName: "xmark")
                     .font(.footnote.weight(.semibold))
@@ -100,7 +103,7 @@ struct EntryFeedbackBar: View {
         .padding(.leading, 20)
         .background(Theme.surface)
         .buttonStyle(.plain)
-        .weekplanSuccessEdge(at: completedAt, radius: 14)
+
     }
 }
 

@@ -19,6 +19,8 @@ struct EntryEditor: View {
     private var chosenPriorities: [Entry]
     @State private var tagNames: [String] = []
     @State private var showTags = false
+    @State private var showReschedule = false
+    var referenceDay: Date = .now
     @State private var title: String
     @State private var note: String
     @State private var category: Category
@@ -41,7 +43,8 @@ struct EntryEditor: View {
     init(entry: Entry, plans: [Entry], calendar: Calendar, planIdea: (() -> Void)?,
          links: [Entry] = [], openLinked: ((Entry) -> Void)? = nil,
          lifecycleAction: (() -> Bool)? = nil, archiveIdea: (() -> Bool)? = nil,
-         deleteTask: (() -> Bool)? = nil, isNewTask: Bool = false) {
+         deleteTask: (() -> Bool)? = nil, isNewTask: Bool = false, referenceDay: Date = .now) {
+        self.referenceDay = referenceDay
         self.entry = entry
         self.plans = plans
         self.calendar = calendar
@@ -104,7 +107,7 @@ struct EntryEditor: View {
                 Button("OK", role: .cancel) {}
             }
             .confirmationDialog("Delete this task?", isPresented: $confirmingDeletion, titleVisibility: .visible) {
-                Button("Delete task", role: .destructive) {
+                Button("Delete task") {
                     if deleteTask?() == true { dismiss() }
                     else { deleteError = true }
                 }
@@ -132,6 +135,16 @@ struct EntryEditor: View {
             .onAppear {
                 tagNames = TagIndex(tags: tags).direct(entry).map(\.name)
                 titleFocused = isNewTask
+            }
+            .sheet(isPresented: $showReschedule) {
+                PlanMoveSheet(title: title, originalDay: hasDay ? day : nil, minutes: hasTime ? minutes : nil,
+                              today: referenceDay, calendar: calendar, applyingToDraft: true,
+                              allowInbox: repeatRule == nil) { newDay, newMinutes in
+                    if let newDay { day = newDay }
+                    hasDay = newDay != nil
+                    hasTime = newMinutes != nil
+                    return true
+                }
             }
             .sheet(isPresented: $showTags) { TagPicker(names: $tagNames, tags: tags) }
             .onChange(of: RoutineDay(day, calendar: calendar)) { _, _ in resetPriorityChoice() }
@@ -186,6 +199,10 @@ struct EntryEditor: View {
 
     private var scheduledSection: some View {
         Section {
+            if !isNewTask && lifecycle.isActive {
+                Button(hasDay ? "Reschedule" : "Pick a day") { showReschedule = true }
+                    .accessibilityIdentifier("entry.reschedule")
+            }
             Toggle("Planned day", isOn: $hasDay)
                 .tint(.gray)
             if hasDay {
@@ -305,13 +322,13 @@ struct EntryEditor: View {
     private var deletionSection: some View {
         if entry.kind == .plan, deleteTask != nil {
             Section {
-                Button(role: .destructive) {
+                Button {
                     confirmingDeletion = true
                 } label: {
                     Label {
                         Text("Delete task").foregroundStyle(.white)
                     } icon: {
-                        Image(systemName: "trash").foregroundStyle(Theme.red)
+                        Image(systemName: "trash").foregroundStyle(Theme.muted)
                     }
                 }
             }

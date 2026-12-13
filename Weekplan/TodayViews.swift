@@ -4,44 +4,6 @@ import SwiftUI
 // Building blocks for the Plan tab's Today screen. Sizes come from the approved mock (version 9),
 // drawn at 0.8 scale of a 402 x 874 pt iPhone, so the mock's pixels are divided by 0.8 here.
 
-/// Animations on Today live here so the motion pass can replace them in one place.
-/// Tokens follow the motion spec: Tap for presses and checks, Settle for layout changes,
-/// and one gentle ease in place of every spring when Reduce Motion is on.
-enum TodayMotion {
-    static func tap(_ reduceMotion: Bool) -> Animation {
-        reduceMotion ? .easeInOut(duration: 0.25) : .snappy(duration: 0.3)
-    }
-
-    static func settle(_ reduceMotion: Bool) -> Animation {
-        reduceMotion ? .easeInOut(duration: 0.25) : .smooth(duration: 0.42)
-    }
-
-    static func standard(_ reduceMotion: Bool) -> Animation? {
-        settle(reduceMotion)
-    }
-
-    /// The header snaps between open and compact rather than easing.
-    static func header(_ reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .snappy(duration: 0.2)
-    }
-
-    /// How long a ticked routine circle stays checked before it empties for the next step.
-    static let routineTickHold: Duration = .milliseconds(600)
-}
-
-/// Touch-down feedback for rows and controls on Today: a small shrink and a lighter fill.
-struct TodayPressStyle: ButtonStyle {
-    var scale: CGFloat = 0.97
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1)
-            .brightness(configuration.isPressed ? 0.05 : 0)
-            .animation(TodayMotion.tap(reduceMotion), value: configuration.isPressed)
-    }
-}
-
 /// A filled control inside a card (the routine arrow, Reschedule): the third surface level with a faint top edge.
 struct TodayControlSurface<S: InsettableShape>: ViewModifier {
     let shape: S
@@ -64,6 +26,7 @@ struct TodayStepSegments: View {
     let done: Int
     let total: Int
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.dayseraReduceMotion) private var reduceMotion
 
     var body: some View {
         let large = dynamicTypeSize.isAccessibilitySize
@@ -86,6 +49,7 @@ struct TodayStepSegments: View {
                     }
             }
         }
+        .animation(reduceMotion ? nil : TodayMotion.strike(false), value: done)
         .accessibilityHidden(true)
     }
 }
@@ -192,7 +156,7 @@ extension EnvironmentValues {
 /// A solid card for one part of the day. Cards are content, never glass.
 struct TodayCard<Content: View>: View {
     @ViewBuilder var content: () -> Content
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dayseraContrast) private var contrast
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: TodayMetrics.cardRadius, style: .continuous)
@@ -216,24 +180,27 @@ struct TodayCard<Content: View>: View {
 struct TodayCircle: View {
     let completed: Bool
     var size: CGFloat = 25
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dayseraContrast) private var contrast
+    @Environment(\.dayseraReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
-            if completed {
-                Circle().fill(contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue)
-                Image(systemName: "checkmark")
-                    .font(.system(size: size * 0.48, weight: .bold))
-                    .foregroundStyle(.white)
-                    .transition(reduceMotion ? .identity : .scale(scale: 0.7).combined(with: .opacity))
-            } else {
-                Circle().strokeBorder(.white.opacity(contrast == .increased ? 1 : 0.55),
-                                      lineWidth: contrast == .increased ? 2 : 1.9)
-            }
+            Circle().strokeBorder(.white.opacity(contrast == .increased ? 1 : 0.55),
+                                  lineWidth: contrast == .increased ? 2 : 1.9)
+                .opacity(completed ? 0 : 1)
+            Circle().fill(contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue)
+                .scaleEffect(completed || reduceMotion ? 1 : 0.5)
+                .opacity(completed ? 1 : 0)
+            Image(systemName: "checkmark")
+                .font(.system(size: size * 0.48, weight: .bold))
+                .foregroundStyle(.white)
+                .mask(alignment: .leading) {
+                    Rectangle().scaleEffect(x: completed || reduceMotion ? 1 : 0, anchor: .leading)
+                }
+                .opacity(completed ? 1 : 0)
         }
         .frame(width: size, height: size)
-        .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.18), value: completed)
+        .animation(TodayMotion.check(reduceMotion), value: completed)
         .accessibilityHidden(true)
     }
 }
@@ -253,6 +220,7 @@ struct TodayGlassButton: View {
                 .contentShape(Circle())
                 .weekplanGlass(in: Circle(), fallback: Theme.todaySolidControl)
         }
+        .buttonStyle(TodayPressStyle())
         .accessibilityLabel(label)
         .accessibilityShowsLargeContentViewer { Label(label, systemImage: systemImage) }
     }
@@ -261,7 +229,7 @@ struct TodayGlassButton: View {
 /// The cobalt bleed at the top of Today. It fades flat into black.
 struct TodayBleed: View {
     var height: CGFloat = 375
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dayseraContrast) private var contrast
 
     var body: some View {
         let blue = contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue
@@ -287,7 +255,7 @@ struct TodayBleed: View {
 /// ending in a short soft edge. Cards scroll beneath it; no blue shows below it.
 struct TodayCompactBand: View {
     let height: CGFloat
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dayseraContrast) private var contrast
 
     var body: some View {
         let blue = contrast == .increased ? Theme.strongDayBlue : Theme.dayBlue
@@ -306,7 +274,7 @@ struct TodayCompactBand: View {
 struct TodayDockScrim: View {
     /// 162 pt above the bottom safe area, plus the safe area itself.
     var height: CGFloat = 162
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.dayseraReduceTransparency) private var reduceTransparency
 
     var body: some View {
         let solid: [Gradient.Stop] = [Gradient.Stop(color: .clear, location: 0),
@@ -340,14 +308,14 @@ struct TodayWeekStrip: View {
     var slim = false
     let select: (Date) -> Void
 
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dayseraContrast) private var contrast
 
     var body: some View {
         let height = slim ? TodayMetrics.slimStripHeight : TodayMetrics.stripHeight
         HStack(spacing: 3.75) {
             ForEach(days) { day in
                 Button { select(day.date) } label: { tile(day) }
-                    .buttonStyle(TodayPressStyle(scale: 0.92))
+                    .buttonStyle(TodayPressStyle())
                     .accessibilityLabel(spoken(day))
                     .accessibilityValue(day.planned == 1 ? "1 scheduled task" : "\(day.planned) scheduled tasks")
                     .accessibilityAddTraits(day.isSelected ? .isSelected : [])

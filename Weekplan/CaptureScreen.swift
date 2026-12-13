@@ -1,6 +1,8 @@
 import AVFoundation
+import Combine
 import SwiftData
 import SwiftUI
+import UIKit
 
 struct CaptureLaunch: Identifiable {
     enum Mode { case voice, type, demo }
@@ -16,21 +18,37 @@ struct CaptureLaunch: Identifiable {
 
 @MainActor
 struct CaptureScreen: View {
-    private enum Stage { case listening, typing, reading, ready, review, receipt }
+    private enum Stage { case listening, typing, review, receipt }
     private enum InputPurpose { case initial, append, correct }
 
     let launch: CaptureLaunch
     let entries: [Entry]
-    let finish: (Date?, Bool, UUID?) -> Void
+    private let resumedDay: Date?
+    let finish: (ApprovalDestination?, UUID?) -> Void
 
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
     @Query(sort: \Entry.created) private var savedEntries: [Entry]
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.captureTileFrame) private var tileFrame
+    @Environment(\.dayseraReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
-    @FocusState private var fieldFocused: Bool
+    @State private var fieldFocused = false
+    @State private var selection: NSRange?
+    @State private var voiceSuffix = ""
+    @State private var heardWords = false
+    @State private var permissionIntro = false
+    @State private var permissionExplained = false
+    @State private var permissionDenied = false
+    @State private var missedSpeech = false
+    @State private var surfaceProgress: CGFloat = 0
+    @State private var openingProgress: CGFloat = 0
+    @State private var foregroundReady = false
+    @State private var recordingID = UUID()
+    @ScaledMetric(relativeTo: .title2) private var inputHeight: CGFloat = 106
+    @Namespace private var barGlass
+    @AppStorage("capture.hintCount") private var hintCount = 0
+    @State private var counted = false
     @State private var speech: SpeechCapture?
     @State private var speaker: AVSpeechSynthesizer?
     @State private var purpose: InputPurpose = .initial
@@ -39,9 +57,17 @@ struct CaptureScreen: View {
     @State private var ignored: Set<NSRange> = []
     @State private var drafts: [CaptureDraft] = []
     @State private var saved: Set<UUID> = []
-    @State private var lastDay: Date?
-    @State private var savedIdea = false
-    @State private var motionStart = Date()
+    private enum ReviewFocus: Hashable { case added, draft(UUID) }
+    @AccessibilityFocusState private var reviewFocus: ReviewFocus?
+    @State private var transfer: ApprovalTransfer?
+    @State private var approving: Set<UUID> = []
+    @State private var justChanged: Set<UUID> = []
+    @State private var touchGuard: UUID?
+    @State private var closing = false
+    @State private var hasStoredInput = false
+    #if DEBUG
+    @State private var injectedReviewFailure = false
+    #endif
     @State private var voicePrefix = ""
     @State private var finalizingSpeech = false
     @State private var message: String?
@@ -92,11 +118,12 @@ struct CaptureScreen: View {
         }
     }
 
-    init(launch: CaptureLaunch, entries: [Entry], finish: @escaping (Date?, Bool, UUID?) -> Void) {
+    init(launch: CaptureLaunch, entries: [Entry], finish: @escaping (ApprovalDestination?, UUID?) -> Void) {
         self.launch = launch
         self.entries = entries
         self.finish = finish
         let restored = launch.resuming?.review
+        resumedDay = restored?.inputDay
         let linkedDraft = launch.sourceTitle.map {
             CaptureDraft(kind: .plan, title: $0, day: nil, tagNames: launch.parser.defaultTags)
         }
@@ -106,9 +133,16 @@ struct CaptureScreen: View {
             : nil
         let initialDraft = linkedDraft ?? manualRoutine
         let freshStage: Stage = initialDraft != nil ? .review : launch.mode == .type ? .typing : .listening
-        _stage = State(initialValue: restored.map { $0.drafts.isEmpty ? .typing : .review } ?? freshStage)
-        _transcript = State(initialValue: restored?.drafts.isEmpty == true ? restored?.source ?? "" : launch.sourceTitle ?? "")
-        _activeTagNames = State(initialValue: launch.parser.defaultTags)
+        let firstStage: Stage = restored.map { $0.drafts.isEmpty || $0.pendingInput != nil ? .typing : .review } ?? freshStage
+        _stage = State(initialValue: firstStage)
+        _fieldFocused = State(initialValue: firstStage == .typing)
+        let restoredText = restored?.drafts.isEmpty == true ? restored?.source ?? "" : launch.sourceTitle ?? ""
+        _transcript = State(initialValue: restored?.pendingInput ?? restoredText)
+        _hasStoredInput = State(initialValue: restored?.pendingInput != nil)
+        if let correction = restored?.pendingCorrection {
+            _purpose = State(initialValue: correction ? .correct : .append)
+        }
+        _activeTagNames = State(initialValue: restored?.inputTags ?? launch.parser.defaultTags)
         _batchID = State(initialValue: launch.resuming?.key ?? launch.id)
         _sourceText = State(initialValue: restored?.source ?? "")
         _sourceKey = State(initialValue: restored?.sourceIdea ?? launch.sourceIdea)
@@ -131,6 +165,7 @@ struct CaptureScreen: View {
     private var parser: CaptureParser {
         var parser = launch.parser
         parser.defaultTags = activeTagNames
+        if let resumedDay { parser.defaultDay = resumedDay }
         if !usePlannerDay || purpose != .initial { parser.defaultDay = nil }
         return parser
     }
@@ -146,13 +181,102 @@ struct CaptureScreen: View {
     }
 
     private var showsVoiceCapture: Bool {
-        stage == .listening || stage == .reading || stage == .ready
+        stage == .listening
     }
 
+    private var inputMode: Bool { showsVoiceCapture || stage == .typing }
+
     var body: some View {
+        GeometryReader { viewport in
+            captureScroll
+                .padding(.top, inputMode ? max(0, 181 - viewport.safeAreaInsets.top) : 0)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if !inputMode { header }
+                }
+                .overlay(alignment: .top) {
+                    if inputMode {
+                        Color.clear.frame(height: 44)
+                            .overlay(alignment: .topTrailing) {
+                                if stage == .typing && fieldFocused {
+                                    Button { fieldFocused = false } label: {
+                                        Image(systemName: "keyboard.chevron.compact.down")
+                                            .frame(width: 44, height: 44)
+                                            .weekplanGlass(in: Circle(), fallback: Theme.todayControl)
+                                    }
+                                    .accessibilityLabel("Hide keyboard")
+                                    .accessibilityIdentifier("capture.hideKeyboard")
+                                    .padding(.trailing, 20)
+                                }
+                            }
+                    }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if stage == .review { reviewFooter }
+                    if inputMode { inputBar }
+                }
+                .opacity(foregroundReady ? 1 : 0)
+        }
+        .background {
+            CaptureSurface(progress: surfaceProgress, opening: openingProgress, tile: tileFrame, input: inputMode, typing: stage == .typing,
+                           mood: captureMood, recorder: speech, active: scenePhase == .active && !closing,
+                           reduced: reduceMotion)
+        }
+        .allowsHitTesting(!closing)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { exit() }
+        .preferredColorScheme(.dark)
+        .buttonStyle(.plain)
+        .tint(.white)
+        .dayseraFeedback(.success, trigger: approvedAt)
+        .onAppear {
+            guard !closing else { return }
+            withAnimation(TodayMotion.settle(reduceMotion)) {
+                surfaceProgress = 1
+                openingProgress = 1
+            }
+            withAnimation(TodayMotion.enter(reduceMotion)) { foregroundReady = true }
+        }
+        .onChange(of: stage) { _, _ in cancelApprovalFeedback() }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { _ in
+            cancelApprovalFeedback()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification).receive(on: RunLoop.main)) { note in
+            if let number = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber,
+               number.uintValue == AVAudioSession.InterruptionType.began.rawValue {
+                interruptSpeech()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { note in
+            if let number = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber,
+               number.uintValue == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                interruptSpeech()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { cancelApprovalFeedback() }
+            if phase == .background && !closing {
+                interruptSpeech()
+                fieldFocused = false
+                speaker?.stopSpeaking(at: .immediate)
+                _ = preserveReviewIfNeeded()
+            }
+            if phase == .active, !isDemo, permissionDenied, !SpeechCapture.accessDenied {
+                permissionDenied = false
+                message = nil
+            }
+        }
+        .onDisappear {
+            cancelApprovalFeedback()
+            stopInput()
+        }
+    }
+
+    private var captureScroll: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                if purpose == .initial, (showsVoiceCapture || stage == .typing), let day = launch.parser.defaultDay {
+            VStack(alignment: .leading, spacing: inputMode ? 12 : 22) {
+                if inputMode { inputStatus }
+                if !permissionIntro, purpose == .initial, inputMode,
+                   let day = resumedDay ?? launch.parser.defaultDay {
                     Menu {
                         Button(day.formatted(date: .abbreviated, time: .omitted)) { usePlannerDay = true }
                         Button("Unscheduled") { usePlannerDay = false }
@@ -164,9 +288,13 @@ struct CaptureScreen: View {
                     }
                     .accessibilityHint("Change the default planned day for these tasks")
                 }
-                if (showsVoiceCapture || stage == .typing),
+                if !permissionIntro, inputMode,
                    !launch.parser.defaultTags.isEmpty || !activeTagNames.isEmpty {
-                    Button { openTagEditor(.context, names: activeTagNames) } label: {
+                    Button {
+                        if showsVoiceCapture { showTyping(nil) }
+                        fieldFocused = false
+                        openTagEditor(.context, names: activeTagNames)
+                    } label: {
                         HStack(spacing: 7) {
                             Text(activeTagNames.isEmpty ? "Choose tags" : "Adding to")
                                 .font(.footnote).foregroundStyle(Theme.muted)
@@ -181,37 +309,33 @@ struct CaptureScreen: View {
                     .accessibilityHint("Change the default tags for this capture")
                 }
                 switch stage {
-                case .listening, .reading, .ready: voiceCapture
+                case .listening: voiceCapture
                 case .typing: typing
                 case .review: review
                 case .receipt: receiptView
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.top, 24)
+            .padding(.top, inputMode ? 2 : 24)
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .top, spacing: 0) { header }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if stage == .review { reviewFooter }
-            if showsVoiceCapture { voiceFooter }
-        }
-        .background(Theme.background.ignoresSafeArea())
-        .preferredColorScheme(.dark)
-        .buttonStyle(.plain)
-        .tint(.white)
-        .sensoryFeedback(.selection, trigger: approvedAt)
         .task(id: stage) { await runStage() }
-        .task(id: finalizingSpeech) {
+        .task(id: stage == .listening ? recordingID : nil) { await listen() }
+        .task(id: finalizingSpeech ? recordingID : nil) {
             guard finalizingSpeech,
-                  (try? await Task.sleep(for: .milliseconds(850))) != nil else { return }
+                  (try? await Task.sleep(for: .milliseconds(850))) != nil,
+                  !closing, stage == .listening, finalizingSpeech else { return }
             speech?.stop()
             finishTranscript()
         }
         .onChange(of: transcript) { _, _ in ignored = [] }
-        .onChange(of: speech?.isListening == true) { _, listening in
-            if listening { motionStart = .now }
+        .task(id: speech?.isListening == true && !heardWords ? recordingID : nil) {
+            guard speech?.isListening == true, !heardWords,
+                  (try? await Task.sleep(for: .seconds(8))) != nil,
+                  speech?.isListening == true, !heardWords, !closing else { return }
+            missedSpeech = true
+            showTyping("I didn’t hear anything. Try again or type here.")
         }
         .onChange(of: drafts) { _, _ in
             if stage == .review { persist() }
@@ -222,62 +346,29 @@ struct CaptureScreen: View {
                         calendar: launch.parser.calendar, planIdea: nil)
         }
         .sheet(item: $tagEdit, content: receiptTagEditor)
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background {
-                if stage == .listening {
-                    showTyping("Listening stopped when Weekplan went into the background.")
-                }
-                preserveReviewIfNeeded()
-            }
-        }
-        .onDisappear {
-            speech?.stop()
-            speaker?.stopSpeaking(at: .immediate)
+    }
+
+    private func endCapture(_ completion: @escaping () -> Void) {
+        withAnimation(TodayMotion.exit(reduceMotion)) { foregroundReady = false }
+        withAnimation(TodayMotion.settle(reduceMotion), completionCriteria: .logicallyComplete) {
+            surfaceProgress = 0
+        } completion: {
+            completion()
         }
     }
 
     private var header: some View {
-        VStack(spacing: 8) {
-            headerControls.overlay {
-                if !dynamicTypeSize.isAccessibilitySize { captureTitle }
+        WeekplanGlassGroup(spacing: 10) {
+            HStack {
+                if stage == .review { headerButton("Close", alignment: .leading, action: exit) }
+                Spacer()
+                if stage == .review { reviewMenu }
+                if stage == .receipt { headerButton("Done", alignment: .trailing, action: exit) }
             }
-            if dynamicTypeSize.isAccessibilitySize { captureTitle }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 20)
         .frame(minHeight: 44)
-    }
-
-    private var headerControls: some View {
-        WeekplanGlassGroup(spacing: 10) {
-            HStack {
-                if stage == .review {
-                    headerButton("Close", alignment: .leading, action: exit)
-                } else if stage != .receipt {
-                    headerButton(purpose == .initial ? "Cancel" : "Back", alignment: .leading, action: exit)
-                }
-                Spacer()
-                if showsVoiceCapture {
-                    headerButton("Type", alignment: .trailing) { showTyping(nil) }
-                }
-                if stage == .review { reviewMenu }
-                if stage == .receipt {
-                    headerButton("Done", alignment: .trailing, action: exit)
-                        .font(.body.weight(.semibold))
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var captureTitle: some View {
-        if stage != .review && stage != .receipt {
-            Text(purpose == .correct ? "Correct drafts" : "Add")
-                .font(.headline)
-                .multilineTextAlignment(.center)
-                .accessibilityAddTraits(.isHeader)
-                .allowsHitTesting(false)
-        }
     }
 
     private func headerButton(_ title: String, alignment: Alignment, action: @escaping () -> Void) -> some View {
@@ -315,156 +406,191 @@ struct CaptureScreen: View {
         .accessibilityLabel("Review options")
     }
 
-    private var voiceCapture: some View {
-        VStack(spacing: 18) {
+    private var captureMood: PebbleMood {
+        if closing { return .neutral }
+        if finalizingSpeech { return .thinking }
+        if speech?.isListening == true { return .listening }
+        if missedSpeech { return .apologetic }
+        return .neutral
+    }
+
+    private var inputStatus: some View {
+        VStack(spacing: 8) {
+            Text(showsVoiceCapture ? voiceStatus : purpose == .correct ? "Correct drafts" : "Typing")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("capture.status")
             if canStopListening {
-                if !reduceMotion && scenePhase == .active {
-                    TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
-                        listeningIndicator(elapsed: timeline.date.timeIntervalSince(motionStart))
-                    }
-                } else {
-                    listeningIndicator(elapsed: nil)
+                CaptureLevel(recorder: speech, reduced: reduceMotion)
+                if !hasInput && hintCount < 5 && !heardWords {
+                    Text("Try “Call the dentist tomorrow at 10 and buy milk.”")
+                        .font(.footnote).foregroundStyle(Theme.muted)
+                        .multilineTextAlignment(.center)
                 }
-            } else {
-                let expression: Pebble.Expression = preparingMicrophone ? .resting : stage == .ready ? .ready : .reading
-                voiceIndicator(
-                    CapturePebbleReaction(width: 132, expression: expression,
-                                          animate: !preparingMicrophone && !reduceMotion && scenePhase == .active)
-                        .id(voiceStatus),
-                    status: voiceStatus, active: false
-                ) { Color.clear }
             }
-            Text(transcript.isEmpty ? "Your words will appear here." : transcript)
-                .font(.title3)
-                .tracking(-0.2)
-                .foregroundStyle(transcript.isEmpty ? Theme.muted : .white)
-                .frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading)
-                .padding(16)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
-                .accessibilityLabel(transcript.isEmpty ? "Your words will appear here." : "Transcript: \(transcript)")
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 22)
+    }
+
+    @ViewBuilder private var voiceCapture: some View {
+        if permissionIntro {
+            Text("Allow microphone and speech recognition access to turn your words into drafts on this iPhone. The microphone is used only while you speak to \(PebbleCharacter.displayName).")
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(hasInput ? transcript : "Your words will appear here.")
+                .font(.title2)
+                .foregroundStyle(hasInput ? .white : Theme.muted)
+                .frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Speech is transcribed on this iPhone.")
+                .font(.footnote).foregroundStyle(Theme.muted)
+        }
     }
 
     private var voiceStatus: String {
-        if preparingMicrophone { return "Preparing microphone…" }
+        if permissionIntro { return "Talk to \(PebbleCharacter.displayName)" }
         if finalizingSpeech { return "Finishing transcription…" }
-        if stage == .ready { return "Ready to review" }
-        return "Reading…"
+        if canStopListening { return "Listening" }
+        if isDemo { return "Sample capture" }
+        return "Preparing microphone…"
     }
 
     private var canStopListening: Bool {
-        stage == .listening && !finalizingSpeech && !preparingMicrophone
+        stage == .listening && !finalizingSpeech && speech?.isListening == true
     }
 
-    private var voiceFooter: some View {
-        Button {
-            if speech?.finish() == true { finalizingSpeech = true }
-            else { speech?.stop(); finishTranscript() }
-        } label: {
-            Label("Stop", systemImage: "stop.fill")
-                .frame(minWidth: 134)
-        }
-        .buttonStyle(ReviewSaveButtonStyle(size: .primary))
-        .disabled(!canStopListening)
-        .accessibilityHidden(!canStopListening)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
-        .background(Theme.background)
-    }
-
-    private func voiceIndicator<Mascot: View, Wave: View>(
-        _ mascot: Mascot, status: String, active: Bool, @ViewBuilder wave: () -> Wave
-    ) -> some View {
-        VStack(spacing: 12) {
-            mascot.frame(height: 154).accessibilityHidden(true)
-            ZStack {
-                // Reserve the longest label so only its content changes between stages.
-                Text("Finishing transcription…")
-                    .padding(.horizontal, 14)
-                    .hidden()
-                    .accessibilityHidden(true)
-                HStack(spacing: 7) {
-                    if active {
-                        Circle().fill(Color(red: 1, green: 90 / 255, blue: 82 / 255))
-                            .frame(width: 7, height: 7)
-                            .accessibilityHidden(true)
-                    }
-                    Text(status)
-                        .foregroundStyle(active ? .white : Theme.muted)
+    // M11: only the symbols and material change. The inset follows the system keyboard.
+    private var inputBar: some View {
+        WeekplanGlassGroup(spacing: 10) {
+            if permissionIntro {
+                Button("Continue") {
+                    guard permissionIntro else { return }
+                    permissionIntro = false
+                    permissionExplained = true
+                    recordingID = UUID()
                 }
-                .accessibilityAddTraits(.updatesFrequently)
-            }
-            .font(.footnote.weight(.semibold))
-            .multilineTextAlignment(.center)
-            wave().frame(height: 18).accessibilityHidden(true)
-        }
-    }
-
-    private var preparingMicrophone: Bool {
-        stage == .listening && !finalizingSpeech && !(launch.mode == .demo && purpose == .initial)
-            && speech?.isListening != true
-    }
-
-    private func listeningIndicator(elapsed: TimeInterval?) -> some View {
-        let time = max(0, elapsed ?? 0)
-        let cycle = time * 2 * Double.pi / 1.8
-        let drift = elapsed == nil ? 0 : (1 - cos(cycle)) / 2
-        let entry = elapsed == nil ? 1 : min(time / 0.52, 1)
-        let squash = sin(entry * Double.pi)
-        let drop = -16 * (1 - entry) * (1 - entry) + 5 * squash * squash
-        let blinkTime = time.truncatingRemainder(dividingBy: 3.8)
-        let blink = max(0, 1 - abs(blinkTime - 1.37) / 0.10)
-        let gaze = elapsed == nil ? 0 : 3.8 * sin(cycle + 0.65)
-        let bob = CGFloat(drop - 5 * drift)
-        let rotation = Angle.degrees(-7 + 3 * drift)
-        let pebble = Pebble(width: 132, expression: .listening, gaze: CGFloat(gaze), openness: CGFloat(1 - blink * 0.86),
-                            tension: CGFloat(0.74 + 0.18 * drift - 0.88 * squash),
-                            lean: CGFloat(0.65 + 0.25 * drift), surfacePhase: CGFloat(time * 2 * Double.pi / 5))
-
-        return voiceIndicator(pebble.rotationEffect(rotation).offset(y: bob), status: "Listening", active: true) {
-            listeningWave(elapsed: elapsed)
-        }
-    }
-
-    private func listeningWave(elapsed: TimeInterval?) -> some View {
-        let stillWave: [CGFloat] = [0.4, 0.65, 1, 0.65, 0.4]
-        return HStack(spacing: 4) {
-            ForEach(stillWave.indices, id: \.self) { index in
-                let phase = (elapsed ?? 0) / 0.8 + Double(index) * 0.13
-                let height = elapsed == nil ? stillWave[index] : CGFloat(0.675 + 0.325 * cos(phase * 2 * Double.pi))
-                Capsule().fill(.white.opacity(0.8)).frame(width: 3, height: 18)
-                    .scaleEffect(x: 1, y: height)
+                .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true))
+            } else {
+                HStack(spacing: 10) {
+                    Button(action: exit) {
+                        Image(systemName: purpose == .initial ? "xmark" : "chevron.left")
+                            .frame(width: 50, height: 50)
+                            .contentShape(Circle())
+                            .weekplanGlass(in: Circle(), fallback: Theme.todayControl)
+                            .captureGlassID("close", in: barGlass)
+                    }
+                    .accessibilityLabel(purpose == .initial ? "Cancel" : "Back")
+                    .accessibilityIdentifier("capture.cancel")
+                    .keyboardShortcut(.cancelAction)
+                    primaryInputButton
+                    Button(action: switchCaptureMode) {
+                        Image(systemName: showsVoiceCapture ? "keyboard" : permissionDenied ? "mic.slash" : "mic.fill")
+                            .contentTransition(.opacity)
+                            .frame(width: 50, height: 50)
+                            .contentShape(Circle())
+                            .weekplanGlass(in: Circle(), fallback: Theme.todayControl)
+                            .captureGlassID(showsVoiceCapture ? "kb" : "mic", in: barGlass)
+                            .animation(TodayMotion.settle(reduceMotion), value: showsVoiceCapture)
+                    }
+                    .accessibilityLabel(showsVoiceCapture ? "Type" : permissionDenied ? "Open Settings" :
+                                        purpose == .correct ? "Speak changes" : "Use voice")
+                    .accessibilityIdentifier(showsVoiceCapture ? "capture.type" : "capture.voice")
+                }
             }
         }
-        .accessibilityHidden(true)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Theme.todayCanvas)
+    }
+
+    private var primaryInputButton: some View {
+        let enabled = showsVoiceCapture ? canStopListening : hasInput
+        return Button {
+            if showsVoiceCapture {
+                guard canStopListening else { return }
+                if speech?.finish() == true { finalizingSpeech = true }
+            } else if hasInput {
+                fieldFocused = false
+                countCapture()
+                submit()
+            }
+        } label: {
+            Text(showsVoiceCapture ? "Stop" : submitLabel)
+                .font(.body.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .contentShape(Capsule())
+                .weekplanGlass(in: Capsule(), fallback: enabled ? Theme.dayBlue : Theme.todayControl,
+                               tint: enabled ? Theme.dayBlue : nil)
+                .captureGlassID("pill", in: barGlass)
+        }
+        .disabled(!enabled)
+        .keyboardShortcut(.return, modifiers: .command)
+    }
+
+    private func switchCaptureMode() {
+        if showsVoiceCapture {
+            showTyping(nil)
+        } else if permissionDenied && isDemo {
+            fieldFocused = true
+        } else if permissionDenied, let settings = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(settings)
+        } else {
+            startListening()
+        }
     }
 
     private var typing: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if let message { Text(message).font(.footnote).foregroundStyle(Theme.muted) }
-            TextField(purpose == .correct ? "Change the designer email to Thursday…" : "What’s on your mind?", text: $transcript, axis: .vertical)
-                .font(.title2).tracking(-0.3)
-                .lineLimit(3...8)
-                .focused($fieldFocused)
-                .accessibilityLabel("What would you like to add?")
-                .accessibilityIdentifier("capture.input")
-                .padding(16)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
-                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line) }
+        VStack(alignment: .leading, spacing: 14) {
+            if let message {
+                Text(message)
+                    .font(.footnote).foregroundStyle(.white)
+                    .accessibilityIdentifier("capture.issue")
+            }
+            let prompt = dynamicTypeSize.isAccessibilitySize ? "Type here" :
+                purpose == .correct ? "Change the designer email to Thursday…" : "What’s on your mind?"
+            CaptureTextView(text: $transcript, selection: $selection, focused: $fieldFocused,
+                            label: purpose == .correct ? "Describe a correction" : "What would you like to add?",
+                            placeholder: prompt)
+                .frame(height: min(inputHeight, 164))
+                .background(Theme.todayCard, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(alignment: .topLeading) {
+                    if transcript.isEmpty {
+                        Text(prompt)
+                            .font(.title2)
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 12)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+            if !hasInput && purpose != .correct {
+                Text("One thing or several. Separate them with commas or “and”.")
+                    .font(.footnote).foregroundStyle(Theme.muted)
+            }
             ForEach(Array((purpose == .correct ? [] : preview).prefix(4).enumerated()), id: \.offset) { _, draft in
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(draft.title).font(.subheadline).foregroundStyle(Theme.muted)
-                        if !draft.tagNames.isEmpty {
-                            CaptureTag(title: draft.tagNames.joined(separator: " · "), emphasized: false)
-                        }
-                    }
+                    Label(draft.title, systemImage: draft.routine != nil ? "repeat" : draft.kind == .idea ? "lightbulb" : "circle")
+                        .font(.subheadline.weight(.medium))
+                        .accessibilityLabel("\(draft.reviewKind), \(draft.title)")
                     if let routine = draft.routine {
-                        Label(routine.summary, systemImage: "repeat")
+                        Text(routine.summary).font(.footnote).foregroundStyle(Theme.muted)
+                    } else if draft.kind == .plan {
+                        Text(draft.ambiguousTime ? "Choose AM or PM in Review" :
+                             draft.requiresTaskRepeatChoice ? "Choose a repeat option in Review" :
+                             draft.day?.formatted(date: .abbreviated, time: .omitted) ?? "Inbox")
                             .font(.footnote).foregroundStyle(Theme.muted)
+                    }
+                    if !draft.tagNames.isEmpty {
+                        Text(draft.tagNames.joined(separator: " · ")).font(.footnote).foregroundStyle(Theme.nextBlue)
                     }
                 }
             }
@@ -502,12 +628,6 @@ struct CaptureScreen: View {
                 Text(message).font(.footnote).foregroundStyle(Theme.muted)
                     .accessibilityAddTraits(.updatesFrequently)
             }
-            Button(submitLabel) {
-                fieldFocused = false
-                submit()
-            }
-            .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true))
-            .disabled(!hasInput)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 16) {
                     typingActions
@@ -524,11 +644,6 @@ struct CaptureScreen: View {
 
     @ViewBuilder
     private var typingActions: some View {
-        Button(action: startListening) {
-            Label(purpose == .correct ? "Speak changes" : "Use voice", systemImage: "waveform")
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-        }
         if purpose == .initial {
             Button {
                 startManualEntry()
@@ -543,12 +658,84 @@ struct CaptureScreen: View {
         }
     }
 
+    private var destinations: [ApprovalDestination] {
+        var snapshots: [UUID: EntrySnapshot] = [:]
+        for entry in savedEntries where saved.contains(entry.key) && EntryLifecycle(entry).isActive {
+            snapshots[entry.key] = EntrySnapshot(entry)
+        }
+        return ApprovalDestination.groups(in: reviewState, calendar: parser.calendar,
+                                          today: parser.today, entries: snapshots)
+    }
+
+    private func primaryDestination(_ groups: [ApprovalDestination]) -> ApprovalDestination? {
+        guard reviewState.pending.isEmpty else { return nil }
+        return groups.first { $0.target == .day(parser.calendar.startOfDay(for: parser.today)) } ?? groups.first
+    }
+
+    private func destinationTitle(_ group: ApprovalDestination) -> String {
+        group.title(today: parser.today, calendar: parser.calendar)
+    }
+
+    /// Preview the routing for longer captures. This is deliberately separate from the
+    /// Added receipt, which only ever counts successful writes.
+    private func pendingDestinations(_ pending: [CaptureDraft]) -> String {
+        let days = pending.compactMap { draft -> Date? in
+            guard draft.kind == .plan, draft.routine == nil, let day = draft.day else { return nil }
+            return parser.calendar.startOfDay(for: day)
+        }
+        let counts = Dictionary(grouping: days, by: { $0 }).mapValues(\.count)
+        let today = parser.calendar.startOfDay(for: parser.today)
+        let dates = [today] + counts.keys.filter { $0 != today }.sorted()
+        var parts = dates.compactMap { day -> String? in
+            guard let count = counts[day] else { return nil }
+            let title = destinationTitle(ApprovalDestination(target: .day(day), ids: []))
+            return "\(count) for \(title)"
+        }
+        let routines = pending.filter { $0.routine != nil }.count
+        let ideas = pending.filter { $0.kind == .idea }.count
+        let inbox = pending.count - days.count - routines - ideas
+        if inbox > 0 { parts.append("\(inbox) to Inbox") }
+        if ideas > 0 { parts.append("\(ideas) \(ideas == 1 ? "idea" : "ideas")") }
+        if routines > 0 { parts.append("\(routines) \(routines == 1 ? "routine" : "routines")") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func showDestination(_ group: ApprovalDestination) -> some View {
+        Button {
+            guard !replacedControl, let current = destinations.first(where: { $0.target == group.target }) else { return }
+            close(showing: current)
+        } label: {
+            Label("Show \(destinationTitle(group))", systemImage: "arrow.right")
+                .frame(minHeight: 44)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityIdentifier(group.identifier(calendar: parser.calendar))
+        .disabled(replacedControl)
+    }
+
     private var review: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let groups = destinations
+        let primary = primaryDestination(groups)
+        let detail = groups.map { "\(destinationTitle($0)) \($0.ids.count)" }.joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: 8) {
             reviewHeading
             reviewUtilities
+            AddedSummary(count: saved.count,
+                         detail: detail.isEmpty ? (saved.isEmpty ? "Destinations appear here" : "Saved items") : detail,
+                         expanded: addedExpanded) {
+                cancelApprovalFeedback()
+                addedExpanded.toggle()
+            }
+            .accessibilityFocused($reviewFocus, equals: .added)
             reviewNotices
-            reviewRows
+            reviewRows(groups: groups)
+            if addedExpanded {
+                ForEach(groups.filter { $0.target != primary?.target }) { group in
+                    showDestination(group)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.nextBlue)
+                }
+            }
             if let id = discardUndo {
                 Button("Undo discard") {
                     discarded.remove(id)
@@ -558,57 +745,83 @@ struct CaptureScreen: View {
                 .foregroundStyle(.white)
                 .frame(minHeight: 44)
             }
-            if !saved.isEmpty {
-                DisclosureGroup(isExpanded: $addedExpanded) {
-                    ForEach(drafts.filter { saved.contains($0.id) }) { draft in
-                        HStack(spacing: 12) {
-                            if draft.routine != nil {
-                                Label(draft.title, systemImage: "repeat")
-                                    .frame(minHeight: 44, alignment: .leading)
-                                    .accessibilityValue("Routine added")
-                            } else {
-                                Button {
-                                    receiptEntry = savedEntries.first { $0.key == draft.id }
-                                } label: {
-                                    Label(draft.title, systemImage: "checkmark.circle")
-                                        .frame(minHeight: 44, alignment: .leading)
-                                }
-                                .disabled(!savedEntries.contains { $0.key == draft.id })
-                            }
-                            Spacer(minLength: 0)
-                            if approvalUndo[draft.id] != nil || routineApprovalUndo[draft.id] != nil {
-                                Button("Undo add") { undoItem(draft.id) }
-                                    .foregroundStyle(.white)
-                                    .frame(minHeight: 44)
-                                    .accessibilityLabel("Undo adding \(draft.reviewKind.lowercased()) \(draft.title)")
-                                    .accessibilityHint("Removes the saved item and returns its draft to Review.")
-                            }
-                        }
-                    }
-                } label: {
-                    Text("Added · \(saved.count)")
-                        .padding(.horizontal, 8)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .weekplanSuccessEdge(at: approvedAt, radius: 10)
-                }
-                .font(.subheadline)
-                .tint(.white)
-            }
+        }
+        .approvalOverlay(transfer, cancel: cancelApprovalFeedback)
+        .onChange(of: reduceMotion) { _, _ in cancelApprovalFeedback() }
+        .onChange(of: addedExpanded) { _, expanded in
+            if !expanded { cancelApprovalFeedback() }
         }
     }
 
-    private var reviewRows: some View {
-        let rows = reviewState.pending.filter { !fixesOnly || flagged.contains($0.id) }
+    private func reviewRows(groups: [ApprovalDestination]) -> some View {
+        let rows = drafts.filter { draft in
+            if discarded.contains(draft.id) { return false }
+            if saved.contains(draft.id) { return addedExpanded && !fixesOnly }
+            return !fixesOnly || flagged.contains(draft.id)
+        }
         let prominentApproval = batchApprovalDrafts.isEmpty
         return LazyVStack(alignment: .leading, spacing: 0) {
             if !rows.isEmpty { Line() }
             ForEach(rows) { draft in
-                if let index = drafts.firstIndex(where: { $0.id == draft.id }) {
+                if saved.contains(draft.id) {
+                    addedRow(draft, group: groups.first { $0.ids.contains(draft.id) })
+                } else if let index = drafts.firstIndex(where: { $0.id == draft.id }) {
                     reviewRow(at: index, prominentApproval: prominentApproval)
-                    Line()
+                        .accessibilityFocused($reviewFocus, equals: .draft(draft.id))
                 }
+                Line()
             }
         }
+    }
+
+    private func addedRow(_ draft: CaptureDraft, group: ApprovalDestination?) -> some View {
+        let entry = savedEntries.first { $0.key == draft.id }
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        return layout {
+            HStack(spacing: 10) {
+                Image(systemName: draft.approvalSymbol)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.nextBlue)
+                    .frame(width: 18)
+                    .approvalMark(.draft(draft.id))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    if let entry {
+                        Button { receiptEntry = entry } label: {
+                            addedTitle(entry.title, group: group)
+                        }
+                        .accessibilityHint("Edit saved item")
+                    } else {
+                        addedTitle(draft.title, group: group)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            if approvalUndo[draft.id] != nil || routineApprovalUndo[draft.id] != nil {
+                Button("Undo add") { undoItem(draft.id) }
+                    .buttonStyle(ReviewSaveButtonStyle(appearance: .quiet))
+                    .disabled(replacedControl && justChanged.contains(draft.id))
+                    .accessibilityIdentifier("review.undo.\(draft.id)")
+                    .accessibilityLabel("Undo adding \(draft.reviewKind.lowercased()) \(draft.title)")
+                    .accessibilityHint("Removes the saved item and returns its draft to Review.")
+            }
+        }
+        .padding(.vertical, 8)
+        .frame(minHeight: 61)
+    }
+
+    private func addedTitle(_ title: String, group: ApprovalDestination?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(Theme.rowTitle)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(group.map { "Added · \(destinationTitle($0))" } ?? "Added")
+                .font(.footnote)
+                .foregroundStyle(Theme.muted)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     private var reviewHeading: some View {
@@ -630,10 +843,11 @@ struct CaptureScreen: View {
                     ideas > 0 ? "\(ideas) \(ideas == 1 ? "idea" : "ideas")" : nil,
                     routines > 0 ? "\(routines) \(routines == 1 ? "routine" : "routines")" : nil
                 ]
-                Text(labels.compactMap { $0 }.joined(separator: " · "))
+                Text(count >= 5 ? pendingDestinations(pending) : labels.compactMap { $0 }.joined(separator: " · "))
                     .font(.subheadline).foregroundStyle(Theme.muted)
-            } else if let receipt {
-                Text(receipt.title).font(.subheadline).foregroundStyle(Theme.muted)
+            } else if !saved.isEmpty {
+                Text("Open a destination or close to return.")
+                    .font(.subheadline).foregroundStyle(Theme.muted)
             }
         }
     }
@@ -750,7 +964,10 @@ struct CaptureScreen: View {
     private var reviewFooter: some View {
         let eligible = batchApprovalDrafts
         return Group {
-            if eligible.isEmpty {
+            if let primary = primaryDestination(destinations) {
+                showDestination(primary)
+                    .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true))
+            } else if eligible.isEmpty {
                 addMoreButton
                     .weekplanGlass(in: Capsule(), fallback: Theme.surface)
             } else {
@@ -791,6 +1008,7 @@ struct CaptureScreen: View {
             ? "Add all" : "Add remaining"
         return Button("\(prefix) \(eligible.count)") { approve(eligible) }
             .buttonStyle(ReviewSaveButtonStyle(size: .primary, fillsWidth: true))
+            .disabled(replacedControl && eligible.contains(where: { justChanged.contains($0.id) }))
     }
 
     private var batchApprovalDrafts: [CaptureDraft] {
@@ -810,6 +1028,7 @@ struct CaptureScreen: View {
                 draft: $drafts[index], calendar: launch.parser.calendar,
                 duplicate: duplicate, prominentApproval: prominentApproval, timedEntries: savedEntries,
                 position: index + 1, flagged: flagged, failed: failed.contains(draft.id),
+                protectAdd: replacedControl && justChanged.contains(draft.id),
                 changes: changedFields[draft.id] ?? [], initialEdit: draft.id == startEditingID,
                 editTags: { openTagEditor(.draft(index), names: drafts[index].tagNames) },
                 flag: { flagDraft(draft.id) }, clearFlag: { clearFlag(draft.id) },
@@ -820,29 +1039,10 @@ struct CaptureScreen: View {
     }
 
     private func runStage() async {
+        guard !Task.isCancelled && !closing else { return }
         switch stage {
         case .listening:
-            motionStart = .now
-            if launch.mode == .demo && purpose == .initial {
-                let line = "Dentist Thursday at 11, and an idea for a family recipe app."
-                if reduceMotion {
-                    transcript = line
-                } else {
-                    for character in line {
-                        guard (try? await Task.sleep(for: .milliseconds(38))) != nil else { return }
-                        transcript.append(character)
-                    }
-                }
-                stage = .reading
-            } else {
-                let recorder = speech ?? SpeechCapture()
-                speech = recorder
-                await recorder.start(onUpdate: { spoken in
-                    transcript = [voicePrefix, spoken].filter { !$0.isEmpty }.joined(separator: " ")
-                }, onFinish: finishTranscript, onError: { error in
-                    if finalizingSpeech { finishTranscript() } else { showTyping(error) }
-                })
-            }
+            break // The recording has a separate, cancellable identity.
         case .typing:
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--preview-routine-review"), drafts.isEmpty && transcript.isEmpty {
@@ -856,71 +1056,154 @@ struct CaptureScreen: View {
                 return
             }
             #endif
-            fieldFocused = true
-        case .reading:
-            if launch.mode == .demo && purpose == .initial && !reduceMotion {
-                guard (try? await Task.sleep(for: .milliseconds(650))) != nil else { return }
-            }
-            if purpose == .initial, OrganizationCommand.parse(transcript) != nil {
-                showTyping("Check the instruction, then tap Apply.")
-            } else if purpose != .correct, !preview.isEmpty {
-                stage = .ready
-            } else {
-                submit()
-            }
-        case .ready:
-            if !reduceMotion {
-                guard (try? await Task.sleep(for: .milliseconds(220))) != nil else { return }
-            }
-            if launch.mode == .demo && purpose == .initial {
-                var results = preview
-                for index in results.indices {
-                    results[index].ambiguousTime = false
-                    if results[index].kind == .idea {
-                        let title = results[index].title.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-                        results[index].title = title.prefix(1).uppercased() + String(title.dropFirst())
-                    }
-                }
-                showReview(results)
-            } else {
-                submit()
-            }
+            if !closing && stage == .typing && scenePhase != .background && tagEdit == nil { fieldFocused = true }
         case .receipt:
             break
         case .review:
-            if let committed = try? store.approvedKeys(in: batchID) { saved.formUnion(committed) }
+            do {
+                let keys = try store.approvedKeys(in: batchID)
+                saved = Set(drafts.map(\.id)).intersection(keys)
+                failed.subtract(saved)
+                flagged.subtract(saved)
+                addedExpanded = !saved.isEmpty
+            } catch {
+                receiptIssue = "Couldn’t load the saved items. Reopen Review to try again."
+                return
+            }
             persist()
         }
     }
 
-    private func finishTranscript() {
-        finalizingSpeech = false
-        if transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            showTyping("Nothing was heard yet. You can try again or type.")
-        } else {
-            stage = .reading
+    private var isDemo: Bool { ProcessInfo.processInfo.arguments.contains("--demo") || launch.mode == .demo }
+
+    private func listen() async {
+        guard !Task.isCancelled, !closing, stage == .listening, scenePhase != .background else { return }
+        if isDemo {
+            #if DEBUG
+            let flags = ProcessInfo.processInfo.arguments
+            if flags.contains("--preview-speech-interrupted") {
+                if transcript.isEmpty { transcript = "Call Sam tomorrow" }
+                interruptSpeech()
+                return
+            }
+            if flags.contains("--preview-speech-denied") {
+                permissionDenied = true
+                showTyping("Microphone access is off. Type here or enable it in Settings.")
+                return
+            }
+            if flags.contains("--preview-speech-silence") {
+                missedSpeech = true
+                showTyping("I didn’t hear anything. Try again or type here.")
+                return
+            }
+            #endif
+            guard launch.mode == .demo && purpose == .initial && transcript.isEmpty else {
+                showTyping("Voice recording is off in the demo. Type here.")
+                return
+            }
+            transcript = "Dentist Thursday at 11, and an idea for a family recipe app."
+            // Keep the labelled sample readable for the demo only. No recording or artificial wait in live capture.
+            guard (try? await Task.sleep(for: .milliseconds(2200))) != nil,
+                  stage == .listening, !closing else { return }
+            var results = preview
+            for index in results.indices {
+                results[index].ambiguousTime = false
+                if results[index].kind == .idea {
+                    let title = results[index].title.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                    results[index].title = title.prefix(1).uppercased() + String(title.dropFirst())
+                }
+            }
+            showReview(results)
+            return
         }
+        if !permissionExplained && SpeechCapture.needsIntroduction {
+            permissionIntro = true
+            return
+        }
+        let recorder = speech ?? SpeechCapture()
+        speech = recorder
+        await recorder.start(onUpdate: { spoken in
+            guard stage == .listening, !closing, !spoken.isEmpty else { return }
+            heardWords = true
+            let leftGap = voicePrefix.last.map { $0.isWhitespace ? "" : " " } ?? ""
+            let rightGap = voiceSuffix.first.map { $0.isWhitespace || $0.isPunctuation ? "" : " " } ?? ""
+            let beforeCaret = voicePrefix + leftGap + spoken
+            transcript = beforeCaret + rightGap + voiceSuffix
+            selection = NSRange(location: beforeCaret.utf16.count, length: 0)
+        }, onFinish: finishTranscript, onError: { error in
+            guard stage == .listening && !closing else { return }
+            permissionDenied = recorder.settingsRequired
+            if finalizingSpeech { finishTranscript() }
+            else { showTyping(error) }
+        })
+    }
+
+    private func countCapture() {
+        guard !counted, !isDemo, purpose == .initial, hasInput, launch.resuming == nil else { return }
+        counted = true
+        hintCount = min(5, hintCount + 1)
+    }
+
+    private func finishTranscript() {
+        guard stage == .listening, !closing else { return }
+        finalizingSpeech = false
+        guard heardWords, hasInput else {
+            missedSpeech = true
+            showTyping("I didn’t hear anything. Try again or type here.")
+            return
+        }
+        countCapture()
+        if purpose == .initial, OrganizationCommand.parse(transcript) != nil {
+            showTyping("Check the instruction, then tap Apply.")
+        } else {
+            submit()
+        }
+    }
+
+    private func stopInput() {
+        speech?.stop()
+        speaker?.stopSpeaking(at: .immediate)
+        fieldFocused = false
+        finalizingSpeech = false
+        permissionIntro = false
+    }
+
+    private func interruptSpeech() {
+        guard stage == .listening && !closing else { return }
+        showTyping("Listening stopped. Your words are here. Continue typing or try again.")
     }
 
     private func showTyping(_ status: String?) {
         speech?.stop()
         finalizingSpeech = false
+        permissionIntro = false
         message = status
         stage = .typing
+        fieldFocused = scenePhase != .background
     }
 
     private func startListening() {
+        guard stage == .typing && !closing else { return }
         fieldFocused = false
         speaker?.stopSpeaking(at: .immediate)
-        voicePrefix = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        message = nil
+        missedSpeech = false
+        heardWords = false
+        let end = transcript.endIndex
+        let range = selection.flatMap { Range($0, in: transcript) } ?? (end..<end)
+        voicePrefix = String(transcript[..<range.lowerBound])
+        voiceSuffix = String(transcript[range.upperBound...])
+        recordingID = UUID()
         stage = .listening
     }
 
     private func beginInput(_ next: InputPurpose) {
         purpose = next
         transcript = ""
+        selection = nil
         receiptIssue = nil
-        showTyping(next == .correct ? "Name a draft and what should change." : "Add anything Weekplan missed.")
+        missedSpeech = false
+        showTyping(next == .correct ? "Name a draft and what should change." : "Add anything you missed.")
     }
 
     private var store: TagStore { TagStore(context: modelContext) }
@@ -943,8 +1226,10 @@ struct CaptureScreen: View {
 
     private func persist() {
         guard !drafts.isEmpty || !sourceText.isEmpty else { return }
-        do { try store.storeReview(reviewState, key: batchID) }
-        catch { receiptIssue = "Weekplan couldn’t preserve this review. Keep it open and try again." }
+        do {
+            try store.storeReview(reviewState, key: batchID)
+            hasStoredInput = false
+        } catch { receiptIssue = "Couldn’t preserve this review. Keep it open and try again." }
     }
 
     private func showReview(_ results: [CaptureDraft]) {
@@ -956,7 +1241,8 @@ struct CaptureScreen: View {
     }
 
     private func startManualEntry() {
-        let draft = CaptureDraft(kind: launch.parser.defaultKind, title: "", day: nil, tagNames: activeTagNames)
+        let kind = launch.parser.defaultKind
+        let draft = CaptureDraft(kind: kind, title: "", day: kind == .plan ? parser.defaultDay : nil, tagNames: activeTagNames)
         startEditingID = draft.id
         fieldFocused = false
         showReview([draft])
@@ -1070,46 +1356,85 @@ struct CaptureScreen: View {
         return names
     }
 
-    private func approve(_ candidates: [CaptureDraft], includingFlagged: Bool = false, includingDuplicates: Bool = false) {
-        let eligible = candidates.filter {
-            !saved.contains($0.id) && !discarded.contains($0.id)
-                && (includingFlagged || !flagged.contains($0.id))
-                && (includingDuplicates || duplicate(for: $0) == nil) && $0.canApprove
-        }
-        guard !eligible.isEmpty else { return }
-        do {
-            let result = try store.save(eligible, batch: batchID, source: linkedSource, demo: launch.mode == .demo,
-                                        linkedNote: sourceNote, sourceKey: sourceKey, review: reviewState,
-                                        calendar: parser.calendar,
-                                        routineNow: ProcessInfo.processInfo.arguments.contains("--demo") ? parser.today : .now)
-            receipt = result
-            if let result = result.committedReview {
-                if eligible.contains(where: { result.approved.contains($0.id) && !saved.contains($0.id) }) {
-                    approvedAt = .now
-                }
-                saved = result.approved
-                failed = result.failed
-                flagged = result.flagged
-                approvalUndo = result.approvalSnapshots
-                routineApprovalUndo = result.routineApprovalRevisions ?? [:]
-            }
-            for draft in eligible where saved.contains(draft.id) {
-                if let routine = draft.routine, let start = routine.startDay, routine.rule.includes(start) {
-                    lastDay = start.date(in: parser.calendar)
-                } else if draft.kind == .plan, let day = draft.day { lastDay = day }
-                if draft.kind == .idea { savedIdea = true }
-            }
-            addedExpanded = true
-            receiptIssue = nil
-        } catch {
-            failed.formUnion(eligible.map(\.id))
-            receiptIssue = error.localizedDescription
-            persist()
+    /// Ignore an accidental second touch when Add becomes Undo or Show under the finger.
+    /// Buttons on unrelated rows remain available. Store identity is the replay guard.
+    private var replacedControl: Bool {
+        touchGuard != nil && !UIAccessibility.isVoiceOverRunning
+    }
+
+    private func protectReplacement(_ ids: Set<UUID>) {
+        justChanged = ids
+        let token = UUID()
+        touchGuard = token
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(320))
+            if touchGuard == token { touchGuard = nil }
         }
     }
 
+    private func cancelApprovalFeedback() {
+        transfer = nil
+    }
+
+    private func approve(_ candidates: [CaptureDraft], includingFlagged: Bool = false, includingDuplicates: Bool = false) {
+        guard approving.isEmpty, !closing else { return }
+        let requested = Set(candidates.map(\.id))
+        var eligible = drafts.filter {
+            requested.contains($0.id) && !saved.contains($0.id) && !discarded.contains($0.id)
+                && (includingFlagged || !flagged.contains($0.id))
+                && (includingDuplicates || duplicate(for: $0) == nil) && $0.canApprove
+        }
+        guard !eligible.isEmpty, !(replacedControl && eligible.contains(where: { justChanged.contains($0.id) })) else { return }
+        cancelApprovalFeedback()
+        approving = Set(eligible.map(\.id))
+        defer { approving = [] }
+        let demo = ProcessInfo.processInfo.arguments.contains("--demo")
+        #if DEBUG
+        // Drive the real validation, rollback and retry paths without altering the editable draft.
+        if demo, !injectedReviewFailure, ProcessInfo.processInfo.arguments.contains("--preview-review-fail-first") {
+            injectedReviewFailure = true
+            eligible[0].title = ""
+        }
+        #endif
+        let result = store.saveReviewed(eligible, batch: batchID, source: linkedSource, demo: launch.mode == .demo,
+                                        review: reviewState, calendar: parser.calendar,
+                                        routineNow: demo ? parser.today : .now)
+        let committed = result.state
+        let added = committed.approved.subtracting(saved)
+        saved = committed.approved
+        failed = committed.failed
+        flagged = committed.flagged
+        approvalUndo = committed.approvalSnapshots
+        routineApprovalUndo = committed.routineApprovalRevisions ?? [:]
+        receiptIssue = result.issue
+        fixesOnly = false
+        protectReplacement(approving)
+        if !added.isEmpty {
+            addedExpanded = true
+            approvedAt = .now
+            if eligible.count == 1, !reduceMotion, !UIAccessibility.isVoiceOverRunning {
+                transfer = ApprovalTransfer(draftID: eligible[0].id, symbol: eligible[0].approvalSymbol)
+            }
+        }
+        if let unresolved = committed.pending.first(where: { failed.contains($0.id) || !$0.canApprove }) {
+            reviewFocus = .draft(unresolved.id)
+        } else {
+            reviewFocus = .added
+        }
+        let unready = committed.pending.filter { !$0.canApprove }.count
+        let confirmed = ApprovalDestination.groups(in: committed, calendar: parser.calendar, today: parser.today,
+                                                   entries: committed.approvalSnapshots)
+        let names = confirmed.filter { !added.isDisjoint(with: $0.ids) }.map(destinationTitle)
+        var announcement = names.isEmpty ? "\(added.count) added." : "\(added.count) added to \(names.joined(separator: ", "))."
+        if !failed.isEmpty { announcement += " \(failed.count) couldn’t be saved. Retry." }
+        if unready > 0 { announcement += unready == 1 ? " One needs details." : " \(unready) need details." }
+        UIAccessibility.post(notification: .announcement, argument: announcement)
+    }
+
     private func undoItem(_ key: UUID) {
-        guard approvalUndo[key] != nil || routineApprovalUndo[key] != nil else { return }
+        guard !closing, approving.isEmpty, saved.contains(key), !(replacedControl && justChanged.contains(key)),
+              approvalUndo[key] != nil || routineApprovalUndo[key] != nil else { return }
+        cancelApprovalFeedback()
         var review = reviewState
         review.approved.remove(key)
         review.approvalSnapshots[key] = nil
@@ -1123,9 +1448,12 @@ struct CaptureScreen: View {
             saved.remove(key)
             approvalUndo[key] = nil
             routineApprovalUndo[key] = nil
-            if saved.isEmpty { lastDay = nil; savedIdea = false }
+            addedExpanded = !saved.isEmpty
+            protectReplacement([key])
+            reviewFocus = .draft(key)
             fixesOnly = false
             receiptIssue = "Returned to review."
+            UIAccessibility.post(notification: .announcement, argument: "Returned to Review. \(saved.count) saved.")
         } catch { receiptIssue = error.localizedDescription }
     }
 
@@ -1280,10 +1608,6 @@ struct CaptureScreen: View {
                         undoHistory.removeLast()
                         receipt = OrganizationReceipt(title: title, keys: receipt?.keys ?? [], undo: nil)
                         receiptIssue = nil
-                        if case .saved = latest.change {
-                            lastDay = nil
-                            savedIdea = false
-                        }
                     } catch { receiptIssue = error.localizedDescription }
                 }
                 .foregroundStyle(.white)
@@ -1295,6 +1619,7 @@ struct CaptureScreen: View {
             Button("Correct with words") {
                 transcript = ""
                 batchID = UUID()
+                filterOnClose = nil
                 showTyping("Name a tag or the item you want to change.")
             }
             .foregroundStyle(Theme.muted)
@@ -1356,7 +1681,16 @@ struct CaptureScreen: View {
             }
             return launch.parser.calendar.isDate(date, inSameDayAs: day) && entry.minutes == draft.minutes
         }
-        return matches ? .stored : nil
+        if matches { return .stored }
+        let priorMatch = reviewState.pending.prefix { $0.id != draft.id }.contains { earlier in
+            guard earlier.routine == nil, earlier.kind == draft.kind, tagKey(earlier.title) == tagKey(draft.title) else {
+                return false
+            }
+            if draft.kind == .idea { return true }
+            guard let first = earlier.day, let second = draft.day else { return earlier.day == nil && draft.day == nil }
+            return parser.calendar.isDate(first, inSameDayAs: second) && earlier.minutes == draft.minutes
+        }
+        return priorMatch ? .earlierDraft : nil
     }
 
     private func matchesRoutine(_ existing: RoutineSpec, _ proposed: RoutineSpec, title: String) -> Bool {
@@ -1378,32 +1712,48 @@ struct CaptureScreen: View {
 
     private func exit() {
         if purpose != .initial && (stage == .typing || showsVoiceCapture) {
-            speech?.stop()
-            finalizingSpeech = false
+            stopInput()
             purpose = .initial
             stage = .review
+            persist()
         } else {
             close()
         }
     }
 
-    private func preserveReviewIfNeeded() {
-        if drafts.isEmpty, stage != .receipt, purpose == .initial,
-           OrganizationCommand.parse(transcript) == nil {
+    @discardableResult
+    private func preserveReviewIfNeeded() -> Bool {
+        guard stage != .receipt else { return true }
+        var state = reviewState
+        if stage == .typing || showsVoiceCapture {
             let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
-                sourceText = transcript
-                drafts = preview
+                state.pendingInput = transcript
+                state.pendingCorrection = purpose == .initial ? nil : purpose == .correct
+                state.inputTags = activeTagNames
+                state.inputDay = parser.defaultDay
             }
         }
-        persist()
+        guard !drafts.isEmpty || !sourceText.isEmpty || state.pendingInput != nil || hasStoredInput else { return true }
+        if state.pendingInput == nil && drafts.isEmpty { state.source = "" }
+        do {
+            try store.storeReview(state, key: batchID)
+            hasStoredInput = state.pendingInput != nil
+            return true
+        } catch {
+            receiptIssue = "Couldn’t preserve this review. Keep it open and try again."
+            return false
+        }
     }
 
-    private func close() {
-        speech?.stop()
-        preserveReviewIfNeeded()
-        finish(lastDay, savedIdea, filterOnClose)
-        dismiss()
+    private func close(showing destination: ApprovalDestination? = nil) {
+        guard !closing, approving.isEmpty else { return }
+        stopInput()
+        cancelApprovalFeedback()
+        guard preserveReviewIfNeeded() else { return }
+        closing = true
+        let filter = stage == .receipt ? filterOnClose : nil
+        endCapture { finish(destination, filter) }
     }
 }
 
@@ -1421,32 +1771,13 @@ private struct CaptureTag: View {
     }
 }
 
-private struct CapturePebbleReaction: View {
-    let width: CGFloat
-    let expression: Pebble.Expression
-    let animate: Bool
-    @State private var settled = false
-
-    var body: some View {
-        let resting = !animate || settled
-        let reading = expression == .reading
-        let tension: CGFloat = reading ? (resting ? -0.92 : 0.74) : (resting ? 0 : -0.92)
-        let lean: CGFloat = resting ? (reading ? -0.34 : 0) : (reading ? 0.65 : -0.34)
-        return Pebble(width: width, expression: resting ? expression : .resting, tension: tension, lean: lean)
-            .rotationEffect(.degrees(resting ? (reading ? 4 : -7) : -7))
-            .offset(y: resting ? 0 : 4)
-            .onAppear {
-                guard animate else { return }
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.64)) { settled = true }
-            }
-    }
-}
-
 private enum DraftDuplicate {
     case stored, earlierDraft
 }
 
 private extension CaptureDraft {
+    var approvalSymbol: String { routine != nil ? "repeat" : kind == .idea ? "lightbulb" : "calendar" }
+
     var reviewKind: String {
         if routine != nil { return "Routine" }
         return kind == .idea ? "Idea" : "Task"
@@ -1462,6 +1793,7 @@ private struct DraftReviewRow: View {
     let position: Int
     let flagged: Bool
     let failed: Bool
+    let protectAdd: Bool
     let changes: [String]
     let initialEdit: Bool
     let editTags: () -> Void
@@ -1476,7 +1808,7 @@ private struct DraftReviewRow: View {
     private var detail: Text {
         if let routine = draft.routine { return Text(routine.summary) }
         guard draft.kind == .plan else { return Text("\(draft.category.rawValue) · No reminders") }
-        guard let day = draft.day else { return Text("Unscheduled") }
+        guard let day = draft.day else { return Text("Inbox") }
         let date = day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
         if draft.ambiguousTime { return Text("\(date) · Choose AM or PM") }
         guard let time = draft.minutes else { return Text(date) }
@@ -1486,14 +1818,14 @@ private struct DraftReviewRow: View {
 
     private var title: String { draft.title.isEmpty ? "Untitled draft" : draft.title }
     private var kind: String { draft.reviewKind }
-    private var symbol: String { draft.routine != nil ? "repeat" : draft.kind == .idea ? "lightbulb" : "circle" }
+    private var symbol: String { draft.approvalSymbol }
 
     private var summary: Text {
         let timing: Text
         if let routine = draft.routine {
             timing = Text(routine.summary)
         } else if draft.kind == .idea {
-            timing = Text("Idea")
+            timing = Text("Ideas")
         } else if let day = draft.day {
             let weekday = dateLabel(day, wide: false)
             if draft.ambiguousTime {
@@ -1505,7 +1837,7 @@ private struct DraftReviewRow: View {
                 timing = Text(weekday)
             }
         } else {
-            timing = Text("Unscheduled")
+            timing = Text("Inbox")
         }
         let tags = draft.tagNames.joined(separator: " · ")
         return tags.isEmpty ? timing : Text("\(timing) · \(tags)")
@@ -1782,8 +2114,9 @@ private struct DraftReviewRow: View {
         }
         .buttonStyle(ReviewSaveButtonStyle(appearance: prominentApproval ? .filled : .quiet))
         .accessibilityLabel(actionTitle)
+        .accessibilityIdentifier(failed ? "review.retry.\(draft.id)" : actionTitle)
         .accessibilityHint(approvalHint)
-        .disabled(!draft.canApprove || (flagged && !editing))
+        .disabled(protectAdd || !draft.canApprove || (flagged && !editing))
     }
 
     @ViewBuilder
@@ -1854,7 +2187,7 @@ private struct DraftReviewRow: View {
 
     private var duplicateMessage: String? {
         guard let duplicate else { return nil }
-        if duplicate == .earlierDraft { return "A matching routine is earlier in this review." }
+        if duplicate == .earlierDraft { return "A matching draft is earlier in this review." }
         if draft.routine != nil { return "A routine with this name and schedule is already in Routines." }
         if draft.kind == .idea { return "A matching idea is already in Ideas." }
         if let day = plannedWeekday { return "A matching task is already on \(day)." }
@@ -1994,5 +2327,236 @@ private struct ReviewSaveButtonStyle: ButtonStyle {
             .background(fill, in: Capsule())
             .frame(minHeight: 44)
             .contentShape(Rectangle())
+    }
+}
+
+private struct CaptureTileFrameKey: EnvironmentKey {
+    static let defaultValue: CGRect? = nil
+}
+
+extension EnvironmentValues {
+    var captureTileFrame: CGRect? {
+        get { self[CaptureTileFrameKey.self] }
+        set { self[CaptureTileFrameKey.self] = newValue }
+    }
+}
+
+/// M10. One surface and one tile. Keep the cradle fixed when the wave moves (rules §11).
+private struct CaptureSurface: View, Animatable {
+    var progress: CGFloat
+    var opening: CGFloat
+    let tile: CGRect?
+    let input: Bool
+    let typing: Bool
+    let mood: PebbleMood
+    let recorder: SpeechCapture?
+    let active: Bool
+    let reduced: Bool
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { .init(progress, opening) }
+        set { progress = newValue.first; opening = newValue.second }
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let bounds = proxy.frame(in: .global)
+            let destination = tile.flatMap { frame in
+                !frame.isEmpty && bounds.contains(frame) ? frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY) : nil
+            }
+            let collapse = input && !reduced && destination != nil
+            let start = destination ?? .zero
+            // Rise on a darkening full canvas, then join the crest. Only closing contracts the canvas.
+            let rise = collapse ? min(1, max(0, opening)) : 1
+            let fraction = collapse ? min(1, max(0, progress + 1 - opening)) : 1
+            let width = start.width + (proxy.size.width - start.width) * fraction
+            let height = start.height + (proxy.size.height - start.height) * fraction
+            let mid = CGPoint(x: start.midX + (proxy.size.width / 2 - start.midX) * fraction,
+                              y: start.midY + (proxy.size.height / 2 - start.midY) * fraction)
+            let faceX = width / 2 + (start.midX - proxy.size.width / 2) * (1 - rise) * fraction
+            let faceY = start.height / 2 + (144 + (start.midY - 144) * (1 - rise) - start.height / 2) * fraction
+            let flood = min(1, max(0, (0.75 - fraction) / 0.55))
+            let cover = flood * flood * (3 - 2 * flood)
+            let wave = 144 * rise + 18 * sin(.pi * rise)
+            let edge = wave + (height - wave) * cover
+            ZStack {
+                Color.black.opacity(0.6 * Double(progress))
+                ZStack(alignment: .top) {
+                    ZStack {
+                        Theme.todayCanvas
+                        if input {
+                            CaptureWave(edge: edge, compact: typing ? 1 : 0, active: active && !reduced,
+                                        recorder: recorder)
+                                .animation(reduced ? nil : TodayMotion.settle(false), value: typing)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: fraction >= 1 ? 0 : 20 + 30 * sqrt(fraction),
+                                                 style: .continuous))
+                    .opacity(Double(min(1, fraction / 0.28) * rise))
+                    if input {
+                        CaptureFace(mood: mood, size: start.width + (58 - start.width) * fraction * rise,
+                                    recorder: recorder, active: active)
+                            .position(x: faceX, y: faceY)
+                    }
+                }
+                .frame(width: width, height: height)
+                .position(mid)
+                .opacity(collapse ? 1 : Double(progress))
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .ignoresSafeArea()
+    }
+}
+
+private struct CaptureFace: View {
+    let mood: PebbleMood
+    let size: CGFloat
+    let recorder: SpeechCapture?
+    let active: Bool
+
+    var body: some View {
+        PebbleCharacterView(mood: mood, size: size, isActive: active, voiceLevel: active ? recorder?.level ?? 0 : 0)
+    }
+}
+
+private struct CaptureWave: View, Animatable {
+    let edge: CGFloat
+    var compact: CGFloat
+    var animatableData: CGFloat {
+        get { compact }
+        set { compact = newValue }
+    }
+    let active: Bool
+    let recorder: SpeechCapture?
+
+    var body: some View {
+        let recording = active && recorder?.isListening == true
+        let level = recording ? recorder?.level ?? 0 : 0
+        Canvas { context, size in
+            let side = max(0, edge - 20 - 16 * compact + 12 * level)
+            var wave = Path()
+            wave.move(to: .zero)
+            wave.addLine(to: CGPoint(x: 0, y: side))
+            wave.addCurve(to: CGPoint(x: size.width / 2, y: edge),
+                          control1: CGPoint(x: size.width * 0.25, y: side + 6 * level),
+                          control2: CGPoint(x: size.width * 0.35, y: edge))
+            wave.addCurve(to: CGPoint(x: size.width, y: side),
+                          control1: CGPoint(x: size.width * 0.65, y: edge),
+                          control2: CGPoint(x: size.width * 0.75, y: side - 6 * level))
+            wave.addLine(to: CGPoint(x: size.width, y: 0))
+            wave.closeSubpath()
+            context.fill(wave, with: .color(PebbleCharacter.tile))
+        }
+    }
+}
+
+private struct CaptureLevel: View {
+    let recorder: SpeechCapture?
+    let reduced: Bool
+
+    var body: some View {
+        let level = reduced ? 0 : recorder?.level ?? 0
+        HStack(spacing: 4) {
+            ForEach(0..<5, id: \.self) { index in
+                Capsule().fill(Theme.nextBlue)
+                    .frame(width: 3, height: 4 + (14 - CGFloat(abs(index - 2)) * 4) * level)
+            }
+        }
+        .frame(height: 18)
+        .accessibilityHidden(true)
+    }
+}
+
+// UITextView exposes UTF-16 selection on iOS 17. Never replace the text during marked-text input.
+private struct CaptureTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var selection: NSRange?
+    @Binding var focused: Bool
+    let label: String
+    let placeholder: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> CaptureEditor {
+        let view = CaptureEditor()
+        view.delegate = context.coordinator
+        view.font = .preferredFont(forTextStyle: .title2)
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = .white
+        view.backgroundColor = .clear
+        view.keyboardDismissMode = .interactive
+        view.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
+        view.accessibilityIdentifier = "capture.input"
+        return view
+    }
+
+    func updateUIView(_ view: CaptureEditor, context: Context) {
+        context.coordinator.owner = self
+        view.accessibilityLabel = label
+        view.accessibilityHint = placeholder
+        if view.text != text && view.markedTextRange == nil {
+            context.coordinator.updating = true
+            view.text = text
+            if let selection, selection.location != NSNotFound, NSMaxRange(selection) <= view.textStorage.length {
+                view.selectedRange = selection
+            } else {
+                view.selectedRange = NSRange(location: view.textStorage.length, length: 0)
+            }
+            context.coordinator.updating = false
+        }
+        if view.wantsKeyboard != focused {
+            context.coordinator.updating = true
+            view.wantsKeyboard = focused
+            view.updateFocus()
+            context.coordinator.updating = false
+        }
+    }
+
+    final class CaptureEditor: UITextView {
+        var wantsKeyboard = false
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            updateFocus()
+        }
+        func updateFocus() {
+            guard window != nil else { return }
+            if wantsKeyboard && !isFirstResponder { becomeFirstResponder() }
+            if !wantsKeyboard && isFirstResponder { resignFirstResponder() }
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var owner: CaptureTextView
+        var updating = false
+        init(_ owner: CaptureTextView) { self.owner = owner }
+
+        func textViewDidChange(_ textView: UITextView) {
+            guard !updating else { return }
+            owner.text = textView.text
+            owner.selection = textView.selectedRange
+        }
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard !updating, textView.isFirstResponder, textView.text == owner.text,
+                  owner.selection != textView.selectedRange else { return }
+            owner.selection = textView.selectedRange
+        }
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !updating && !owner.focused { owner.focused = true }
+        }
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if !updating && owner.focused { owner.focused = false }
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder func captureGlassID(_ id: String, in namespace: Namespace.ID) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, *) { glassEffectID(id, in: namespace) }
+        else { self }
+        #else
+        self
+        #endif
     }
 }

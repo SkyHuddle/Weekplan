@@ -2,8 +2,7 @@ import SwiftUI
 
 // The redesigned Pebble: a solid cobalt soft tile with two white eyes, a mouth cut through the tile,
 // and brows only when a mood asks for them. Geometry follows pebble-spec.md in units of a 100 x 100 frame.
-// The previous glass Pebble (`Pebble`, `PebbleGlassShell` and PebbleMorph.metal) stays in the project for the
-// capture screen and can be removed once capture moves to this character.
+// The dock and capture share the same tile and face geometry.
 
 enum PebbleCharacter {
     /// The one user-facing name. Code still says Pebble; renaming its types and files is a later clean-up.
@@ -24,10 +23,10 @@ enum PebbleCharacter {
     static let eyeShadow = Color(red: 0, green: 18 / 255, blue: 55 / 255)
 }
 
-enum PebbleMood: Equatable {
-    case neutral, glance, happy, proud, asleep
+enum PebbleMood: Hashable {
+    case neutral, glance, happy, proud, asleep, listening, thinking, apologetic
 
-    var blinks: Bool { self == .neutral || self == .glance }
+    var blinks: Bool { self == .neutral || self == .glance || self == .listening || self == .thinking }
 }
 
 /// Nine points along a mark's centre line, morphable point by point.
@@ -166,6 +165,26 @@ private struct PebblePose {
                               leftBrow: hiddenBrow, rightBrow: hiddenBrow, browOpacity: 0,
                               exponent: 3.7, scaleX: 1, scaleY: 1, lift: 0,
                               lean: mood == .glance ? -2.5 : 0, gaze: mood == .glance ? CGSize(width: -4, height: 1) : .zero)
+        case .listening:
+            return PebblePose(leftEye: .bar(10, at: CGPoint(x: -11.5, y: -6)),
+                              rightEye: .bar(10, at: CGPoint(x: 11.5, y: -6)), eyeWidth: 13,
+                              mouth: .arc(6.5, 0, at: CGPoint(x: 4, y: 13)), mouthWidth: 4.14,
+                              leftBrow: hiddenBrow, rightBrow: hiddenBrow, browOpacity: 0,
+                              exponent: 3.4, scaleX: 0.95, scaleY: 1.07, lift: 0, lean: 0, gaze: .zero)
+        case .thinking:
+            return PebblePose(leftEye: .arc(9.5, 0, at: CGPoint(x: -10, y: -5), rotation: -6),
+                              rightEye: .bar(3.5, at: CGPoint(x: 10, y: -5)), eyeWidth: 8,
+                              mouth: .arc(5.85, 0, at: CGPoint(x: 8, y: 12), rotation: -16), mouthWidth: 4.26,
+                              leftBrow: .arc(0, 0, at: CGPoint(x: -11, y: -23)),
+                              rightBrow: .arc(7, 1.4, at: CGPoint(x: 11, y: -23), rotation: -8), browOpacity: 1,
+                              exponent: 3.7, scaleX: 1, scaleY: 1, lift: 0, lean: 2, gaze: CGSize(width: 6, height: -6))
+        case .apologetic:
+            return PebblePose(leftEye: .arc(10, -1.5, at: CGPoint(x: -11.5, y: 0), rotation: -14),
+                              rightEye: .arc(10, -1.5, at: CGPoint(x: 11.5, y: 0), rotation: 14), eyeWidth: 6,
+                              mouth: .arc(7.8, 1.4, at: CGPoint(x: 3, y: 15), rotation: 6), mouthWidth: 4.14,
+                              leftBrow: .arc(7, 0, at: CGPoint(x: -11, y: -17), rotation: -13),
+                              rightBrow: .arc(7, 0, at: CGPoint(x: 11, y: -17), rotation: 13), browOpacity: 1,
+                              exponent: 3.6, scaleX: 1, scaleY: 0.94, lift: 2, lean: -2, gaze: CGSize(width: 0, height: 2))
         case .happy:
             return PebblePose(leftEye: .arc(14, 5.5, at: CGPoint(x: -11.5, y: -4)), rightEye: .arc(14, 5.5, at: CGPoint(x: 11.5, y: -4)),
                               eyeWidth: 5.8,
@@ -197,7 +216,13 @@ struct PebbleCharacterView: View {
     /// Breathing and blinking pause when Pebble is covered or the app is inactive.
     var isActive = true
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var landing: UUID? = nil
+    var voiceLevel: CGFloat = 0
+
+    @Environment(\.dayseraReduceMotion) private var reduceMotion
+    @State private var landingPulse = 0
+    @State private var landedEyesClosed = false
+    @State private var squashed = false
 
     var body: some View {
         // Breathing and blinking run as SwiftUI animations rather than a per-frame timeline,
@@ -205,12 +230,27 @@ struct PebbleCharacterView: View {
         let moving = !reduceMotion && isActive
         figure(blinks: moving && mood.blinks)
             .modifier(PebbleBreathing(active: moving, asleep: mood == .asleep))
+            .scaleEffect(x: moving && squashed ? 1.08 : 1, y: moving && squashed ? 0.9 : 1, anchor: .bottom)
+            .onChange(of: landing) { _, trigger in
+                if trigger != nil && !reduceMotion { landingPulse += 1 }
+            }
+            .task(id: landingPulse) {
+                guard landingPulse > 0, moving else { return }
+                defer { squashed = false; landedEyesClosed = false }
+                withAnimation(.easeOut(duration: 0.07)) { squashed = true }
+                guard (try? await Task.sleep(for: .milliseconds(70))) != nil else { return }
+                withAnimation(TodayMotion.slate(false)) { squashed = false }
+                guard (try? await Task.sleep(for: .milliseconds(130))) != nil else { return }
+                withAnimation(.easeIn(duration: 0.07)) { landedEyesClosed = true }
+                guard (try? await Task.sleep(for: .milliseconds(70))) != nil else { return }
+                withAnimation(.easeOut(duration: 0.12)) { landedEyesClosed = false }
+            }
     }
 
     private func figure(blinks: Bool) -> some View {
         let pose = PebblePose.of(mood)
         let unit = size / 100
-        let sy = pose.scaleY * 1.03
+        let sy = pose.scaleY * 1.03 + (reduceMotion ? 0 : 0.016 * voiceLevel)
         let sx = pose.scaleX
         let eyesOnly = size < 28
         // The V8f finish (light from the upper left, a bounce along the bottom, shaded eyes, a lit lip under the cut).
@@ -256,6 +296,7 @@ struct PebbleCharacterView: View {
             }
         }
         .modifier(PebbleBlink(active: blinks))
+        .scaleEffect(x: 1, y: landedEyesClosed && !reduceMotion ? 0.08 : 1, anchor: UnitPoint(x: 0.5, y: 0.46))
         let bodyFill = RadialGradient(stops: PebbleCharacter.volume, center: UnitPoint(x: 0.263, y: 0.209),
                                   startRadius: 0, endRadius: 99.5 * unit)
         return ZStack {
@@ -305,7 +346,9 @@ struct PebbleCharacterView: View {
         .offset(y: pose.lift * unit)
         .frame(width: size, height: size)
         .shadow(color: .black.opacity(0.5), radius: 5 * unit, y: 5 * unit)
-        .animation(reduceMotion ? .easeInOut(duration: 0.25) : .spring(duration: 0.44, bounce: 0.28), value: mood)
+        .id(reduceMotion ? mood : .neutral)
+        .transition(.opacity)
+        .animation(TodayMotion.tap(reduceMotion), value: mood)
         .accessibilityHidden(true)
     }
 }

@@ -106,7 +106,10 @@ struct WeekplanApp: App {
                 .preferredColorScheme(.dark)
                 #if DEBUG
                 // Screenshots of the Reduce Transparency fallback without changing simulator settings.
-                .environment(\.weekplanSolidGlass, demo && ProcessInfo.processInfo.arguments.contains("--preview-solid-glass"))
+                .environment(\.weekplanSolidGlass, DayseraPreview.enabled("--preview-solid-glass"))
+                .transformEnvironment(\.dynamicTypeSize) { size in
+                    if DayseraPreview.enabled("--preview-ax2") { size = .accessibility2 }
+                }
                 #endif
         }
         .modelContainer(for: [Entry.self, WeekTag.self, CaptureBatch.self, ReviewSession.self,
@@ -159,7 +162,7 @@ struct Pebble: View {
         }
     }
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dayseraReduceMotion) private var reduceMotion
 
     var width: CGFloat = 22
     var expression: Expression = .resting
@@ -292,40 +295,18 @@ extension View {
 private struct WeekplanSuccessEdge: View {
     let start: Date
     let radius: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    private let duration = 0.64
-    private var quiet: Bool { reduceMotion || reduceTransparency || contrast == .increased }
+    @Environment(\.dayseraReduceMotion) private var reduceMotion
+    @Environment(\.dayseraContrast) private var contrast
 
     var body: some View {
-        // Absolute dates prevent a pulse from replaying when Review scrolls back into view.
-        let frames = quiet ? 1 : 20
-        let dates = (0...frames).map { start.addingTimeInterval(duration * Double($0) / Double(frames)) }
-        TimelineView(.explicit(dates)) { frame in
-            let progress = max(0, frame.date.timeIntervalSince(start) / duration)
-            if progress < 0.999 {
-                let edge = RoundedRectangle(cornerRadius: radius, style: .continuous)
-                if quiet {
-                    edge.strokeBorder(Color(white: 0.67), lineWidth: 1)
-                } else {
-                    let light = LinearGradient(colors: [Color(red: 0.26, green: 0.50, blue: 0.96),
-                                                        Color(red: 0.57, green: 0.56, blue: 1),
-                                                        Color(red: 0.19, green: 0.35, blue: 0.68)],
-                                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                    let bloom = sin(.pi * min(1, progress / 0.65))
-                    let rim = min(1, progress / 0.28) * min(1, (1 - progress) / 0.58)
-                    ZStack {
-                        // The light first gathers at the lower edge, then resolves into a thin rim.
-                        edge.fill(.linearGradient(colors: [.clear, .blue.opacity(0.23 * bloom)],
-                                                  startPoint: UnitPoint(x: 0.5, y: 0.78), endPoint: .bottom))
-                        edge.strokeBorder(light, lineWidth: 5).blur(radius: 2.5).opacity(0.34 * rim)
-                        edge.strokeBorder(light, lineWidth: 1).opacity(0.86 * rim)
-                    }
-                    .clipShape(edge)
-                }
-            }
+        // Keep the confirmation tied to the original write. Recycling a row cannot replay it.
+        let end = start.addingTimeInterval(0.6)
+        TimelineView(.explicit([start, end])) { frame in
+            let visible = frame.date >= start && frame.date < end
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(contrast == .increased ? Color.white : Theme.nextBlue, lineWidth: 1)
+                .opacity(visible ? 1 : 0)
+                .animation(TodayMotion.exit(reduceMotion), value: visible)
         }
     }
 }
@@ -336,14 +317,13 @@ private struct WeekplanGlassEffect<S: Shape>: ViewModifier {
     let fallback: Color
     let tint: Color?
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.weekplanSolidGlass) private var forcedSolid
+    @Environment(\.dayseraReduceTransparency) private var reduceTransparency
+    @Environment(\.dayseraContrast) private var contrast
 
     @ViewBuilder
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
-        if #available(iOS 26, *), !reduceTransparency, !forcedSolid, contrast == .standard {
+        if #available(iOS 26, *), !reduceTransparency, contrast == .standard {
             let material = tint.map { Glass.regular.tint($0) } ?? Glass.regular
             content.glassEffect(material.interactive(interactive), in: shape)
         } else {
@@ -367,8 +347,8 @@ private struct WeekplanGlassEffect<S: Shape>: ViewModifier {
 struct CompletionMark: View {
     let completed: Bool
 
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dayseraContrast) private var contrast
+    @Environment(\.dayseraReduceMotion) private var reduceMotion
 
     private let vividGreen = Color(red: 18 / 255, green: 215 / 255, blue: 121 / 255)
     private let contrastGreen = Color(red: 0, green: 112 / 255, blue: 65 / 255)
@@ -391,12 +371,13 @@ struct CompletionMark: View {
                 check.stroke(contrastGreen, style: StrokeStyle(lineWidth: 4.0, lineCap: .round, lineJoin: .round))
                 check.stroke(.white, style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
             }
-            .scaleEffect(completed ? 1 : 0.72)
-            .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.18), value: completed)
+            .mask(alignment: .leading) {
+                Rectangle().scaleEffect(x: completed || reduceMotion ? 1 : 0, anchor: .leading)
+            }
             .opacity(completed ? 1 : 0)
         }
         .frame(width: 24, height: 24)
-        .transaction { $0.animation = nil }
+        .animation(TodayMotion.check(reduceMotion), value: completed)
         .accessibilityHidden(true)
     }
 }

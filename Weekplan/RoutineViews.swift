@@ -14,7 +14,7 @@ struct RoutineDaySection: View {
     @Query private var revisions: [RoutineRevision]
     @Query private var records: [RoutineOccurrenceRecord]
     @Query(sort: \WeekTag.name) private var tags: [WeekTag]
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dayseraContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var undo: RoutineUndo?
     @State private var feedback = ""
@@ -68,7 +68,7 @@ struct RoutineDaySection: View {
         }
         .onChange(of: day) { _, _ in undo = nil }
         .onChange(of: filter) { _, _ in undo = nil }
-        .sensoryFeedback(.selection, trigger: feedbackCount)
+        .dayseraFeedback(.light, trigger: feedbackCount)
         .alert("Couldn’t update routine", isPresented: Binding(
             get: { issue != nil }, set: { if !$0 { issue = nil } }
         )) { Button("OK", role: .cancel) {} } message: { Text(issue ?? "") }
@@ -163,11 +163,11 @@ private struct RoutineProgressMeter: View {
     let completed: Int
     let total: Int
     let quiet: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dayseraReduceMotion) private var reduceMotion
 
     var body: some View {
         if total > 0 {
-            let accent = quiet ? Theme.muted : Color(red: 0.39, green: 0.71, blue: 1)
+            let accent = quiet ? Theme.muted : Theme.dayBlue
             Group {
                 if total <= 6 {
                     HStack(spacing: 3) {
@@ -186,7 +186,7 @@ private struct RoutineProgressMeter: View {
                 }
             }
             .frame(width: 52, height: 5)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: completed)
+            .animation(TodayMotion.settle(reduceMotion), value: completed)
             .accessibilityHidden(true)
         }
     }
@@ -564,12 +564,13 @@ private struct RoutineOccurrenceList: View {
     var openChecklist: ((RoutineOccurrence) -> Void)?
 
     @AppStorage("routinePlannerDisplay") private var display = RoutinePlannerDisplay.automatic.rawValue
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dayseraReduceMotion) private var reduceMotion
     @State private var expandedGroups: Set<RoutineDaypart> = []
     @State private var moveSelection: MoveSelection?
     @State private var lastChange: ChangeFeedback?
     @State private var issue: String?
     @State private var feedback = 0
+    @State private var intent: DayseraFeedback = .light
     @AccessibilityFocusState(for: .voiceOver) private var focusedStep: UUID?
 
     var body: some View {
@@ -597,7 +598,7 @@ private struct RoutineOccurrenceList: View {
         .task { resetDisclosure() }
         .onChange(of: display) { _, _ in resetDisclosure() }
         .onChange(of: focusedDetail) { _, _ in resetDisclosure() }
-        .sensoryFeedback(.selection, trigger: feedback)
+        .dayseraFeedback(intent, trigger: feedback)
         .sheet(item: $moveSelection) { selection in
             RoutineMoveSheet(store: store, calendar: calendar, occurrence: selection.occurrence) { receipt in
                 register(receipt, message: "Routine moved")
@@ -890,8 +891,9 @@ private struct RoutineOccurrenceList: View {
             HStack(spacing: 0) {
                 CompletionMark(completed: checked)
                     .frame(width: 44, height: 44)
-                Text(step.title)
+                Text(verbatim: step.title)
                     .foregroundStyle(checked ? Theme.muted : .white)
+                    .modifier(CompletionTitle(checked: checked))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 if reservesNextCue {
@@ -900,6 +902,7 @@ private struct RoutineOccurrenceList: View {
                         .foregroundStyle(Theme.muted)
                         .padding(.trailing, 8)
                         .opacity(isNext ? 1 : 0)
+                        .animation(TodayMotion.enter(reduceMotion), value: isNext)
                         .accessibilityHidden(true)
                 }
             }
@@ -908,8 +911,9 @@ private struct RoutineOccurrenceList: View {
             .background(isNext ? Theme.surface : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TodayPressStyle())
         .disabled(!canRecord || occurrence.skippedAt != nil)
+        .accessibilityIdentifier("routine.step.\(occurrence.id).\(step.id)")
         .accessibilityLabel(step.title)
         .accessibilityValue(checked ? "Done" : isNext ? "Next. Not checked off" : "Not checked off")
         .accessibilityHint(checked ? "Reopen step" : "Complete step")
@@ -941,6 +945,7 @@ private struct RoutineOccurrenceList: View {
     }
 
     private func register(_ receipt: RoutineUndo, message: String) {
+        intent = message.contains("reopened") ? .soft : .light
         lastChange = ChangeFeedback(receipt: receipt, message: message)
         feedback += 1
     }
@@ -948,6 +953,8 @@ private struct RoutineOccurrenceList: View {
     private func undoChange(_ receipt: RoutineUndo) {
         do {
             try store.undo(receipt)
+            intent = .soft
+            feedback += 1
             lastChange = nil
         } catch {
             issue = error.localizedDescription
