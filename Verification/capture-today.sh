@@ -15,19 +15,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cat > "$work/read-screen.swift" <<'SWIFT'
-import Foundation
-import Vision
-
-let image = URL(fileURLWithPath: CommandLine.arguments[1])
-let request = VNRecognizeTextRequest()
-request.recognitionLevel = .accurate
-request.recognitionLanguages = ["en-US"]
-try VNImageRequestHandler(url: image, options: [:]).perform([request])
-let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string.lowercased() }.joined(separator: " ")
-exit(CommandLine.arguments.dropFirst(2).allSatisfy { text.contains($0.lowercased()) } ? 0 : 1)
-SWIFT
-xcrun --sdk macosx swiftc "$work/read-screen.swift" -o "$work/read-screen"
+# The three launch scripts share one Vision executable on each CI runner.
+reader="${RUNNER_TEMP:-$work}/weekplan-read-screen"
+if [[ ! -x "$reader" ]]; then
+  xcrun --sdk macosx swiftc "$(dirname "$0")/ReadScreen.swift" -o "$reader"
+fi
 
 # capture NAME CLOCK "TEXT ONE" "TEXT TWO" [launch arguments...]
 capture() {
@@ -44,7 +36,7 @@ capture() {
   while (( SECONDS < stop )); do
     sleep 1
     xcrun simctl io "$simulator" screenshot "$work/frame.png" >/dev/null 2>&1 || continue
-    if "$work/read-screen" "$work/frame.png" "$first" "$second"; then
+    if "$reader" "$work/frame.png" "$first" "$second"; then
       matched=$((matched + 1))
       # Two matching frames a second apart: launch and scroll animations have settled.
       if (( matched >= 2 )); then

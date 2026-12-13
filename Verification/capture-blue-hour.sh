@@ -8,19 +8,11 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$output"
 
-cat > "$work/read-screen.swift" <<'SWIFT'
-import Foundation
-import Vision
-
-let image = URL(fileURLWithPath: CommandLine.arguments[1])
-let request = VNRecognizeTextRequest()
-request.recognitionLevel = .accurate
-request.recognitionLanguages = ["en-US"]
-try VNImageRequestHandler(url: image, options: [:]).perform([request])
-let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string.lowercased() }.joined(separator: " ")
-exit(CommandLine.arguments.dropFirst(2).allSatisfy { text.contains($0.lowercased()) } ? 0 : 1)
-SWIFT
-xcrun --sdk macosx swiftc "$work/read-screen.swift" -o "$work/read-screen"
+# The three launch scripts share one Vision executable on each CI runner.
+reader="${RUNNER_TEMP:-$work}/weekplan-read-screen"
+if [[ ! -x "$reader" ]]; then
+  xcrun --sdk macosx swiftc "$(dirname "$0")/ReadScreen.swift" -o "$reader"
+fi
 
 capture() {
   local name="$1" title="$2" detail="$3"
@@ -31,7 +23,7 @@ capture() {
   while (( SECONDS < stop )); do
     sleep 2
     xcrun simctl io "$simulator" screenshot "$work/frame.png"
-    if "$work/read-screen" "$work/frame.png" "$title" "$detail"; then
+    if "$reader" "$work/frame.png" "$title" "$detail"; then
       cp "$work/frame.png" "$output/$name.png"
       return 0
     fi

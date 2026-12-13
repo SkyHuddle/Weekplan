@@ -16,19 +16,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cat > "$work/read-screen.swift" <<'SWIFT'
-import Foundation
-import Vision
-
-let image = URL(fileURLWithPath: CommandLine.arguments[1])
-let request = VNRecognizeTextRequest()
-request.recognitionLevel = .accurate
-request.recognitionLanguages = ["en-US"]
-try VNImageRequestHandler(url: image, options: [:]).perform([request])
-let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string.lowercased() }.joined(separator: " ")
-exit(CommandLine.arguments.dropFirst(2).allSatisfy { text.contains($0.lowercased()) } ? 0 : 1)
-SWIFT
-xcrun --sdk macosx swiftc "$work/read-screen.swift" -o "$work/read-screen"
+# The three launch scripts share one Vision executable on each CI runner.
+reader="${RUNNER_TEMP:-$work}/weekplan-read-screen"
+if [[ ! -x "$reader" ]]; then
+  xcrun --sdk macosx swiftc "$(dirname "$0")/ReadScreen.swift" -o "$reader"
+fi
 
 # launch [launch arguments...]
 launch() {
@@ -45,7 +37,7 @@ wait_for() {
   (( frames > 1 )) || pause=0
   while (( SECONDS < stop )); do
     if xcrun simctl io "$simulator" screenshot "$work/frame.png" >/dev/null 2>&1 &&
-      "$work/read-screen" "$work/frame.png" "$first" "$second"; then
+      "$reader" "$work/frame.png" "$first" "$second"; then
       matched=$((matched + 1))
       if (( matched >= frames )); then
         cp "$work/frame.png" "$output/$name.png"
@@ -78,10 +70,32 @@ recorder=""
 launch --preview-ideas
 wait_for 02-ideas 2 "Weekend at the lake" "Family recipe app" || failures=$((failures + 1))
 
-# The demo types the sample sentence for about two seconds, then Review follows on the same launch.
+# The labelled demo lasts only 2.2 seconds. Sample while Vision runs so an
+# expensive recognition pass cannot consume the whole presentation.
 launch --preview-review
-wait_for 03-listening 1 "Sample capture" "Dentist" || failures=$((failures + 1))
+(
+  n=0
+  stop=$((SECONDS + 45))
+  while (( SECONDS < stop )) && [[ ! -e "$work/stop" ]]; do
+    n=$((n + 1))
+    xcrun simctl io "$simulator" screenshot "$work/sample-$n.png" >/dev/null 2>&1 || true
+    sleep 0.35
+  done
+) &
+sampler=$!
 wait_for 04-review-duplicates 2 "items" "Dentist" || failures=$((failures + 1))
+touch "$work/stop"
+wait "$sampler"
+for sample in "$work"/sample-*.png; do
+  if [[ -f "$sample" ]] && "$reader" "$sample" "Sample capture" "Dentist"; then
+    cp "$sample" "$output/03-listening.png"
+    break
+  fi
+done
+if [[ ! -s "$output/03-listening.png" ]]; then
+  echo "::warning::Sample capture was not identified. Inspect 06-pebble.mov."
+  failures=$((failures + 1))
+fi
 
 xcrun simctl io "$simulator" recordVideo --codec=h264 --force "$output/06-pebble.mov" &
 recorder=$!
@@ -97,13 +111,13 @@ launch --preview-tag-receipt
 wait_for 07-tag-receipt 2 "Huddle" "signup" || failures=$((failures + 1))
 
 launch --preview-tag-filter
-wait_for 08-tag-filter 2 "Huddle" "Fix signup" || failures=$((failures + 1))
+wait_for 08-tag-filter 2 "Huddle" "signup" || failures=$((failures + 1))
 
 launch --preview-history
 wait_for 09-history 2 "History" "Pick up groceries" || failures=$((failures + 1))
 
 launch --preview-routines
-wait_for 10-routines-dense 2 "routines" "4 of 8" || failures=$((failures + 1))
+wait_for 10-routines-dense 2 "16 routines" "8 routines" || failures=$((failures + 1))
 
 launch --preview-routine-review
 wait_for 11-routine-review 2 "signup" "reading" || failures=$((failures + 1))

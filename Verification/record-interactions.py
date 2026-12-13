@@ -1,54 +1,54 @@
-"""Pass xcodebuild output through and record each motion test on the simulator.
-
-XCTest can discard recordings of successful tests. Keep independent H.264
-movies tied to XCTest start/end lines. XCTest attachments remain available
-even if a runner uses a different log format or cannot start simctl recording.
-"""
-import os
+"""Verify and name the original XCTest recordings without recording the screen twice."""
+import json
 from pathlib import Path
-import re
-import signal
-import subprocess
+import shutil
 import sys
 
 
-def stop(process):
-    if process is None:
-        return
-    if process.poll() is None:
-        process.send_signal(signal.SIGINT)
-    try:
-        process.wait(timeout=12)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
-    if process.returncode:
-        print("::warning::Simulator recording stopped unexpectedly. Check XCTest attachments.", flush=True)
+def complete_movie(source):
+    """Look for finalized, nonempty QuickTime/MP4 atoms without reading the video payload."""
+    size = source.stat().st_size
+    found = set()
+    with source.open("rb") as stream:
+        while stream.tell() + 8 <= size:
+            start = stream.tell()
+            length = int.from_bytes(stream.read(4), "big")
+            kind = stream.read(4)
+            if length == 1:
+                length = int.from_bytes(stream.read(8), "big")
+            elif length == 0:
+                length = size - start
+            if start + length > size or start + length < stream.tell():
+                return False
+            if start + length > stream.tell():
+                found.add(kind)
+            stream.seek(start + length)
+    return {b"ftyp", b"moov", b"mdat"}.issubset(found)
 
 
-def main():
-    device = os.environ["WEEKPLAN_SIMULATOR"]
-    output = Path("motion-recordings")
-    output.mkdir(exist_ok=True)
-    current = None
-    try:
-        for line in sys.stdin:
-            print(line, end="", flush=True)
-            match = re.search(r"Test Case .*?\b(testM01\w+).*? (started|passed|failed|skipped)\b", line)
-            if not match:
-                continue
-            stop(current)
-            current = None
-            name, status = match.groups()
-            if status == "started":
-                path = output / (name + ".mov")
-                current = subprocess.Popen([
-                    "xcrun", "simctl", "io", device, "recordVideo",
-                    "--codec=h264", "--force", str(path)
-                ], stdin=subprocess.DEVNULL)
-    finally:
-        stop(current)
+selected, attachments, output = map(Path, sys.argv[1:])
+expected = {name for name in selected.read_text().splitlines() if name.startswith("testM01")}
+if not expected:
+    sys.exit(0)
 
+output.mkdir(exist_ok=True)
+manifest = json.loads((attachments / "manifest.json").read_text())
+recorded = set()
+for test in manifest:
+    name = test["testIdentifier"].split("/")[-1].removesuffix("()")
+    if name not in expected:
+        continue
+    for item in test["attachments"]:
+        source = attachments / item["exportedFileName"]
+        if source.suffix.lower() not in (".mp4", ".mov"):
+            continue
+        if not complete_movie(source):
+            continue
+        target = output / (name + source.suffix)
+        shutil.copyfile(source, target)
+        recorded.add(name)
+        print(f'{name}: {item["deviceName"]}, {source.name} ({target.stat().st_size} bytes)')
+        break
 
-if __name__ == "__main__":
-    main()
+if expected - recorded:
+    sys.exit("Missing XCTest recordings: " + ", ".join(sorted(expected - recorded)))

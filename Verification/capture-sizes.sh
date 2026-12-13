@@ -1,43 +1,39 @@
 #!/usr/bin/env bash
-# Capture the same fixed-clock fixture at both size extremes without altering
-# the main preview simulator or its Dynamic Type settings.
+# Use the same runtime, data and clock as the test runner. Reuse the typed
+# simulator for compact frames. Only boot one additional size at a time.
 set -euo pipefail
 app="$1"
 output="$2"
-active=""
-cleanup() {
-  if [[ -n "$active" ]]; then
-    xcrun simctl shutdown "$active" || true
-    xcrun simctl delete "$active" || true
-    active=""
-  fi
-}
-trap cleanup EXIT
-runtime=$(xcrun simctl list devices available -j | python3 -c '
-import json, os, sys
-devices = json.load(sys.stdin)["devices"]
-print(next(runtime for runtime, phones in devices.items()
-           if any(d["udid"] == os.environ["WEEKPLAN_SIMULATOR"] for d in phones)))')
+runner="$WEEKPLAN_SIMULATOR"
 for size in compact large; do
-  if [[ "$size" == compact ]]; then
-    models=(iPhone-SE-3rd-generation iPhone-16e)
-  else
-    models=(iPhone-17-Pro-Max iPhone-16-Pro-Max)
+  choice=$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+groups = json.load(sys.stdin)["devices"]
+size, runner = sys.argv[1:]
+phones = next(group for group in groups.values() if any(d["udid"] == runner for d in group))
+models = (["iPhone 17e", "iPhone 16e", "iPhone SE (3rd generation)", "iPhone 16"]
+          if size == "compact" else ["iPhone 17 Pro Max", "iPhone 16 Pro Max", "iPhone 15 Pro Max"])
+for model in models:
+    phone = next((d for d in phones if d["name"] == model), None)
+    if phone:
+        print(phone["udid"], model.replace(" ", "-"))
+        break
+' "$size" "$runner")
+  if [[ -z "$choice" ]]; then
+    echo "::error::No $size iPhone on the simulator runtime"
+    exit 1
   fi
-  for model in "${models[@]}"; do
-    if id=$(xcrun simctl create "M01-$size" "com.apple.CoreSimulator.SimDeviceType.$model" "$runtime"); then
-      active="$id"
-      break
+  read -r device model <<< "$choice"
+  echo "Checking $model"
+  xcrun simctl bootstatus "$device" -b
+  xcrun simctl install "$device" "$app"
+  bash Verification/capture-today.sh "$device" app.weekplan.ios "$output/$model" sizes ||
+    echo "::warning::Inspect the unmatched $model frames"
+  xcrun simctl shutdown "$device"
+  for frame in 20-today-morning 29-today-large-text; do
+    if [[ ! -s "$output/$model/$frame.png" && ! -s "$output/$model/$frame-unmatched.png" ]]; then
+      echo "::error::Missing $frame on $model"
+      exit 1
     fi
   done
-  if [[ -z "$active" ]]; then
-    echo "::warning::No supported $size simulator on $runtime"
-    continue
-  fi
-  echo "Checking $model ($runtime)"
-  xcrun simctl bootstatus "$active" -b
-  xcrun simctl install "$active" "$app"
-  bash Verification/capture-today.sh "$active" app.weekplan.ios "$output/$model" sizes ||
-    echo "::warning::Inspect the unmatched $model frames"
-  cleanup
 done
