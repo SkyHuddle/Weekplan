@@ -44,7 +44,7 @@ struct CaptureScreen: View {
     @State private var missedSpeech = false
     @State private var surfaceProgress: CGFloat = 0
     @State private var openingProgress: CGFloat = 0
-    @State private var foregroundReady = false
+    @State private var foregroundReady: Bool
     @State private var compactReview = false
     @State private var reviewContentWidth: CGFloat = 0
     @ScaledMetric(relativeTo: .footnote) private var actionColumnWidth: CGFloat = 100
@@ -150,6 +150,7 @@ struct CaptureScreen: View {
         let freshStage: Stage = initialDraft != nil ? .review : launch.mode == .type ? .typing : .listening
         let firstStage: Stage = restored.map { $0.drafts.isEmpty || $0.pendingInput != nil ? .typing : .review } ?? freshStage
         _stage = State(initialValue: firstStage)
+        _foregroundReady = State(initialValue: firstStage == .typing)
         let restoredText = restored?.drafts.isEmpty == true ? restored?.source ?? "" : launch.sourceTitle ?? ""
         _transcript = State(initialValue: restored?.pendingInput ?? restoredText)
         _hasStoredInput = State(initialValue: restored?.pendingInput != nil)
@@ -203,7 +204,10 @@ struct CaptureScreen: View {
     var body: some View {
         GeometryReader { viewport in
             captureScroll
-                .modifier(CaptureWordsReveal(progress: surfaceProgress, moving: inputMode && tileFrame != nil && !reduceMotion))
+                .modifier(CaptureWordsReveal(
+                    progress: stage == .typing ? surfaceProgress + 1 - openingProgress : surfaceProgress,
+                    moving: inputMode && tileFrame != nil && !reduceMotion
+                ))
                 .padding(.top, inputMode ? max(0, 181 - viewport.safeAreaInsets.top) :
                             stage == .review ? reviewBarHeight : 0)
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -2451,8 +2455,8 @@ extension EnvironmentValues {
     }
 }
 
-// The editor remains mounted and can receive keystrokes throughout the rise. Only the words
-// wait for the tile to clear the label. Keyboard and inset controls do not share this modifier.
+// Voice waits for the tile to clear the label. Type is readable from the first frame.
+// Closing still hides the words before the tile leaves the crest.
 private struct CaptureWordsReveal: AnimatableModifier {
     static let crest: CGFloat = 0.82
     var progress: CGFloat
@@ -2493,20 +2497,21 @@ private struct CaptureSurface: View, Animatable {
             }
             let collapse = input && !reduced && destination != nil
             let start = destination ?? .zero
-            // Keep the typing canvas opaque while the native keyboard enters. Under
-            // Reduce Motion, fade the wave and face with the words above that canvas.
+            // Type presents its full header and editor alongside the native keyboard.
+            // Keep Slate at the crest, above the words. Under Reduce Motion only its opacity changes.
             let fadeArtwork = reduced && typing
             let artworkOpacity = fadeArtwork ? Double(opening) : 1
             let surfaceOpacity = reduced && !typing ? progress : min(1, progress + 1 - opening)
             // Rise on a darkening full canvas, then join the crest. Only closing contracts the canvas.
-            let rise = collapse ? min(1, max(0, opening / CaptureWordsReveal.crest)) : 1
+            let rise = collapse && !typing ? min(1, max(0, opening / CaptureWordsReveal.crest)) : 1
             let fraction = collapse ? min(1, max(0, progress + 1 - opening)) : 1
             let width = start.width + (proxy.size.width - start.width) * fraction
             let height = start.height + (proxy.size.height - start.height) * fraction
             let mid = CGPoint(x: start.midX + (proxy.size.width / 2 - start.midX) * fraction,
                               y: start.midY + (proxy.size.height / 2 - start.midY) * fraction)
             let faceX = width / 2 + (start.midX - proxy.size.width / 2) * (1 - rise) * fraction
-            let faceY = start.height / 2 + (144 + (start.midY - 144) * (1 - rise) - start.height / 2) * fraction
+            let lift: CGFloat = typing && !reduced ? 6 * (1 - opening) : 0
+            let faceY = start.height / 2 + (144 + lift + (start.midY - 144) * (1 - rise) - start.height / 2) * fraction
             let flood = min(1, max(0, (0.75 - fraction) / 0.55))
             let cover = flood * flood * (3 - 2 * flood)
             let wave = 144 * rise + 18 * sin(.pi * rise)
@@ -2520,7 +2525,6 @@ private struct CaptureSurface: View, Animatable {
                             CaptureWave(edge: edge, compact: typing ? 1 : 0, active: active && !reduced,
                                         recorder: recorder)
                                 .animation(reduced ? nil : TodayMotion.settle(false), value: typing)
-                                .opacity(artworkOpacity)
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: fraction >= 1 ? 0 : 20 + 30 * sqrt(fraction),
