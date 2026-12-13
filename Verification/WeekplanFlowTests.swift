@@ -855,13 +855,11 @@ final class WeekplanFlowTests: XCTestCase {
     }
 
     @MainActor
-    private func openTypedCapture(in app: XCUIApplication, captureToday: Bool = false) -> XCUIElement {
+    private func openTypedCapture(in app: XCUIApplication, todayFrame: String? = nil) -> XCUIElement {
         continueAfterFailure = false
         let orb = app.buttons.matching(identifier: "dock.capture").firstMatch
         waitForCaptureControl(orb)
-        if captureToday {
-            frame(app, app.launchArguments.contains("--preview-reduce-motion") ? "A02-reduced-today" : "C01-today")
-        }
+        if let todayFrame { frame(app, todayFrame) }
         let type = app.buttons["Type a capture"]
         // The dock's context menu can be slow to appear on a busy simulator; touch and hold again if needed.
         for _ in 0..<3 where !type.exists {
@@ -925,9 +923,9 @@ final class WeekplanFlowTests: XCTestCase {
     }
 
     @MainActor
-    private func review(_ text: String, in app: XCUIApplication, frames: Bool = false) {
+    private func review(_ text: String, in app: XCUIApplication, todayFrame: String? = nil, frames: Bool = false) {
         let field = app.launchArguments.contains("--preview-type")
-            ? captureEditor(in: app) : openTypedCapture(in: app, captureToday: frames)
+            ? captureEditor(in: app) : openTypedCapture(in: app, todayFrame: todayFrame)
         field.tap()
         if frames { frame(app, "C03-keyboard") }
         field.typeText(text)
@@ -938,7 +936,7 @@ final class WeekplanFlowTests: XCTestCase {
     @MainActor
     private func reviewSingle(reduced: Bool) {
         let app = motionApp(reduced: reduced)
-        review("Call Sam today.", in: app, frames: true)
+        review("Call Sam today.", in: app, todayFrame: reduced ? "A02-reduced-today" : "C01-today", frames: true)
         let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Add task Call Sam to ")).firstMatch
         waitUntilHittable(add)
         frame(app, "R01-single")
@@ -1323,9 +1321,7 @@ final class WeekplanFlowTests: XCTestCase {
     @MainActor
     func testM01LargeText() {
         let app = motionApp(["--preview-ax2"])
-        waitUntilHittable(app.buttons["dock.capture"], timeout: 25)
-        frame(app, "A01-AX2-today")
-        review("Call Sam today.", in: app)
+        review("Call Sam today.", in: app, todayFrame: "A01-AX2-today")
         let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Add task Call Sam to ")).firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 8))
         if !add.isHittable { app.swipeUp() }

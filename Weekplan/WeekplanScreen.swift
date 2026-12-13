@@ -923,6 +923,11 @@ struct WeekplanScreen: View {
     // MARK: - Today
 
     private struct TodayDaypart {
+        static let order = ["Morning", "Afternoon", "Evening", "Anytime"]
+
+        // Keep the next card above the outgoing one even when its list index changes.
+        var layer: Double { Double((Self.order.firstIndex(of: label) ?? 0) + 1) }
+
         let label: String
         var tasks: [Entry] = []
         /// Routines still open in this part of the day.
@@ -945,10 +950,10 @@ struct WeekplanScreen: View {
 
     private typealias NextStart = (key: UUID, minutes: Int)
 
-    /// Bottom of the pinned top row in scroll view coordinates: the solid band ends here when scrolled.
-    private var pinnedBandBottom: CGFloat {
-        TodayMetrics.controlSize - TodayMetrics.topBarLift + 8
-    }
+    // The scroll viewport begins below the controls. Only the last eight points
+    // of the pinned band overlap its content, regardless of the safe area.
+    private var viewportTopInset: CGFloat { TodayMetrics.controlSize - TodayMetrics.topBarLift }
+    private var bandOverlap: CGFloat { 8 }
 
     private var todayPage: some View {
         let schedule = weekSchedule
@@ -985,7 +990,7 @@ struct WeekplanScreen: View {
                     .coordinateSpace(name: "planViewport")
                     // Keep the scroll view's drawing and hit region below the fixed controls.
                     .clipped()
-                    .padding(.top, TodayMetrics.controlSize - TodayMetrics.topBarLift)
+                    .padding(.top, viewportTopInset)
                     .scrollIndicators(.hidden)
                     .task(id: savedLanding?.token) { await revealSaved(proxy) }
                     .onChange(of: scrollReset) { _, _ in proxy.scrollTo("top", anchor: .top) }
@@ -1005,7 +1010,7 @@ struct WeekplanScreen: View {
                 TodayDockScrim(height: 162 + geometry.safeAreaInsets.bottom)
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .ignoresSafeArea()
-                TodayCompactBand(height: safeTop + pinnedBandBottom)
+                TodayCompactBand(height: safeTop + viewportTopInset + bandOverlap)
                     .opacity(bandProgress)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .ignoresSafeArea()
@@ -1172,10 +1177,11 @@ struct WeekplanScreen: View {
     private func todayHeader(for date: Date, schedule: [Date: [Entry]]) -> some View {
         TimelineView(.everyMinute) { context in
             greeting(for: date, planned: schedule[date, default: []], now: todayNow(context.date))
-                .visualEffect { [line = pinnedBandBottom] content, geometry in
-                    // The greeting fades as it slides under the pinned band.
+                .visualEffect { [line = bandOverlap] content, geometry in
+                    // A one-line greeting needs a shorter fade to stay fully visible at rest.
                     let bottom = geometry.frame(in: .scrollView(axis: .vertical)).maxY
-                    return content.opacity(min(max((bottom - line) / 40, 0), 1))
+                    let fade = min(40, max(1, geometry.size.height))
+                    return content.opacity(min(max((bottom - line) / fade, 0), 1))
                 }
                 .padding(.top, 17.5)
                 .padding(.horizontal, TodayMetrics.sideInset)
@@ -1283,7 +1289,7 @@ struct WeekplanScreen: View {
     }
 
     private func todayAgenda(for date: Date, schedule: [Date: [Entry]]) -> some View {
-        let pinLine = pinnedBandBottom
+        let pinLine = bandOverlap
         return VStack(alignment: .leading, spacing: 0) {
             todayStrip(for: date, schedule: schedule, slim: false)
                 .onGeometryChange(for: Bool.self) { geometry in
@@ -1342,15 +1348,18 @@ struct WeekplanScreen: View {
             ForEach(Array(parts.enumerated()), id: \.element.label) { position, part in
                 daypartCard(part, on: date, next: next, now: now, addsTask: position == 0,
                             dayEnd: dayEnd.flatMap { daypartLabel(minutes: $0) == part.label ? $0 : nil })
+                    .zIndex(part.layer)
             }
             if parts.isEmpty {
                 TodayCard { todayAddRow(on: date) }
+                    .zIndex(Double(TodayDaypart.order.count + 1))
             }
             if planned.isEmpty && occurrences.isEmpty && overdue.isEmpty {
                 emptyHint
             }
             if !done.isEmpty {
                 doneCard(done, on: date)
+                    .zIndex(Double(TodayDaypart.order.count + 2))
             }
         }
     }
@@ -1417,7 +1426,7 @@ struct WeekplanScreen: View {
     }
 
     private func dayparts(on date: Date, planned: [Entry], routines: [RoutineOccurrence]) -> [TodayDaypart] {
-        let order = ["Morning", "Afternoon", "Evening", "Anytime"]
+        let order = TodayDaypart.order
         var parts = Dictionary(uniqueKeysWithValues: order.map { ($0, TodayDaypart(label: $0)) })
         // A task that was just checked keeps its place until the check has settled.
         let visible = planned
@@ -1984,8 +1993,8 @@ struct WeekplanScreen: View {
                             TodayStepSegments(done: occurrence.completedStepCount, total: steps.count)
                         }
                         Text(verbatim: meta)
-                            .id(meta)
-                            .transition(.opacity)
+                            .contentTransition(.identity)
+                            .transaction { $0.animation = nil }
                             .font(.footnote)
                             .foregroundStyle(Theme.todayDim)
                             .lineLimit(large ? nil : 1)
