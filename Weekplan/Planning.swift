@@ -224,7 +224,8 @@ struct CaptureParser {
                 raw = text.substring(with: body)
             } else if assigned == nil,
                       let suffix = matches(#"\s+for\s+([\p{L}][\p{L}\p{N}'’& -]{0,50})[.!?]?$"#, in: raw).last,
-                      let name = capture(1, suffix, raw), isLikelyTag(name) {
+                      let name = capture(1, suffix, raw), isLikelyTag(name),
+                      !isIdeaIntroduction(before: suffix.range.location, in: raw) {
                 assigned = splitTagNames(name)
                 body.length = suffix.range.location
                 raw = text.substring(with: body)
@@ -309,6 +310,15 @@ struct CaptureParser {
             let suffix = #"(?:['’]s\b|\s+(?:app|home\s?page|website|site|logo|onboarding|signup|dashboard|landing page)\b)"#
             return !matches(prefix + project + suffix, in: text).isEmpty
         }
+    }
+
+    /// The “for” in “save an idea for Garden sketch” introduces the title.
+    /// Only protect an actual capture lead, not a task such as “review the idea for Huddle”.
+    private func isIdeaIntroduction(before suffix: Int, in text: String) -> Bool {
+        let prefix = (text as NSString).substring(to: suffix)
+        let boundary = #"(?:^|,\s*(?:and\s+)?|\s+and\s+)\s*"#
+        let lead = #"(?:(?:i|we)\s+(?:need|have|want)\s+to\s+)?(?:save\s+)?(?:an?\s+)?idea$"#
+        return !matches(boundary + lead, in: prefix).isEmpty
     }
 
     private func isLikelyTag(_ name: String) -> Bool {

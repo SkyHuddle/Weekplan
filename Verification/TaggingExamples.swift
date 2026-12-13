@@ -63,6 +63,16 @@ if case .day(let date)? = correctedTokens.first?.value {
 let retained = parser.drafts(from: changedInSpeech, ignoring: [correctedTokens[0].id])
 precondition(retained[0].day == nil && retained[0].title == "Email the designer Friday—actually, Thursday")
 
+// A capitalized idea title must survive the general trailing “for <tag>” rule.
+let mixedDestinations = parser.drafts(from: "Call Jo today. Save an idea for Garden sketch. Book tickets.")
+precondition(mixedDestinations.map(\.kind) == [.plan, .idea, .plan])
+precondition(mixedDestinations.map(\.day) == [today, nil, nil])
+precondition(mixedDestinations[1].title == "Garden sketch." && mixedDestinations.allSatisfy { $0.tagNames.isEmpty })
+let inlineGarden = parser.drafts(from: "Call Jo and save an idea for Garden sketch")
+precondition(inlineGarden.map(\.kind) == [.plan, .idea] && inlineGarden.last?.title == "Garden sketch")
+expect("Review the idea for Huddle.", titles: ["Review the idea"], tags: [["Huddle"]])
+expect("Save an idea about program sharing for Bruut.", titles: ["program sharing"], tags: [["Bruut"]])
+
 let explicitIdea = parser.drafts(from: "For Huddle, review the homepage. Also save an idea for Bruut about program sharing")
 precondition(explicitIdea.map(\.kind) == [.plan, .idea])
 precondition(explicitIdea[0].tagNames == ["Huddle"] && explicitIdea[1].tagNames == ["Bruut"])
