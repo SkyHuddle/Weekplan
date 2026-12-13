@@ -81,12 +81,13 @@ struct WeekplanScreen: View {
     @State private var taskTimers: [UUID: Task<Void, Never>] = [:]
     @State private var routineTimers: [String: Task<Void, Never>] = [:]
     @State private var pebbleTimer: Task<Void, Never>?
-    @State private var deleteTimer: Task<Void, Never>?
+    @State private var pendingEditorDeletion: Entry?
     @State private var pendingCapture: CaptureLaunch?
     @State private var feedback: EntryFeedback?
     @State private var earlierTimeProposal: EarlierTimeProposal?
     @AccessibilityFocusState(for: .voiceOver) private var earlierFocus: EarlierFocus?
     @State private var completionPulse = 0
+    @State private var savingTask: UUID?
     @State private var finishingRows: [UUID: Date] = [:]
     @State private var completionDay = Date.now
     @State private var showingDone = false
@@ -176,7 +177,7 @@ struct WeekplanScreen: View {
     private var plans: [Entry] { activeEntries.filter { $0.kind == .plan } }
     private var filteredPlans: [Entry] { plans.filter { index.matches($0.tagKeys, filter: activeTag?.key) } }
     private var displayedTasks: [Entry] {
-        entries.filter { $0.kind == .plan && (EntryLifecycle($0).isActive || isFinishing($0)) &&
+        entries.filter { $0.kind == .plan && (EntryLifecycle($0).isActive || keepsTaskInPlace($0)) &&
             index.matches($0.tagKeys, filter: activeTag?.key) }
     }
 
@@ -219,6 +220,7 @@ struct WeekplanScreen: View {
                     }
                     if let feedback {
                         EntryFeedbackBar(feedback: feedback, undo: undoLastAction, dismiss: { self.feedback = nil })
+                            .task(id: deletedReceiptID) { await expireDeletion(feedback) }
                             .clipShape(.rect(cornerRadius: 14))
                             .frame(maxWidth: 420)
                             .padding(.horizontal, 20)
@@ -240,6 +242,10 @@ struct WeekplanScreen: View {
     private var presentedPlanner: some View {
         plannerWithDock
         .sheet(item: $sheet, onDismiss: {
+            if let pendingEditorDeletion {
+                feedback = .deleted(pendingEditorDeletion)
+                self.pendingEditorDeletion = nil
+            }
             if showingHistory { historyRoutineRefresh += 1 }
             if let returnFocus {
                 rowFocus = returnFocus
@@ -392,7 +398,7 @@ struct WeekplanScreen: View {
         .onChange(of: showingHistory) { _, active in clearHolds(); if active { savedLanding = nil; wash = nil } }
         .onChange(of: capture?.id) { _, id in clearHolds(); if id != nil { savedLanding = nil; wash = nil } }
         .onChange(of: sheet?.id) { _, id in if id != nil { clearHolds() } }
-        .onDisappear { clearHolds(); deleteTimer?.cancel() }
+        .onDisappear { clearHolds() }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             completionDay = .now
         }
@@ -591,7 +597,7 @@ struct WeekplanScreen: View {
                            links: linkedEntries(for: entry, in: entries), openLinked: openEntry,
                            lifecycleAction: lifecycle.isActive ? { markDone(entry) } : { reopen(entry) },
                            archiveIdea: activeIdea ? { archive(entry) } : nil,
-                           deleteTask: entry.kind == .plan ? { remove(entry, reportError: false) } : nil, referenceDay: today)
+                           deleteTask: entry.kind == .plan ? { remove(entry, fromEditor: true) } : nil, referenceDay: today)
     }
 
     private var waitingReviews: [ReviewSession] {
@@ -1384,6 +1390,10 @@ struct WeekplanScreen: View {
             }
     }
 
+    private func keepsTaskInPlace(_ entry: Entry) -> Bool {
+        savingTask == entry.key || isFinishing(entry)
+    }
+
     private func isFinishing(_ entry: Entry) -> Bool {
         guard let stamp = finishingRows[entry.key] else { return false }
         return entry.completedAt == stamp
@@ -1411,7 +1421,7 @@ struct WeekplanScreen: View {
         var parts = Dictionary(uniqueKeysWithValues: order.map { ($0, TodayDaypart(label: $0)) })
         // A task that was just checked keeps its place until the check has settled.
         let visible = planned
-            .filter { EntryLifecycle($0).isActive || isFinishing($0) }
+            .filter { EntryLifecycle($0).isActive || keepsTaskInPlace($0) }
             .sorted { ($0.minutes ?? 1440, $0.created) < ($1.minutes ?? 1440, $1.created) }
         for entry in visible { parts[daypartLabel(minutes: entry.minutes)]?.tasks.append(entry) }
         for current in routines where current.skippedAt == nil {
@@ -1430,11 +1440,11 @@ struct WeekplanScreen: View {
     }
 
     private func doneItems(on date: Date, planned: [Entry], routines: [RoutineOccurrence]) -> [DoneItem] {
-        var tasks = planned.filter { EntryLifecycle($0).isComplete && !isFinishing($0) }
+        var tasks = planned.filter { EntryLifecycle($0).isComplete && !keepsTaskInPlace($0) }
         if calendar.isDate(date, inSameDayAs: today) {
             // Tasks from other days that were finished today join Done today.
             tasks += entries.filter { entry in
-                entry.kind == .plan && entry.archivedAt == nil && !isFinishing(entry) &&
+                entry.kind == .plan && entry.archivedAt == nil && !keepsTaskInPlace(entry) &&
                     entry.plannedDay.map { calendar.isDate($0, inSameDayAs: date) } != true &&
                     index.matches(entry.tagKeys, filter: activeTag?.key) &&
                     entry.completedAt.map { calendar.isDate($0, inSameDayAs: completionDay) } == true
@@ -1597,7 +1607,7 @@ struct WeekplanScreen: View {
         CompletionButton(key: entry.key.uuidString, presses: completionPresses) {
             finishTaskRow(entry)
         } label: {
-            leadingCircle(completed: EntryLifecycle(entry).isComplete)
+            leadingCircle(completed: isFinishing(entry))
         }
         .accessibilityLabel(isFinishing(entry) ? "Reopen \(entry.title)" : "Mark \(entry.title) done")
         .accessibilityValue(isFinishing(entry) ? "Done" : "Not done")
@@ -1659,7 +1669,7 @@ struct WeekplanScreen: View {
 
     private func todayTaskDetails(_ entry: Entry, startsIn: Int?, past: Bool = false) -> some View {
         let large = dynamicTypeSize.isAccessibilitySize
-        let complete = EntryLifecycle(entry).isComplete
+        let complete = isFinishing(entry)
         return VStack(alignment: .leading, spacing: 1.5) {
             Text(entry.title)
                 .font(.body)
@@ -2356,7 +2366,7 @@ struct WeekplanScreen: View {
         CompletionButton(key: entry.key.uuidString, presses: completionPresses) {
             finishTaskRow(entry)
         } label: {
-            CompletionMark(completed: EntryLifecycle(entry).isComplete)
+            CompletionMark(completed: isFinishing(entry))
                 .padding(.leading, dayPanelInset)
                 .frame(width: leadingColumnWidth, height: 44, alignment: .leading)
                 .contentShape(Rectangle())
@@ -2399,10 +2409,15 @@ struct WeekplanScreen: View {
             _ = reopen(entry)
             return
         }
+        // A SwiftData refresh during save must not remove and recreate the touch
+        // surface between two releases. Only a committed write starts a visible hold.
+        guard savingTask == nil else { return }
+        savingTask = key
+        defer { savingTask = nil }
         guard markDone(entry, allowRetry: true), let stamp = entry.completedAt else { return }
-        if tab == .plan, let day = entry.plannedDay, calendar.isDate(day, inSameDayAs: today) { reactToTick() }
         taskTimers[key]?.cancel()
         finishingRows[key] = stamp
+        if tab == .plan, let day = entry.plannedDay, calendar.isDate(day, inSameDayAs: today) { reactToTick() }
         taskTimers[key] = Task { @MainActor in
             do {
                 try await completionPresses.hold(key.uuidString, animation: .milliseconds(reduceMotion ? 250 : 200),
@@ -2501,7 +2516,7 @@ struct WeekplanScreen: View {
                     .accessibilityLabel("Priority")
             }
         }
-        .foregroundStyle(EntryLifecycle(entry).isComplete ? Theme.muted : Color.white)
+        .foregroundStyle(isFinishing(entry) ? Theme.muted : Color.white)
         let direct = index.direct(entry)
         let tags = Group {
             if let first = direct.first {
@@ -3306,7 +3321,7 @@ struct WeekplanScreen: View {
     }
 
     @discardableResult
-    private func remove(_ entry: Entry, reportError: Bool = true) -> Bool {
+    private func remove(_ entry: Entry, fromEditor: Bool = false) -> Bool {
         let copy = Entry(entry.title, kind: entry.kind, day: entry.plannedDay, minutes: entry.minutes,
                          note: entry.note, category: entry.category, sourceIdea: entry.sourceIdea)
         copy.key = entry.key
@@ -3322,18 +3337,33 @@ struct WeekplanScreen: View {
         copy.seriesKey = entry.seriesKey
         copy.nextOccurrenceKey = entry.nextOccurrenceKey
         context.delete(entry)
-        guard commit(reportError: reportError) else { return false }
+        guard commit(reportError: !fromEditor) else { return false }
         if earlierTimeProposal?.entryKey == copy.key { earlierTimeProposal = nil }
-        feedback = .deleted(copy)
-        deleteTimer?.cancel()
-        if !UIAccessibility.isVoiceOverRunning {
-            deleteTimer = Task { @MainActor in
-                do { try await Task.sleep(for: .seconds(4)) } catch { return }
-                if case .deleted(let current) = feedback, current === copy { feedback = nil }
-                deleteTimer = nil
-            }
-        }
+        // The editor calls dismiss only after a successful save. Give the receipt
+        // its full lifetime once that sheet has actually left the screen.
+        if fromEditor { pendingEditorDeletion = copy }
+        else { feedback = .deleted(copy) }
         return true
+    }
+
+    private var deletedReceiptID: ObjectIdentifier? {
+        guard case .deleted(let copy) = feedback else { return nil }
+        return ObjectIdentifier(copy)
+    }
+
+    private func expireDeletion(_ receipt: EntryFeedback) async {
+        guard case .deleted(let copy) = receipt, !UIAccessibility.isVoiceOverRunning else { return }
+        var lifetime: Duration = .seconds(4)
+        #if DEBUG
+        // Leave time for accessibility snapshots on loaded UI-test simulators.
+        if demo && ProcessInfo.processInfo.arguments.contains("--preview-extended-delete-undo") {
+            lifetime = .seconds(60)
+        }
+        #endif
+        do { try await Task.sleep(for: lifetime) } catch { return }
+        if case .deleted(let current) = feedback, current === copy, !UIAccessibility.isVoiceOverRunning {
+            feedback = nil
+        }
     }
 
     private func commit(reportError: Bool = true) -> Bool {

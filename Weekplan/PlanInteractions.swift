@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 /// Anchor the hold to the first displayed update. A slow render must not consume
 /// the time the person has to undo. Only the first two refreshes need a display link.
@@ -63,10 +64,12 @@ struct CompletionButton<Label: View>: View {
                 .brightness(pressed ? 0.05 : 0)
                 .animation(TodayMotion.press(reduced), value: pressed)
                 .overlay {
-                    CheckSurface(enabled: enabled, press: { value in
+                    CheckSurface(key: key, enabled: enabled, press: { value in
                         presses.update(key, pressed: value)
                         pressed = value
                     }, activate: action)
+                    .id(key)
+                    .transaction { $0.animation = nil }
                     .accessibilityHidden(true)
                 }
         }
@@ -83,61 +86,98 @@ struct CompletionButton<Label: View>: View {
     }
 }
 
-/// A plain UIView lets the parent scroll view cancel tracking during a pan.
-/// No recognizer competes with scrolling, row swipes, or system edge gestures.
+/// Observe touch delivery before UIScrollView delays touches to its subviews.
+/// The recognizer stays possible until release, so scrolling can take over.
 private struct CheckSurface: UIViewRepresentable {
-    var enabled: Bool
+    let key: String
+    let enabled: Bool
     let press: (Bool) -> Void
     let activate: () -> Void
 
-    func makeUIView(context: Context) -> Target { Target() }
+    func makeUIView(context: Context) -> Target {
+        let target = Target()
+        target.addGestureRecognizer(target.tap)
+        return target
+    }
 
     func updateUIView(_ view: Target, context: Context) {
+        let tap = view.tap
+        if tap.key != key || !enabled { tap.clear() }
+        tap.key = key
+        tap.press = press
+        tap.activate = activate
         view.isUserInteractionEnabled = enabled
-        view.press = press
-        view.activate = activate
     }
 
     final class Target: UIView {
+        let tap = CheckTap(target: nil, action: nil)
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { tap.clear() }
+        }
+    }
+
+    final class CheckTap: UIGestureRecognizer {
+        var key: String?
         var press: ((Bool) -> Void)?
         var activate: (() -> Void)?
         private var start: CGPoint?
         private var pendingAction: (() -> Void)?
 
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window == nil { cancel() }
-        }
-
-        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-            guard let touch = touches.first else { return }
-            start = touch.location(in: window)
-            // A re-render while tracking must not redirect this touch to a new step.
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard start == nil, touches.count == 1, let touch = touches.first,
+                  let window = view?.window else { fail(); return }
+            let point = touch.location(in: window)
+            guard point.x > 24, point.x < window.bounds.width - 24 else { fail(); return }
+            start = point
+            // Pin the original action even if the step label updates under the finger.
             pendingAction = activate
             press?(true)
         }
 
-        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-            if !valid(touches.first) { cancel() }
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            if !valid(touches.first) { fail() }
         }
 
-        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-            cancel()
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+            fail()
         }
 
-        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-            defer { cancel() }
-            if valid(touches.first) { pendingAction?() }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard state == .possible, valid(touches.first), let action = pendingAction else {
+                fail()
+                return
+            }
+            clear()
+            state = .recognized
+            action()
+        }
+
+        override func reset() {
+            clear()
+            super.reset()
+        }
+
+        override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
+            false
         }
 
         private func valid(_ touch: UITouch?) -> Bool {
-            guard let start, let touch, let window, isUserInteractionEnabled,
-                  bounds.contains(touch.location(in: self)) else { return false }
+            guard let start, let touch, let view, let window = view.window,
+                  view.isUserInteractionEnabled, view.bounds.contains(touch.location(in: view)) else {
+                return false
+            }
             let end = touch.location(in: window)
-            return hypot(end.x - start.x, end.y - start.y) < 12
+            return hypot(end.x - start.x, end.y - start.y) < 10
         }
 
-        private func cancel() {
+        private func fail() {
+            clear()
+            if state == .possible { state = .failed }
+        }
+
+        func clear() {
             guard start != nil else { return }
             start = nil
             pendingAction = nil
