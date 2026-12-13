@@ -61,6 +61,14 @@ capture() {
   return 1
 }
 
+if [[ "${4:-}" == sizes ]]; then
+  failures=0
+  capture 20-today-morning 08:42 "Good morning" "Make the bed" || failures=$((failures + 1))
+  xcrun simctl ui "$simulator" content_size accessibility-large
+  capture 29-today-large-text 08:42 "Monday" "Morning" || failures=$((failures + 1))
+  exit "$failures"
+fi
+
 # The launch screen: one frame taken as soon as the app starts. On a fast runner it may already show Today.
 xcrun simctl terminate "$simulator" "$bundle_id" >/dev/null 2>&1 || true
 xcrun simctl launch "$simulator" "$bundle_id" --demo --preview-today --preview-clock 08:42 >/dev/null || true

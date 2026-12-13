@@ -186,7 +186,7 @@ final class WeekplanFlowTests: XCTestCase {
     /// Waits out the first-open greeting and other settling motion before a tap.
     @MainActor
     private func waitUntilHittable(_ element: XCUIElement, timeout: TimeInterval = 8) {
-        let hittable = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: element)
+        let hittable = expectation(for: NSPredicate(format: "hittable == true AND enabled == true"), evaluatedWith: element)
         wait(for: [hittable], timeout: timeout)
     }
 
@@ -567,8 +567,7 @@ final class WeekplanFlowTests: XCTestCase {
         waitUntilHittable(task)
         let restingX = task.frame.minX
 
-        // A sideways swipe shorter than the row's 72 point threshold, in either direction, springs back and
-        // leaves the task as it was.
+        // A 40-point drag is below both the reveal and commit thresholds.
         for distance: CGFloat in [40, -40] {
             swipeRow(task, by: distance, in: app)
             XCTAssertTrue(settles(task, atX: restingX), "The row should spring back after a \(distance) point swipe.")
@@ -589,12 +588,35 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertTrue(disappears(undo))
         XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
 
-        // Swiping left past the threshold deletes it.
+        // A left swipe now requires an explicit choice. Verify removal and Undo after the move.
         reveal(task, in: app)
         waitUntilHittable(task)
         XCTAssertTrue(settles(task, atX: restingX))
         swipeRow(task, by: -180, in: app)
-        closeIfOpened(editor, after: "a swipe to the left")
+        let tomorrow = app.buttons["reschedule.tomorrow"]
+        XCTAssertTrue(tomorrow.waitForExistence(timeout: 5))
+        XCTAssertFalse(editor.exists)
+        XCTAssertFalse(undo.exists)
+        tomorrow.tap()
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertTrue(disappears(task))
+        XCTAssertFalse(complete.exists)
+        XCTAssertEqual(progress.value as? String, "0 of 2 tasks completed")
+        undo.tap()
+        XCTAssertTrue(task.waitForExistence(timeout: 5))
+        XCTAssertTrue(complete.exists)
+        XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
+
+        // Deletion remains available independently of the direction or speed of a swipe.
+        reveal(task, in: app)
+        waitUntilHittable(task)
+        task.press(forDuration: 1.2)
+        let delete = app.buttons["Delete"]
+        waitUntilHittable(delete)
+        delete.tap()
+        let confirm = app.sheets.firstMatch.buttons["Delete task"]
+        waitUntilHittable(confirm)
+        confirm.tap()
         XCTAssertTrue(undo.waitForExistence(timeout: 5))
         XCTAssertTrue(disappears(task))
         XCTAssertFalse(complete.exists)
@@ -839,11 +861,441 @@ final class WeekplanFlowTests: XCTestCase {
         XCTAssertTrue(type.exists)
         type.tap()
         // A multiline SwiftUI field may be exposed as a text view or a text field.
-        let editor = app.textViews.matching(identifier: "capture.input").firstMatch
-        if editor.exists { return editor }
-        let field = app.textFields.matching(identifier: "capture.input").firstMatch
-        if field.waitForExistence(timeout: 5) { return field }
-        XCTAssertTrue(editor.waitForExistence(timeout: 5), "Typed capture must present an editable input.")
+        let editor = app.descendants(matching: .any)["capture.input"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 8), "Typed capture must present an editable input.")
         return editor
+    }
+
+    // MARK: - M01 interaction recordings
+    // Each method is a separate recording. Assert durable state, and use the recording
+    // for the frames between gestures. A screenshot after tap() cannot prove a 140 ms fade.
+    @MainActor
+    private func motionApp(_ options: [String] = [], reduced: Bool = false) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+            + options + (reduced ? ["--preview-reduce-motion"] : [])
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func frame(_ app: XCUIApplication, _ step: String) {
+        let mode = app.launchArguments.contains("--preview-reduce-motion") ? "reduced-" : ""
+        attachPlan(app, named: "M01-\(mode)\(step)")
+    }
+
+    @MainActor
+    private func review(_ text: String, in app: XCUIApplication, frames: Bool = false) {
+        let field = openTypedCapture(in: app)
+        field.tap()
+        if frames { frame(app, "C03-keyboard") }
+        field.typeText(text)
+        if frames { frame(app, "C05-typed-recognition") }
+        let button = app.buttons["Review"]
+        waitUntilHittable(button)
+        button.tap()
+    }
+
+    @MainActor
+    private func reviewSingle(reduced: Bool) {
+        let app = motionApp(reduced: reduced)
+        let dock = app.buttons["dock.capture"]
+        waitUntilHittable(dock, timeout: 25)
+        frame(app, reduced ? "A02-reduced-today" : "C01-today")
+        review("Call Sam today.", in: app, frames: true)
+        let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Add task Call Sam to ")).firstMatch
+        waitUntilHittable(add)
+        frame(app, "R01-single")
+        add.tap()
+        let show = app.buttons["review.show.day.20261206"]
+        waitUntilHittable(show)
+        frame(app, "R04-individual")
+        show.tap()
+        XCTAssertTrue(app.buttons["Mark Call Sam done"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["plan.date.1"].isSelected)
+        frame(app, "R09-today")
+    }
+
+    @MainActor
+    func testM01ReviewSingle() {
+        reviewSingle(reduced: false)
+    }
+
+    @MainActor
+    func testM01ReducedMotionSingle() {
+        reviewSingle(reduced: true)
+    }
+
+    @MainActor
+    private func partialUndo(reduced: Bool) {
+        // Demo Sunday, Dec 6. Weekday references resolve inside the open Monday-first week.
+        let app = motionApp(reduced: reduced)
+        review("Call Sam Monday. Book dentist Monday. Send agenda Friday.", in: app)
+        let batch = app.buttons["Add all 3"]
+        waitUntilHittable(batch)
+        frame(app, "R02-multiple")
+        batch.tap()
+        let undo = app.buttons.matching(NSPredicate(format: "label == %@", "Undo adding task Send agenda")).firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.buttons["review.added"].label, "Added · 3")
+        frame(app, "R05-batch")
+        if !undo.isHittable { app.swipeUp() }
+        waitUntilHittable(undo)
+        frame(app, "R06-added")
+        undo.tap()
+        XCTAssertTrue(app.staticTexts["Review 1 item"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Send agenda"].exists)
+        XCTAssertFalse(app.buttons["review.show.day.20261204"].exists)
+        XCTAssertEqual(app.buttons["review.added"].label, "Added · 2")
+        frame(app, "R07-undo-friday")
+        let show = app.buttons["review.show.day.20261130"]
+        if !show.isHittable { app.swipeUp() }
+        waitUntilHittable(show)
+        frame(app, "R08-monday")
+        show.tap()
+        XCTAssertTrue(app.buttons["Mark Call Sam done"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Mark Book dentist done"].exists)
+        XCTAssertTrue(app.buttons["plan.date.2"].isSelected)
+        frame(app, "R09-monday")
+        app.buttons["plan.date.6"].tap()
+        XCTAssertTrue(app.buttons["plan.date.6"].isSelected)
+        XCTAssertFalse(app.buttons["Mark Send agenda done"].exists)
+    }
+
+    @MainActor
+    func testM01ReviewPartialUndo() {
+        partialUndo(reduced: false)
+    }
+
+    @MainActor
+    func testM01ReducedMotionPartialUndo() {
+        partialUndo(reduced: true)
+    }
+
+    @MainActor
+    func testM01ReviewMixed() {
+        let app = motionApp()
+        review("Call Jo today. Save an idea for Garden sketch. Book tickets.", in: app)
+        let batch = app.buttons["Add all 3"]
+        waitUntilHittable(batch)
+        frame(app, "R03-mixed")
+        batch.tap()
+        XCTAssertTrue(app.buttons["review.show.ideas"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["review.show.inbox"].exists)
+        XCTAssertTrue(app.buttons["review.show.day.20261206"].exists)
+        frame(app, "R06-mixed-destinations")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(app.buttons["Mark Call Jo done"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["dock.plan"].isSelected)
+        frame(app, "C07-close-at-origin")
+    }
+
+    @MainActor
+    func testM01ReviewFailureRetry() {
+        let app = motionApp(["--preview-review-fail-first"])
+        review("Call Sam today. Send agenda today.", in: app)
+        let batch = app.buttons["Add all 2"]
+        waitUntilHittable(batch)
+        batch.tap()
+        let retry = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'review.retry.'")).firstMatch
+        waitUntilHittable(retry)
+        XCTAssertTrue(app.staticTexts["Review 1 item"].exists)
+        frame(app, "R10-retry")
+        retry.tap()
+        let show = app.buttons["review.show.day.20261206"]
+        waitUntilHittable(show)
+        XCTAssertFalse(retry.exists)
+        XCTAssertEqual(app.buttons["review.added"].label, "Added · 2")
+        frame(app, "R10-recovered")
+        show.tap()
+        XCTAssertTrue(app.buttons["Mark Call Sam done"].waitForExistence(timeout: 8))
+        for label in ["Mark Call Sam done", "Mark Send agenda done"] {
+            XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", label)).count, 1)
+        }
+    }
+
+    @MainActor
+    func testM01SpeechSample() {
+        let app = motionApp()
+        let dock = app.buttons["dock.capture"]
+        waitUntilHittable(dock, timeout: 25)
+        dock.tap()
+        // The sample can finish before XCTest regains control. A late still of Review
+        // must never be presented as live microphone activity.
+        let status = app.staticTexts["capture.status"]
+        if status.waitForExistence(timeout: 2), status.label == "Sample capture" {
+            frame(app, "C04-simulated-sample")
+        }
+        XCTAssertTrue(app.staticTexts["Review 2 items"].waitForExistence(timeout: 12))
+        frame(app, "C05-sample-recognized")
+    }
+
+    @MainActor
+    func testM01SpeechCancelTyping() {
+        let app = motionApp()
+        let field = openTypedCapture(in: app)
+        XCTAssertTrue(field.isHittable)
+        frame(app, "C02-open")
+        app.buttons["capture.cancel"].tap()
+        waitUntilHittable(app.buttons["dock.capture"])
+        XCTAssertFalse(field.exists)
+        frame(app, "C07-close-empty")
+    }
+
+    @MainActor
+    private func speechFallback(_ reason: String) {
+        let app = motionApp(["--preview-speech-\(reason)"])
+        XCTAssertTrue(app.descendants(matching: .any)["capture.issue"].firstMatch.waitForExistence(timeout: 18))
+        let field = app.descendants(matching: .any)["capture.input"].firstMatch
+        waitUntilHittable(field)
+        frame(app, "C08-\(reason)")
+        field.tap()
+        if reason == "interrupted" {
+            XCTAssertEqual(field.value as? String, "Call Sam tomorrow")
+        } else {
+            field.typeText("Call Sam tomorrow")
+        }
+        if reason == "interrupted" {
+            // Switching back to the scripted voice path must keep the edit intact.
+            app.buttons["capture.voice"].tap()
+            waitUntilHittable(field)
+            XCTAssertEqual(field.value as? String, "Call Sam tomorrow")
+        }
+        frame(app, "C06-typing-after-\(reason)")
+        app.buttons["Review"].tap()
+        XCTAssertTrue(app.buttons["Call Sam"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testM01SpeechInterruption() {
+        speechFallback("interrupted")
+    }
+
+    @MainActor
+    func testM01SpeechDenied() {
+        speechFallback("denied")
+    }
+
+    @MainActor
+    func testM01SpeechSilence() {
+        speechFallback("silence")
+    }
+
+    @MainActor
+    private func taskReversal(reduced: Bool) {
+        let app = motionApp(reduced: reduced)
+        let mark = app.buttons["Mark Pick up groceries done"]
+        let progress = app.descendants(matching: .any)["plan.openDay.progress"].firstMatch
+        waitUntilHittable(mark, timeout: 25)
+        frame(app, "T01-before")
+        // A single two-tap event sequence reaches the same hit target during the hold.
+        // Two tap() requests wait for app quiescence between gestures.
+        mark.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
+        XCTAssertTrue(mark.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.value as? String, "0 of 3 tasks completed")
+        XCTAssertFalse(app.buttons["plan.done"].exists)
+        frame(app, "T07-reversed")
+        mark.tap()
+        XCTAssertTrue(app.buttons["plan.done"].waitForExistence(timeout: 5))
+        XCTAssertTrue(disappears(mark))
+        XCTAssertEqual(progress.value as? String, "1 of 3 tasks completed")
+        frame(app, "T06-relocated")
+    }
+
+    @MainActor
+    func testM01TaskReversal() {
+        taskReversal(reduced: false)
+    }
+
+    @MainActor
+    func testM01ReducedMotionTaskReversal() {
+        taskReversal(reduced: true)
+    }
+
+    @MainActor
+    private func taskLast(reduced: Bool) {
+        let app = motionApp(["--preview-last-task"], reduced: reduced)
+        let mark = app.buttons["Mark Pick up groceries done"]
+        waitUntilHittable(mark, timeout: 25)
+        let progress = app.descendants(matching: .any)["plan.openDay.progress"].firstMatch
+        XCTAssertEqual(progress.value as? String, "0 of 1 task completed")
+        frame(app, "T01-last-open")
+        mark.tap()
+        let done = app.buttons["plan.done"]
+        waitUntilHittable(done)
+        XCTAssertEqual(progress.value as? String, "1 of 1 task completed")
+        frame(app, "T08-last-complete")
+        done.tap()
+        let reopen = app.buttons["Reopen Pick up groceries"]
+        waitUntilHittable(reopen)
+        reopen.tap()
+        XCTAssertTrue(mark.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.value as? String, "0 of 1 task completed")
+        frame(app, "T08-reopened")
+    }
+
+    @MainActor
+    func testM01TaskLast() {
+        taskLast(reduced: false)
+    }
+
+    @MainActor
+    func testM01ReducedMotionTaskLast() {
+        taskLast(reduced: true)
+    }
+
+    @MainActor
+    private func routineDoubleTap(reduced: Bool) {
+        let app = motionApp(["--preview-blue-hour"], reduced: reduced)
+        let routine = routineButton("Morning reset", in: app)
+        let bed = app.buttons["Check off Make the bed"]
+        let schedule = app.buttons["Check off Review today’s schedule"]
+        waitUntilHittable(bed, timeout: 25)
+        XCTAssertEqual(routine.value as? String, "2 of 4 steps done")
+        frame(app, "RT01-before")
+        bed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
+        XCTAssertTrue(bed.waitForExistence(timeout: 5))
+        XCTAssertEqual(routine.value as? String, "2 of 4 steps done")
+        XCTAssertFalse(schedule.exists)
+        frame(app, "RT06-rapid-reversal")
+        bed.tap()
+        waitUntilHittable(schedule)
+        XCTAssertEqual(routine.value as? String, "3 of 4 steps done")
+        frame(app, "RT04-next")
+        routine.tap()
+        let next = app.buttons["Review today’s schedule"]
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        XCTAssertEqual(next.value as? String, "Next. Not checked off")
+        XCTAssertEqual(app.buttons["Make the bed"].value as? String, "Done")
+        frame(app, "RT03-progress")
+    }
+
+    @MainActor
+    func testM01RoutineDoubleTap() {
+        routineDoubleTap(reduced: false)
+    }
+
+    @MainActor
+    func testM01ReducedMotionRoutineDoubleTap() {
+        routineDoubleTap(reduced: true)
+    }
+
+    @MainActor
+    func testM01RoutineFinish() {
+        let app = motionApp(["--preview-blue-hour"])
+        let bed = app.buttons["Check off Make the bed"]
+        let schedule = app.buttons["Check off Review today’s schedule"]
+        waitUntilHittable(bed, timeout: 25)
+        bed.tap()
+        waitUntilHittable(schedule)
+        frame(app, "RT04-last-step")
+        schedule.tap()
+        XCTAssertTrue(app.buttons["plan.done"].waitForExistence(timeout: 5))
+        frame(app, "RT05-finished")
+        app.buttons["receipt.undo"].tap()
+        XCTAssertTrue(schedule.waitForExistence(timeout: 5))
+        XCTAssertEqual(routineButton("Morning reset", in: app).value as? String, "3 of 4 steps done")
+        frame(app, "RT06-restored")
+    }
+
+    @MainActor
+    private func planReschedule(reduced: Bool) {
+        let app = motionApp(reduced: reduced)
+        let task = app.buttons["Pick up groceries"]
+        waitUntilHittable(task, timeout: 25)
+        let original = task.value as? String
+        let restingX = task.frame.minX
+        swipeRow(task, by: -40, in: app)
+        XCTAssertTrue(settles(task, atX: restingX))
+        let cancel = app.buttons["reschedule.cancel"]
+        XCTAssertFalse(cancel.exists)
+        frame(app, "Plan-below-threshold")
+        swipeRow(task, by: -180, in: app)
+        waitUntilHittable(cancel)
+        frame(app, "Plan-reschedule")
+        cancel.tap()
+        waitUntilHittable(task)
+        XCTAssertTrue(settles(task, atX: restingX))
+        XCTAssertEqual(task.value as? String, original)
+        XCTAssertFalse(app.buttons["receipt.undo"].exists)
+        frame(app, "Plan-cancelled")
+        swipeRow(task, by: -180, in: app)
+        let tomorrow = app.buttons["reschedule.tomorrow"]
+        waitUntilHittable(tomorrow)
+        tomorrow.tap()
+        let undo = app.buttons["receipt.undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertTrue(disappears(task))
+        frame(app, "Plan-moved")
+        undo.tap()
+        XCTAssertTrue(task.waitForExistence(timeout: 5))
+        XCTAssertEqual(task.value as? String, original)
+        frame(app, "Plan-restored")
+    }
+
+    @MainActor
+    func testM01PlanReschedule() {
+        planReschedule(reduced: false)
+    }
+
+    @MainActor
+    func testM01ReducedMotionPlanReschedule() {
+        planReschedule(reduced: true)
+    }
+
+    @MainActor
+    func testM01InboxPickDay() {
+        let app = motionApp()
+        let inbox = app.buttons["dock.inbox"]
+        waitUntilHittable(inbox, timeout: 25)
+        inbox.tap()
+        let gift = app.buttons["Order a birthday gift"]
+        waitUntilHittable(gift)
+        swipeRow(gift, by: -180, in: app)
+        let cancel = app.buttons["reschedule.cancel"]
+        waitUntilHittable(cancel)
+        frame(app, "Inbox-picker")
+        cancel.tap()
+        waitUntilHittable(gift)
+        frame(app, "Inbox-cancelled")
+        swipeRow(gift, by: 180, in: app)
+        let undo = app.buttons["receipt.undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertTrue(disappears(gift))
+        frame(app, "Inbox-today")
+        undo.tap()
+        XCTAssertTrue(gift.waitForExistence(timeout: 5))
+        frame(app, "Inbox-restored")
+    }
+
+    @MainActor
+    func testM01LargeText() {
+        let app = motionApp(["--preview-ax2"])
+        waitUntilHittable(app.buttons["dock.capture"], timeout: 25)
+        frame(app, "A01-AX2-today")
+        review("Call Sam today.", in: app)
+        let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Add task Call Sam to ")).firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        if !add.isHittable { app.swipeUp() }
+        waitUntilHittable(add)
+        frame(app, "A01-AX2-review")
+        add.tap()
+        let show = app.buttons["review.show.day.20261206"]
+        waitUntilHittable(show)
+        frame(app, "A01-AX2-added")
+        show.tap()
+        XCTAssertTrue(app.buttons["Mark Call Sam done"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testM01Contrast() {
+        let app = motionApp(["--preview-solid-glass", "--preview-increase-contrast", "--preview-blue-hour"])
+        let routine = routineButton("Morning reset", in: app)
+        waitUntilHittable(routine, timeout: 25)
+        frame(app, "A03-solid-glass")
+        routine.tap()
+        XCTAssertTrue(app.buttons["routine.done"].waitForExistence(timeout: 5))
+        frame(app, "A04-increased-contrast")
     }
 }

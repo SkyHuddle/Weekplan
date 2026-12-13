@@ -78,9 +78,9 @@ recorder=""
 launch --preview-ideas
 wait_for 02-ideas 2 "Weekend at the lake" "Family recipe app" || failures=$((failures + 1))
 
-# Listening types the sample sentence for about two seconds, then Review follows on the same launch.
+# The demo types the sample sentence for about two seconds, then Review follows on the same launch.
 launch --preview-review
-wait_for 03-listening 1 "Listening" "Dentist" || failures=$((failures + 1))
+wait_for 03-listening 1 "Sample capture" "Dentist" || failures=$((failures + 1))
 wait_for 04-review-duplicates 2 "items" "Dentist" || failures=$((failures + 1))
 
 xcrun simctl io "$simulator" recordVideo --codec=h264 --force "$output/06-pebble.mov" &
