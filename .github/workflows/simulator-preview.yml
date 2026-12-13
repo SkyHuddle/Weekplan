@@ -33,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON((inputs.skip_tests || contains(github.event.head_commit.message, '[plan only]') || inputs.shard == 'preview') && '["preview"]' || inputs.shard == 'typed-capture' && '["typed-capture"]' || '["preview","typed-capture"]') }}
-    runs-on: macos-26-intel
+    runs-on: ${{ github.ref == 'refs/heads/wp/M01-interaction-motion' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: ${{ contains(github.event.head_commit.message, '[plan only]') && 40 || ((inputs.capture == true || (github.event_name == 'push' && github.ref == 'refs/heads/wp/M01-interaction-motion')) && !inputs.skip_tests && 195) || 120 }}
     env:
       # Branch pushes have no dispatch inputs. Capture the complete M01 review on both phones.
@@ -97,17 +97,23 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
+          uname -m
           device="$(xcrun simctl list devices booted available -j | python3 -c 'import sys,json; print(next((d["udid"] for group in json.load(sys.stdin)["devices"].values() for d in group if d["name"].startswith("iPhone")), ""))')"
-          if [[ "${{ matrix.shard }}" == typed-capture && "$CAPTURE" == true ]]; then
-            compact=$(xcrun simctl list devices available -j | python3 -c '
+          if [[ "$CAPTURE" == true ]]; then
+            # Keep the baseline runtime and phone models across runner architectures.
+            # If that runtime isn't installed, report the actual device in the log.
+            target=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
           groups = json.load(sys.stdin)["devices"]
-          print(next((d["udid"] for runtime in sorted(groups, reverse=True)
-                      for d in groups[runtime] if d["name"] in ("iPhone 16e", "iPhone 17e")), ""))')
-            if [[ -n "$compact" && "$compact" != "$device" ]]; then
+          models = ("iPhone 17e", "iPhone 16e") if sys.argv[1] == "typed-capture" else ("iPhone 17", "iPhone 16")
+          runtimes = sorted((r for r in groups if ".iOS-26-" in r),
+                            key=lambda r: (r.endswith(".iOS-26-5"), r), reverse=True)
+          print(next((d["udid"] for runtime in runtimes for model in models
+                      for d in groups[runtime] if d["name"] == model), ""))' "${{ matrix.shard }}")
+            if [[ -n "$target" && "$target" != "$device" ]]; then
               if [[ -n "$device" ]]; then xcrun simctl shutdown "$device"; fi
-              xcrun simctl bootstatus "$compact" -b
-              device="$compact"
+              xcrun simctl bootstatus "$target" -b
+              device="$target"
             fi
           fi
           if [[ -z "$device" ]]; then
@@ -115,12 +121,12 @@ jobs:
             test -n "$device"
             xcrun simctl boot "$device"
           fi
-          xcrun simctl list devices available | grep -F "$device"
+          xcrun simctl list devices available | awk -v phone="$device" '/^--/{runtime=$0} index($0,phone){print runtime, $0; found=1} END{exit !found}'
           echo "WEEKPLAN_SIMULATOR=$device" >> "$GITHUB_ENV"
 
       - name: Build Weekplan and its simulator tests
         id: build
-        if: ${{ matrix.shard == 'preview' && (env.PLAN_DIAGNOSTIC == 'true' || (env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]'))) }}
+        if: ${{ env.PLAN_DIAGNOSTIC == 'true' || (env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]')) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -201,11 +207,16 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           ONLY: ${{ inputs.only }}
-          TEST_ACTION: ${{ (env.PLAN_DIAGNOSTIC == 'true' || (matrix.shard == 'preview' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]'))) && 'test-without-building' || 'test' }}
+          TEST_ACTION: ${{ steps.build.outcome == 'success' && 'test-without-building' || 'test' }}
         shell: bash
         run: |
           set -euo pipefail
           exec > >(tee "$RUNNER_TEMP/weekplan-tests.log") 2>&1
+          # The typed shard uses a compact phone that was booted during compilation.
+          # Restart just that device before launching its first recording session.
+          if [[ "$SHARD" == typed-capture && "$TEST_ACTION" == test-without-building ]]; then
+            xcrun simctl shutdown "$WEEKPLAN_SIMULATOR"
+          fi
           # A booted Simulator can be absent from Xcode destinations. Check
           # both services before running any tests and recover only that device.
           xcrun simctl bootstatus "$WEEKPLAN_SIMULATOR" -b
@@ -372,6 +383,11 @@ jobs:
           set -euo pipefail
           simulator="$WEEKPLAN_SIMULATOR"
           app=app.weekplan.ios
+          # Free XCTest services before the long OCR pass, retaining the exact
+          # same device, runtime and persistent app settings.
+          if [[ "${{ inputs.skip_tests }}" != true ]]; then
+            xcrun simctl shutdown "$simulator"
+          fi
           xcrun simctl bootstatus "$simulator" -b
           xcrun simctl ui "$simulator" appearance light
           xcrun simctl status_bar "$simulator" override --time '9:41' --dataNetwork wifi \
@@ -386,11 +402,13 @@ jobs:
           xcrun simctl status_bar "$simulator" override --time '9:41' --dataNetwork wifi \
             --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 \
             --batteryState discharging --batteryLevel 100 || true
-          bash Verification/capture-blue-hour.sh "$simulator" "$app" screenshots
+          blue_status=0
+          bash Verification/capture-blue-hour.sh "$simulator" "$app" screenshots || blue_status=$?
 
           # The other screens, each kept only once its content is on screen (a cold launch takes 8 to 10 s here).
           bash Verification/capture-screens.sh "$simulator" "$app" screenshots ||
             echo "::warning::Some screens were not captured; see the -unmatched frames"
+          exit "$blue_status"
 
       - name: Upload screenshots
         if: ${{ always() && matrix.shard == 'preview' && env.CAPTURE == 'true' && env.PLAN_ONLY != 'true' && !contains(github.event.head_commit.message, '[test only]') }}

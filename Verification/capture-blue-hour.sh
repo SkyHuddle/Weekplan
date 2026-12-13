@@ -19,22 +19,25 @@ capture() {
   shift 3
   xcrun simctl launch --terminate-running-process "$simulator" "$bundle_id" \
     --demo -AppleLanguages '(en)' -AppleLocale en_US "$@"
-  local stop=$((SECONDS + 90))
+  local stop=$((SECONDS + 90)) frame="$work/$name.png"
   while (( SECONDS < stop )); do
     sleep 2
-    xcrun simctl io "$simulator" screenshot "$work/frame.png"
-    if "$reader" "$work/frame.png" "$title" "$detail"; then
-      cp "$work/frame.png" "$output/$name.png"
+    xcrun simctl io "$simulator" screenshot "$frame"
+    if "$reader" "$frame" "$title" "$detail"; then
+      cp "$frame" "$output/$name.png"
       return 0
     fi
   done
   echo "Weekplan never rendered $title and $detail together on $name" >&2
-  return 1
+  if [[ -s "$frame" ]]; then cp "$frame" "$output/$name-unmatched.png"; fi
+  failures=$((failures + 1))
 }
 
+failures=0
 capture 14-blue-hour-light "the new logo" "Piano lesson" --preview-blue-hour --preview-blue-light
 capture 15-blue-hour-busy "the homepage" "Call the printer" --preview-blue-hour
 capture 16-blue-hour-routine "Drink a glass of water" "Make the bed" --preview-blue-hour --preview-blue-checklist
 capture 17-premium-today "Review design brief" "Morning reset" --preview-premium-day
 capture 18-premium-routine "Drink a glass of water" "Make the bed" --preview-premium-day --preview-premium-checklist
 xcrun simctl terminate "$simulator" "$bundle_id"
+exit "$failures"
